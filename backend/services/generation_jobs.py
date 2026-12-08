@@ -240,6 +240,10 @@ def sanitize_generation_parameters(parameters: object, *, redact_image_data: boo
 
 
 def _generation_provenance_parameters(parameters: dict) -> dict:
+    # Working marks belong to the job, not the saved card or its exports.
+    edit = parameters.get("image_edit")
+    if isinstance(edit, dict) and edit.get("mode") in ("notes", "selection", "erase"):
+        parameters = {**parameters, "image_edit": {"mode": edit["mode"]}}
     return sanitize_generation_parameters(parameters, redact_image_data=True)
 
 
@@ -357,6 +361,18 @@ class GenerationJobRepository:
         if payload.source_item_id:
             self.items.get_item(payload.source_item_id)
         parameters = sanitize_generation_parameters(payload.parameters)
+        from backend.services.image_edit import validate_edit, open_edit_image
+        try:
+            validate_edit(parameters, payload.provider)
+            if "image_edit" in parameters:
+                spec = parameters["input_images"][0]
+                if spec.get("image_id"):
+                    _, source_path, _ = self.resolve_library_reference(spec["image_id"])
+                else:
+                    source_path, _ = resolve_generation_input_image_path(self.library_path, spec["result_path"])
+                open_edit_image(source_path.read_bytes())
+        except (ValueError, OSError, KeyError) as exc:
+            raise GenerationJobConflict("Invalid image editor input: " + str(exc)) from exc
         input_images = parameters.get("input_images")
         input_limit = GENERATION_INPUT_LIMITS.get(payload.provider, MAX_GENERATION_INPUT_IMAGES)
         if isinstance(input_images, list) and len(input_images) > input_limit:
@@ -2223,6 +2239,8 @@ class GenerationJobRepository:
         return self._create_job_set(payload, count)
 
     def _create_job_set(self, payload: GenerationJobCreate, count: int, *, _connection=None) -> GenerationJobSetRecord:
+        if "image_edit" in (payload.parameters or {}):
+            raise GenerationJobConflict("Image editor supports one job at a time")
         if count not in {1, 3, 5, 10}:
             raise GenerationJobConflict("Generation set count must be one of 1, 3, 5, or 10")
         if payload.provider == "manual_upload" and count != 1:

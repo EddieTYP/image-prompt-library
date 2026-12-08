@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, Paperclip, Plus, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, Paperclip, Pencil, Plus, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
 import type { ClusterRecord, GenerationJobAcceptAsNewItemPayload, GenerationJobCreate, GenerationJobRecord, GenerationJobSetRecord, GenerationProviderQueueState, GenerationProviderStatus, GenerationSetCount, ImageRecord, ItemDetail, ItemSummary, TagRecord, TitleSuggestionProvider } from '../types';
 import type { Translator } from '../utils/i18n';
@@ -13,6 +13,8 @@ import { extractPromptTemplateVariableRecords, resolvePromptTemplate } from '../
 import { createGenerationReviewSession, generationResultPosition, generationReviewNext, generationReviewOpenContext, generationReviewSlotNavigation, generationReviewSummary, generationSiblingNavigation, isActionableGenerationResult, mapGenerationRetryJobs, mapGenerationRetryToReviewSlot, reconcileGenerationReviewSession, resolveGenerationReviewSlot, retainPendingRetryJobIds, type GenerationReviewSession } from '../utils/generationSiblings';
 import { useModalFocus } from '../hooks/useModalFocus';
 import SuggestedTitleField from './SuggestedTitleField';
+import ImageEditPanel, { type ImageEditSessionStatus } from './ImageEditPanel';
+import type { UiLanguage } from '../types';
 import type { GenerationDraftContext } from '../types';
 import { loadGenerationQuality, saveGenerationQuality } from '../utils/generationQuality';
 
@@ -298,6 +300,7 @@ export default function GenerationPanel({
   promptVariablesEnabled = false,
   defaultAiProvider,
   initialDraft,
+  uiLanguage = 'en',
 }: {
   item?: ItemDetail;
   preferredLanguage: PromptCopyLanguage;
@@ -306,6 +309,7 @@ export default function GenerationPanel({
   onQueueChanged?: () => void;
   onAccepted: (item?: ItemDetail, message?: string) => void;
   t: Translator;
+  uiLanguage?: UiLanguage;
   initialJobId?: string;
   clusters?: ClusterRecord[];
   tags?: TagRecord[];
@@ -313,6 +317,25 @@ export default function GenerationPanel({
   defaultAiProvider: TitleSuggestionProvider;
   initialDraft?: GenerationDraftContext;
 }) {
+  const [editResults, setEditResults] = useState<GenerationJobRecord[]>([]);
+  const [editingResultId, setEditingResultId] = useState<string>();
+  const editSessionStatus = useRef<Record<string, ImageEditSessionStatus>>({});
+  const resumeOwnedEdit = (job: GenerationJobRecord) => {
+    const owner = Object.entries(editSessionStatus.current).find(([, session]) => session.childJobIds?.includes(job.id));
+    if (!owner) return false;
+    setEditingResultId(owner[0]);
+    setShowHistoryDrawer(false);
+    return true;
+  };
+  const hasProtectedEditSession = (job: GenerationJobRecord) => {
+    const session = editSessionStatus.current[job.id];
+    return Boolean(session && (session.unsavedVersions || session.pendingDraft || session.blocking || session.running));
+  };
+  const editCopy = {
+    en: { edit: 'Edit image', continue: 'Continue editing', reference: 'Use as reference image', loss: 'Close generator? ${count} unsaved edited versions and pending drafts will be lost. Submitted jobs stay in the queue.', draftLoss: 'Close generator and discard pending drafts? Submitted jobs stay in the queue.', running: 'Close generator? An image edit is still running. It will stay in the queue.' },
+    zh_hant: { edit: '編輯圖片', continue: '繼續編輯', reference: '用作參考圖片', loss: '關閉生成器？將失去 ${count} 個未儲存編輯版本及草稿。已提交工作會保留在佇列。', draftLoss: '關閉生成器並捨棄草稿？已提交工作會保留在佇列。', running: '關閉生成器？圖片仍在編輯中，工作會保留在佇列。' },
+    zh_hans: { edit: '编辑图片', continue: '继续编辑', reference: '用作参考图片', loss: '关闭生成器？将丢失 ${count} 个未保存编辑版本及草稿。已提交任务保留在队列。', draftLoss: '关闭生成器并丢弃草稿？已提交任务保留在队列。', running: '关闭生成器？图片仍在编辑中，任务保留在队列。' },
+  }[uiLanguage];
   const originalPrompt = resolveOriginalPrompt(item?.prompts);
   const defaultPromptLanguage = initialDraft?.promptLanguage || (preferredLanguage === 'origin' ? (originalPrompt?.language || 'en') : preferredLanguage);
   const defaultPrompt = initialDraft?.promptText ?? (item ? resolvePromptText(item.prompts, preferredLanguage, item.title) : '');
@@ -1089,6 +1112,7 @@ export default function GenerationPanel({
   };
 
   const acceptAttach = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     if (!item) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
@@ -1121,6 +1145,7 @@ export default function GenerationPanel({
   };
 
   const acceptIntoGroupedItem = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     if (!groupedBatchTarget) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
@@ -1153,6 +1178,7 @@ export default function GenerationPanel({
   };
 
   const openSaveAsNewReview = (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     setMessage('');
     ensureBatchReviewSession(job);
     const initialMetadata = buildInitialMetadata(job, item);
@@ -1176,7 +1202,13 @@ export default function GenerationPanel({
   const handleClose = (force = false) => {
     if (busy && !force) return false;
     if (isClosing) return false;
-    if (!force && hasUnsubmittedDraft() && !window.confirm(t('discardGenerationDraft'))) return false;
+    const sessions = Object.values(editSessionStatus.current);
+    if (sessions.some(session => session.blocking)) return false;
+    const unsavedVersions = sessions.reduce((count, session) => count + session.unsavedVersions, 0);
+    const editorDraft = sessions.some(session => session.pendingDraft || session.running);
+    if (!force && (unsavedVersions > 0 || editorDraft || hasUnsubmittedDraft()) && !window.confirm(
+      unsavedVersions > 0 ? editCopy.loss.replace('${count}', String(unsavedVersions)) : editorDraft ? sessions.some(session => session.pendingDraft) || hasUnsubmittedDraft() ? editCopy.draftLoss : editCopy.running : t('discardGenerationDraft'),
+    )) return false;
     setIsClosing(true);
     return true;
   };
@@ -1556,6 +1588,7 @@ export default function GenerationPanel({
   };
 
   const acceptAsNew = async () => {
+    if (reviewJob && resumeOwnedEdit(reviewJob)) return;
     if (!reviewJob || !metadataDraft || busy || acceptAsNewInFlightRef.current) return;
     acceptAsNewInFlightRef.current = true;
     const reviewSession = ensureBatchReviewSession(reviewJob);
@@ -1598,6 +1631,7 @@ export default function GenerationPanel({
   };
 
   const cancelJob = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setActiveJobId(job.id);
@@ -1624,6 +1658,8 @@ export default function GenerationPanel({
   };
 
   const discardJob = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
+    if (hasProtectedEditSession(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setMessage('');
@@ -1650,7 +1686,9 @@ export default function GenerationPanel({
   };
 
   const discardAndRetryJob = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     if (busy) return;
+    if (hasProtectedEditSession(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setActiveJobId(job.id);
@@ -1692,6 +1730,7 @@ export default function GenerationPanel({
   };
 
   const retryFailedJob = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     if (!canRetryFailedJob(job)) {
       const retryId = retriedByJobId(job);
@@ -1766,6 +1805,7 @@ export default function GenerationPanel({
   };
 
   const markStaleRunningJobFailed = async (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     if (!isStaleRunningJob(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
@@ -1790,6 +1830,7 @@ export default function GenerationPanel({
   };
 
   const previewHistoryJob = (job: GenerationJobRecord) => {
+    if (resumeOwnedEdit(job)) return;
     ensureBatchReviewSession(job);
     setHistoryReviewJobId(job.id);
     setActiveJobId(job.id);
@@ -1872,17 +1913,22 @@ export default function GenerationPanel({
     );
   };
 
+  const renderEditAction = (job: GenerationJobRecord) => <button className="stage-action stage-action-label" onClick={() => { if (resumeOwnedEdit(job)) return; setEditResults(current => current.some(result => result.id === job.id) ? current : [...current, job]); setEditingResultId(job.id); }} disabled={busy || !job.result_path}>
+    <Pencil size={16} aria-hidden="true" /> {editSessionStatus.current[job.id]?.hasVersions || editSessionStatus.current[job.id]?.pendingDraft || editSessionStatus.current[job.id]?.running ? editCopy.continue : editCopy.edit}
+  </button>;
+
   const renderStageActions = (job: GenerationJobRecord) => (
     <div className="generation-stage-actions" aria-label={t('resultActions')}>
       <button ref={saveAsNewTriggerRef} className="stage-action stage-action-label primary" onClick={() => openSaveAsNewReview(job)} disabled={busy}>
         <FilePlus2 size={16} aria-hidden="true" /> {t('saveAsNewItem')}
       </button>
-      <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || editAttachments.length >= selectedProviderMaxInputImages || !job.result_path}>
-        <Plus size={16} aria-hidden="true" /> {t('useResultAsEditInput')}
-      </button>
+      {renderEditAction(job)}
       <details className="generation-secondary-actions">
         <summary tabIndex={0}>{t('moreActions')}</summary>
         <div className="generation-secondary-action-list">
+      <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || editAttachments.length >= selectedProviderMaxInputImages || !job.result_path}>
+        <Plus size={16} aria-hidden="true" /> {editCopy.reference}
+      </button>
       {groupedBatchTarget && (
         <button className="stage-action stage-action-label" onClick={() => acceptIntoGroupedItem(job)} disabled={busy}>
           <Images size={16} aria-hidden="true" /> {t('addToGroupedItem').replace('${item}', groupedBatchTarget.title || t('viewItem'))}
@@ -1893,11 +1939,11 @@ export default function GenerationPanel({
           <Paperclip size={16} aria-hidden="true" /> {t('attachToCurrentItem')}
         </button>
       )}
-      <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy}>
+      <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy || hasProtectedEditSession(job)}>
         <RotateCcw size={16} aria-hidden="true" /> {t('discardAndRegenerate')}
       </button>
       {canDiscardTransientResult(job) && (
-        <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy}>
+        <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy || hasProtectedEditSession(job)}>
           <Trash2 size={16} aria-hidden="true" /> {t('discard')}
         </button>
       )}
@@ -2088,6 +2134,7 @@ export default function GenerationPanel({
             <button ref={fullscreenCloseRef} className="modal-icon-button generation-fullscreen-close" type="button" onClick={closeStageFullscreen} aria-label={t('closeFullscreen')}><X size={20} strokeWidth={2.25} /></button>
           </div>
           {canUseResultActions(selectedStageJob) && renderStageActions(selectedStageJob)}
+          {selectedStageJob.status === 'accepted' && editResults.some(result => result.id === selectedStageJob.id) && <div className="generation-stage-actions">{renderEditAction(selectedStageJob)}</div>}
         </div>
       );
     }
@@ -2106,7 +2153,7 @@ export default function GenerationPanel({
   };
 
   return (
-    <div ref={backdropRef} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={() => handleClose()}>
+    <><div ref={backdropRef} style={editingResultId ? { display: 'none' } : undefined} inert={Boolean(editingResultId)} aria-hidden={Boolean(editingResultId) || undefined} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={() => handleClose()}>
       <section
         ref={generationDialogRef}
         className="generation-panel modal polished-modal"
@@ -2557,6 +2604,6 @@ export default function GenerationPanel({
         )}
         {message && !(reviewJob && metadataDraft) && <p className="provider-message generation-toast" role="status">{message}</p>}
       </section>
-    </div>
+    </div>{editResults.map(sourceJob => <ImageEditPanel key={sourceJob.id} item={item} sourceJob={sourceJob} language={uiLanguage} active={editingResultId === sourceJob.id} onClose={() => setEditingResultId(undefined)} onHistory={() => { setEditingResultId(undefined); setShowHistoryDrawer(true); void refreshJobs().catch(() => undefined); onQueueChanged?.(); }} onSaved={() => { onQueueChanged?.(); onAcceptedRef.current(undefined, t('newVariantCreated')); }} onSessionChange={status => { editSessionStatus.current[sourceJob.id] = status; }} />)}</>
   );
 }

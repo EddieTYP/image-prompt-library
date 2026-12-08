@@ -898,7 +898,7 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(topBar, /className=\{`vista-button filter-button[\s\S]*?aria-label=\{t\('filters'\)\}/);
   assert.match(topBar, /className="logo-wordmark" lang="en"/);
   assert.match(topBar, /inert=\{modalOpen\} aria-hidden=\{modalOpen \|\| undefined\}/);
-  assert.match(app, /const blockingModalOpen = !hasChosenUiLanguage \|\| Boolean\(detailId \|\| editorOpen \|\| standaloneGenerationOpen \|\| batchActionDialog\)/);
+  assert.match(app, /const blockingModalOpen = !hasChosenUiLanguage \|\| Boolean\(detailId \|\| editorOpen \|\| imageEdit \|\| standaloneGenerationOpen \|\| batchActionDialog\)/);
   assert.match(app, /allowDelete=\{showManagementActions\}/);
   assert.match(editorModal, /allowDelete && persistedItem/);
   assert.match(editorModal, /if \(!allowDelete \|\| !persistedItem \|\| deleting \|\| saving\) return;/);
@@ -1368,7 +1368,7 @@ test('UX recovery keeps draft guards, keyboard exit and required onboarding fiel
     readFile(`${ROOT}/frontend/src/components/ConfigPanel.tsx`, 'utf8'),
   ]);
   assert.match(generation, /promptText !== openingDraftRef\.current\.prompt/);
-  assert.match(generation, /!force && hasUnsubmittedDraft\(\)/);
+  assert.match(generation, /!force && \(unsavedVersions > 0 \|\| editorDraft \|\| hasUnsubmittedDraft\(\)\)/);
   assert.match(generation, /Object\.keys\(openingDraftRef\.current\.templateValues\)/);
   assert.match(generation, /event\.key === 'Escape' \|\| event\.key === 'Tab'/);
   assert.ok(editor.indexOf('prompt-field-en') < editor.indexOf('result-drop-zone'));

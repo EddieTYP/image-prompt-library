@@ -7,6 +7,7 @@ import FiltersPanel from './components/FiltersPanel';
 import ExploreView from './components/ExploreView';
 import CardsView from './components/CardsView';
 import ItemDetailModal from './components/ItemDetailModal';
+import ImageEditPanel from './components/ImageEditPanel';
 import ItemEditorModal from './components/ItemEditorModal';
 import GenerationPanel from './components/GenerationPanel';
 import type { GenerationDraftContext } from './types';
@@ -104,6 +105,7 @@ export default function App() {
   const libraryTotalRequestRef = useRef(0);
   const [tags, setTags] = useState<TagRecord[]>([]);
   const [detailId, setDetailId] = useState<string>();
+  const [imageEdit, setImageEdit] = useState<{ item: ItemDetail; image: NonNullable<GenerationDraftContext['referenceImage']> }>();
   useEffect(() => { setDetailReturnLanguage(undefined); }, [detailId]);
   const [editing, setEditing] = useState<ItemDetail | undefined>();
   const [editorOpen, setEditorOpen] = useState(false);
@@ -417,6 +419,11 @@ export default function App() {
     setGenerationQueueOpen(false);
   };
   const openGenerationFromDetail = (item: ItemDetail, draft?: GenerationDraftContext, jobId?: string) => {
+    if (draft?.referenceImage && !jobId) {
+      setImageEdit({ item, image: draft.referenceImage });
+      setDetailId(undefined);
+      return;
+    }
     if (draft?.promptLanguage) setDetailReturnLanguage({ id: item.id, language: normalizePromptLanguage(draft.promptLanguage) });
     setGenerationDraft(draft);
     generationJobRequestRef.current += 1;
@@ -547,9 +554,9 @@ export default function App() {
   };
   const showManagementActions = !isDemoMode && view === 'cards';
   const drawerModalOpen = filtersOpen || configOpen || generationQueueOpen;
-  const blockingModalOpen = !hasChosenUiLanguage || Boolean(detailId || editorOpen || standaloneGenerationOpen || batchActionDialog);
+  const blockingModalOpen = !hasChosenUiLanguage || Boolean(detailId || editorOpen || imageEdit || standaloneGenerationOpen || batchActionDialog);
   const showFloatingActions = Boolean(hasChosenUiLanguage && !selectionMode && !filtersOpen && !configOpen && !detailId);
-  const floatingActionsHidden = editorOpen || standaloneGenerationOpen;
+  const floatingActionsHidden = editorOpen || Boolean(imageEdit) || standaloneGenerationOpen;
   const updateBadgeLabel = restartRequiredVersion
     ? t('restartRequired')
     : (updateStatus?.update_available && updateStatus.update_capability !== 'source' ? t('updateAvailable') : undefined);
@@ -666,9 +673,10 @@ export default function App() {
       </div>
     )}
     {!standaloneGenerationOpen && detailId && <ItemDetailModal key={detailId} t={t} id={detailId} uiLanguage={uiLanguage} preferredLanguage={detailReturnLanguage?.id === detailId ? detailReturnLanguage.language : preferredLanguage} clusters={localizedClusters} tags={tags} onClose={closeItemDetail} onCopyPrompt={showCopyToast} onChanged={saved} onDelete={isDemoMode ? undefined : deleteDetail} onOpenItem={setDetailId} onGenerate={openGenerationFromDetail} onGenerationHistory={(item, jobId) => openGenerationFromDetail(item, undefined, jobId)} onEdit={(item) => { closeItemDetail(); setEditing(item); setEditorOpen(true); }} showMutations={!isDemoMode} showManagementActions={showManagementActions} canGenerate={!isDemoMode} />}
+    {imageEdit && <ImageEditPanel item={imageEdit.item} image={imageEdit.image} language={uiLanguage} onClose={() => { setDetailId(imageEdit.item.id); setImageEdit(undefined); }} onHistory={() => { setImageEdit(undefined); setGenerationQueueOpen(true); setGenerationQueueRefreshKey(key => key + 1); }} onSaved={saved} />}
     {toast && <div className={`toast copy-toast elegant-toast ${toast.tone}${toastClosing ? ' is-closing' : ''}`} role="status"><span className="toast-icon">{toast.tone === 'success' ? <Check size={16} /> : <XCircle size={16} />}</span><span className="toast-title">{toast.title}</span></div>}
     {editorOpen && <ItemEditorModal t={t} item={editing} clusters={localizedClusters} tags={tags} defaultAiProvider={defaultAiProvider} onClose={() => setEditorOpen(false)} onSaved={saved} onDeleted={deleted} allowDelete={showManagementActions} />}
-    {standaloneGenerationOpen && <GenerationPanel item={generationSourceItem} initialDraft={generationDraft} t={t} preferredLanguage={preferredLanguage} clusters={localizedClusters} tags={tags} defaultAiProvider={defaultAiProvider} promptVariablesEnabled={Boolean(appConfig?.features?.camelot?.percival)} initialJobId={focusedGenerationJobId} onClose={closeStandaloneGeneration} onOpenProviders={openProviders} onQueueChanged={() => setGenerationQueueRefreshKey(key => key + 1)} onAccepted={(item, message) => { saved(); setToast({ title: message || t('saveReference'), tone: 'success' }); if (item?.id) setDetailId(item.id); }} />}
+    {standaloneGenerationOpen && <GenerationPanel item={generationSourceItem} initialDraft={generationDraft} t={t} uiLanguage={uiLanguage} preferredLanguage={preferredLanguage} clusters={localizedClusters} tags={tags} defaultAiProvider={defaultAiProvider} promptVariablesEnabled={Boolean(appConfig?.features?.camelot?.percival)} initialJobId={focusedGenerationJobId} onClose={closeStandaloneGeneration} onOpenProviders={openProviders} onQueueChanged={() => setGenerationQueueRefreshKey(key => key + 1)} onAccepted={(item, message) => { saved(); setToast({ title: message || t('saveReference'), tone: 'success' }); if (item?.id) setDetailId(item.id); }} />}
     </div>
   </div>
 }

@@ -784,22 +784,88 @@ class OpenAICodexNativeProvider:
             quality = normalize_codex_quality(parameters.get("quality"))
             image_model = normalize_codex_image_model(job.model or parameters.get("image_model"))
             input_images = self._input_image_data_urls(job, Path(library_path))
-            image_b64, reported = self._collect_image(
-                effective_prompt,
-                size=size,
-                quality=quality,
-                image_model=image_model,
-                input_images=input_images,
-            )
-            try:
-                image_bytes = base64.b64decode(image_b64, validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise CodexNativeAuthError("Codex response contained invalid image data") from exc
+            from backend.services.image_edit import validate_edit, prepare_selection, prepare_erase, composite_selection, prepare_notes, composite_notes, prepare_pin_matte
+            validate_edit(parameters, job.provider)
+            edit = parameters.get("image_edit", {})
+            edit_mode = edit.get("mode")
+            selection_context = None
+            notes_context = None
+            original_data = None
+            local_output = None
+            if edit_mode:
+                original_data, _ = _decode_data_url(input_images[0]["image_url"])
+            if edit_mode in ("selection", "erase"):
+                if edit_mode == "erase":
+                    crop, mask, selection_context = prepare_erase(original_data, edit)
+                    input_images = [{"image_url": _data_url_from_bytes(value)} for value in (crop, mask)]
+                    effective_prompt = ("Edit the FIRST clean image. The SECOND image is a position-matched mask: white is the exact area to erase and black is protected. "
+                                        "Remove content only within the white area and inpaint the background. Continue surrounding lines across the hole at their exact angles, "
+                                        "spacing and phase; match local grain, focus and lighting. Keep the protected context pixel-aligned: "
+                                        "no reframing, scale change, texture smoothing or movement. "
+                                        "Return only the clean edited image, never the mask or its colors.")
+                else:
+                    crop, selection_context = prepare_selection(original_data, edit)
+                    input_images = [{"image_url": _data_url_from_bytes(crop)}]
+                    effective_prompt = prompt
+                size = "1024x1024"
+            elif edit_mode == "notes":
+                clean, guide, effective_prompt, notes_context = prepare_notes(original_data, edit)
+                input_images = [{"image_url": _data_url_from_bytes(data)} for data in (clean, guide)]
+                size = None
+            elif edit_mode == "cutout":
+                from backend.services.image_edit_tools import try_flat_cutout
+                local_output = try_flat_cutout(original_data)
+                effective_prompt = ("Return only a grayscale foreground alpha matte for the supplied image, at exactly the same framing and aspect ratio. "
+                                    "White (255) means foreground to keep; black (0) means background to remove; gray is only for soft edges or partial transparency. "
+                                    "Do not redraw, recolor, move, crop, or include the original image, text or a checkerboard. Output only the grayscale matte image.")
+                size = None
+            elif edit_mode == "resize":
+                from backend.services.image_edit_tools import resize
+                local_output = resize(original_data, edit["width"], edit["height"])
+                size = None
+            if local_output is not None:
+                image_bytes = local_output
+                effective_prompt = "Local " + edit_mode
+                reported = {}
+            else:
+                image_b64, reported = self._collect_image(
+                    effective_prompt,
+                    size=size,
+                    quality=quality,
+                    image_model=image_model,
+                    input_images=input_images,
+                )
+                try:
+                    image_bytes = base64.b64decode(image_b64, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise CodexNativeAuthError("Codex response contained invalid image data") from exc
+            if selection_context is not None:
+                image_bytes = composite_selection(image_bytes, selection_context, erase=edit_mode == "erase")
+            if notes_context is not None:
+                matte_bytes = None
+                if notes_context[2]:
+                    from backend.services.image_edit_instances import instance_recolor
+                    matte_reference = guide if instance_recolor(notes_context) else image_bytes
+                    matte_b64, _ = self._collect_image(
+                        prepare_pin_matte(notes_context),
+                        size=None,
+                        quality=quality,
+                        image_model=image_model,
+                        input_images=[{"image_url": _data_url_from_bytes(value)} for value in (original_data, matte_reference)],
+                    )
+                    try:
+                        matte_bytes = base64.b64decode(matte_b64, validate=True)
+                    except (binascii.Error, ValueError) as exc:
+                        raise CodexNativeAuthError("Codex response contained invalid object matte data") from exc
+                image_bytes = composite_notes(image_bytes, notes_context, matte_bytes)
+            if edit_mode == "cutout" and local_output is None:
+                from backend.services.image_edit_tools import apply_matte
+                image_bytes = apply_matte(original_data, image_bytes)
             with Image.open(BytesIO(image_bytes)) as image:
                 pixel_size = f"{image.width}x{image.height}"
             metadata = {
                 **reported,
-                "generation_route": "images",
+                "generation_route": "local" if local_output is not None else "images",
                 "pixel_size": pixel_size,
                 "provider": PROVIDER_ID,
                 "auth_mode": AUTH_MODE,
