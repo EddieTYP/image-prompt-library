@@ -2,7 +2,7 @@
 
 ## Current stable direction
 
-Image Prompt Library is a local-first prompt and image manager. The current stable release is `v0.11.2`; its public GitHub Pages demo is a static, read-only catalogue of attributed prompt/image references. Private-library management, local data, and optional OAuth generation remain local-install features. The application code is AGPL-3.0-or-later, with commercial licensing available for organizations that need different terms.
+Image Prompt Library is a local-first prompt and image manager. For the current stable release, see [GitHub Latest](https://github.com/EddieTYP/image-prompt-library/releases/latest). The public GitHub Pages demo is a static, read-only catalogue of attributed prompt/image references. Private-library management, local data, and optional OAuth generation remain local-install features. The application code is AGPL-3.0-or-later, with commercial licensing available for organizations that need different terms.
 
 The project does not provide hosted accounts, checkout, payments, SaaS sync, or a hosted private library. Library storage, credentials, and other local provider state remain on the user's machine. Optional image generation sends the prompt and selected reference images to the chosen provider; title suggestions send only prompt text.
 

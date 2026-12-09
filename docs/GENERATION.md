@@ -65,7 +65,7 @@ For Grok, the composer uses `grok-imagine-image-2.0` and exposes Low or Medium q
 
 *The provider menu changes the provider for this generation session. Each provider has its own available controls.*
 
-Review completed results from the **Work queue**. For each result, choose **Save as new item**, **Use result as edit input**, **Retry**, or **Discard**. **Attach to current item** is also available when the result came from an unchanged saved reference. **Use as draft** copies the result's prompt and reusable settings back into the composer. Batch review keeps each result's position and advances to the next unfinished result. Using a result as a draft or edit input pauses review; **Continue review** returns to the remaining results.
+Review completed results from the **Work queue**. You can save a result, open **Edit image**, retry, or discard it. **Use as reference image** uses the image as input for a new generation instead of opening the editor. **Attach to current item** is also available for an unchanged saved reference. You can copy a result’s prompt and settings back to the composer; **Continue review** takes you back to the remaining batch results.
 
 Queued and running jobs remain in the Work queue if you close or refresh the page. Deleting a source reference does not cancel them; completed detached results can still be saved as new items.
 
@@ -80,6 +80,14 @@ Before saving a result as a new reference, edit its details. You can use **Sugge
   <img src="assets/screenshots/generation-save-as-new-item.jpg" alt="Save as new reference with Suggest title and editable details for result 3 of 3" width="100%" />
 </p>
 <p align="center"><sub>Edit the details before saving the result to your library.</sub></p>
+
+## Edit a result before saving
+
+1. Generate an image and choose **Edit image** on its preview. No need to save it first. You can also open the same editor from a Library image.
+2. For example, choose **Note**, click or tap a jacket, enter “make this jacket orange,” and apply the edit. Try another change on that result. If the editor can’t identify the object, use **Mark** to draw the area you mean.
+3. Prefer the first edit? Select **Version 1**. Choose **Save as new** to add just that version to the library, or keep editing from it. Saving one version doesn’t save the others or replace the original. Save any other versions you want before discarding the editing session.
+
+For a whole-picture change, choose **Image**. Use **Erase** to brush out an object, **Cutout** for a transparent background, or **Size** to change pixel dimensions without an AI request. AI edits use the ChatGPT / Codex connection.
 
 ## Keep several results in one Library card
 

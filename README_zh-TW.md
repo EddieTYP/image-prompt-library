@@ -17,7 +17,9 @@
 
 ## 版本狀態
 
-`v0.11.4` 是目前穩定版本，可從 [GitHub Latest](https://github.com/EddieTYP/image-prompt-library/releases/latest) 下載。此版本簡化圖片檢視介面、改善儲存與重試，並讓圖庫載入更多結果。詳見 [v0.11.4 更新說明](docs/releases/v0.11.4.md)。**升級前請先備份：應用程式 rollback 不會撤銷 migration 012，v0.11.2 無法處理升級後的備份。** 從舊版升級仍須留意 [v0.11.3 的 rollback 限制](docs/releases/v0.11.3.md)。[v0.11.2](docs/releases/v0.11.2.md) 的直接 Images 生成，以及 [v0.11.0](docs/releases/v0.11.0.md) 的 Grok、多圖卡片與批量整理功能維持可用。
+`v0.12.0` 是目前穩定版本，可從 [GitHub Latest](https://github.com/EddieTYP/image-prompt-library/releases/latest) 下載。圖庫內的圖片和剛生成的結果都能直接編輯；可以試改幾個版本，再將喜歡的版本另存新圖，原圖不會被覆寫。詳見 [v0.12.0 更新說明](docs/releases/v0.12.0.md)及[編輯指南](docs/GENERATION.md#edit-a-result-before-saving)。
+
+**升級前請先備份：應用程式 rollback 不會撤銷 migration 012，v0.11.2 無法處理升級後的備份。** 從舊版升級仍須留意 [v0.11.3 的 rollback 限制](docs/releases/v0.11.3.md)。[v0.11.2](docs/releases/v0.11.2.md) 的直接 Images 生成，以及 [v0.11.0](docs/releases/v0.11.0.md) 的 Grok、多圖卡片與批量整理功能維持可用。
 
 ## 快速開始
 

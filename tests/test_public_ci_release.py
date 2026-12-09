@@ -228,7 +228,7 @@ def test_v010_release_docs_define_stable_update_behavior():
     notes_path = ROOT / "docs" / "releases" / "v0.10.0.md"
     assert notes_path.exists()
     notes = notes_path.read_text(encoding="utf-8")
-    current_notes = (ROOT / "docs" / "releases" / "v0.11.4.md").read_text(encoding="utf-8")
+    current_notes = (ROOT / "docs" / "releases" / "v0.12.0.md").read_text(encoding="utf-8")
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
     readmes = (
         (ROOT / "README.md").read_text(encoding="utf-8"),
@@ -240,22 +240,23 @@ def test_v010_release_docs_define_stable_update_behavior():
 
     assert "# Image Prompt Library v0.10.0" in notes
     assert "`v0.10.0` introduced the features below" in notes
-    assert "`v0.11.4` is the current stable release" in current_notes
+    assert "`v0.12.0` is the current stable release" in current_notes
     assert "Explore" in notes
     assert "appearance choices" in notes
     assert "Generation review" in notes
     assert "Normal install and update commands select it by default" in current_notes
     assert "newest compatible stable release" in installation
-    assert "currently `v0.11.4`" in installation
+    assert "currently `v0.12.0`" in installation
+    assert "currently `v0.11.4`" not in installation
     assert "To test `v0.10.0` while it is a prerelease" not in installation
     assert "only when intentionally testing that prerelease" not in installation
     assert "prerelease candidate" not in notes.lower()
     assert "stable promotion" not in notes.lower()
     assert "## Release gate" not in notes
     assert "No paid generation request" not in notes
-    assert "`v0.11.4` is the current stable release" in readmes[0]
-    assert "`v0.11.4` 是目前穩定版本" in readmes[1]
-    assert "`v0.11.4` 是当前稳定版本" in readmes[2]
+    assert "`v0.12.0` is the current stable release" in readmes[0]
+    assert "`v0.12.0` 是目前穩定版本" in readmes[1]
+    assert "`v0.12.0` 是当前稳定版本" in readmes[2]
     assert "`v0.10.0` is the current stable release" not in readmes[0]
     assert "`v0.10.0` 已是目前 stable release" not in readmes[1]
     assert "`v0.10.0` 已是当前 stable release" not in readmes[2]
@@ -263,6 +264,8 @@ def test_v010_release_docs_define_stable_update_behavior():
     assert "`v0.10.2` 已是目前 stable release" not in readmes[1]
     assert "`v0.10.2` 已是当前 stable release" not in readmes[2]
     for readme in readmes:
+        assert "docs/releases/v0.12.0.md" in readme
+        assert "docs/GENERATION.md#edit-a-result-before-saving" in readme
         assert "candidate" not in readme.lower()
         assert "release gate" not in readme.lower()
     assert 'release.get("prerelease")' in posix_installer
@@ -339,6 +342,7 @@ def test_v0113_stable_release_keeps_backup_boundary_explicit():
     notes = (ROOT / "docs" / "releases" / "v0.11.3.md").read_text(encoding="utf-8")
     assert "[v0.11.3](v0.11.3.md)" in unreleased
     assert "[v0.11.4](v0.11.4.md)" in unreleased
+    assert "[v0.12.0](v0.12.0.md) for the current stable release" in unreleased
     assert "No unreleased changes." in unreleased
     assert "This version is not published yet" not in notes
     assert "`v0.11.3` is a previous maintenance release" in notes
@@ -352,7 +356,7 @@ def test_v0113_stable_release_keeps_backup_boundary_explicit():
 def test_v0114_stable_release_keeps_verification_and_recovery_limits_explicit():
     notes = (ROOT / "docs" / "releases" / "v0.11.4.md").read_text(encoding="utf-8")
     assert "# Image Prompt Library v0.11.4" in notes
-    assert "`v0.11.4` is the current stable release" in notes
+    assert "`v0.11.4` is a previous maintenance release" in notes
     assert "Older completed saves without the durable acceptance marker" in notes
     assert "deleted target is not recreated" in notes
     assert "adds no database migration" in notes
@@ -360,6 +364,18 @@ def test_v0114_stable_release_keeps_verification_and_recovery_limits_explicit():
     assert "candidate assets were promoted unchanged" in notes
     assert "41296457619" in notes
     assert "not an additional default-install test" in notes
+
+
+def test_v0120_docs_distinguish_edit_versions_from_saved_items():
+    guide = (ROOT / "docs" / "GENERATION.md").read_text(encoding="utf-8")
+    notes = (ROOT / "docs" / "releases" / "v0.12.0.md").read_text(encoding="utf-8")
+    assert "## Edit a result before saving" in guide
+    for document in (guide, notes):
+        for action in ("Edit image", "Note", "Mark", "Save as new"):
+            assert f"**{action}**" in document
+    assert "Unsaved versions are not added to your library" in notes
+    assert "48100052216" in notes
+    assert "after rollback to v0.11.4" in notes
 
 
 def test_v0101_release_notes_explain_the_update_fix_to_users():

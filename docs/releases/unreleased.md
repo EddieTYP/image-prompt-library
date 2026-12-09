@@ -2,7 +2,9 @@
 
 No unreleased changes.
 
-See [v0.11.4](v0.11.4.md) for the current stable maintenance release: simpler image review, safer saving and retries, and Library pagination.
+See [v0.12.0](v0.12.0.md) for the current stable release: edit library images and generated results, then save the versions you want.
+
+See [v0.11.4](v0.11.4.md) for the earlier review and saving improvements: simpler image review, safer saving and retries, and Library pagination.
 
 See [v0.11.3](v0.11.3.md) for the migration 012 backup/rollback compatibility boundary when upgrading from older releases.
 
