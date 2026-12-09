@@ -65,29 +65,36 @@ For Grok, the composer uses `grok-imagine-image-2.0` and exposes Low or Medium q
 
 *The provider menu changes the provider for this generation session. Each provider has its own available controls.*
 
-Review completed results from the **Work queue**. You can save a result, open **Edit image**, retry, or discard it. **Use as reference image** uses the image as input for a new generation instead of opening the editor. **Attach to current item** is also available for an unchanged saved reference. You can copy a result’s prompt and settings back to the composer; **Continue review** takes you back to the remaining batch results.
+Review completed results from the **Work queue**. **Save to library** keeps the generated result; **Edit image** opens it for changes without saving it first. Under **More actions**, **Use as reference image** starts a new generation using the image as input. You can also retry, discard, or attach a result to an unchanged source item when available. **Use these settings** copies the prompt and settings to the composer; **Continue review** returns to the remaining batch results.
 
 Queued and running jobs remain in the Work queue if you close or refresh the page. Deleting a source reference does not cancel them; completed detached results can still be saved as new items.
 
-<p align="center">
-  <img src="assets/screenshots/generation-review-result.jpg" alt="Generation review showing result 3 of 3 with save and attach controls" width="100%" />
-</p>
-<p align="center"><sub>Review each result before you save, reuse, retry, or discard it.</sub></p>
-
-Before saving a result as a new reference, edit its details. You can use **Suggest title**, or enter a title yourself. The read-only generation record shows the provider, model, batch position, and original item when available.
+The sailboat screenshots use an original illustration and sample records to show the workflow. They do not show a live AI generation.
 
 <p align="center">
-  <img src="assets/screenshots/generation-save-as-new-item.jpg" alt="Save as new reference with Suggest title and editable details for result 3 of 3" width="100%" />
+  <img src="assets/screenshots/generation-review-result.jpg" alt="First sailboat preview in a three-image batch, with Save to library and Edit image below the result" width="100%" />
 </p>
-<p align="center"><sub>Edit the details before saving the result to your library.</sub></p>
+<p align="center"><sub>To try a change first, choose Edit image beside Save to library.</sub></p>
+
+To keep the generated result itself, choose **Save to library**. Enter a title, or use **Suggest title** if available. Open **More details** for optional fields. When reviewing a batch, **Save and continue** moves to the next result if one remains.
+
+<p align="center">
+  <img src="assets/screenshots/generation-save-as-new-item.jpg" alt="Save to library form for result 1 of 3, with the title visible, More details collapsed and Save and continue below" width="100%" />
+</p>
 
 ## Edit a result before saving
 
 1. Generate an image and choose **Edit image** on its preview. No need to save it first. You can also open the same editor from a Library image.
-2. For example, choose **Note**, click or tap a jacket, enter “make this jacket orange,” and apply the edit. Try another change on that result. If the editor can’t identify the object, use **Mark** to draw the area you mean.
-3. Prefer the first edit? Select **Version 1**. Choose **Save as new** to add just that version to the library, or keep editing from it. Saving one version doesn’t save the others or replace the original. Save any other versions you want before discarding the editing session.
+2. To reproduce the sailboat example below, choose **Size → Custom dimensions** and turn off **Keep proportions**. Starting from 960 × 720 px, apply 800 × 640 px to create **Version 1**. Apply a second resize to 640 × 400 px to create **Version 2**.
+3. Select **Version 1** again, then choose **Save as new**. The library gets the 800 × 640 version, not the last resize. The original stays unchanged. Save any other versions you want before discarding the editing session.
 
-For a whole-picture change, choose **Image**. Use **Erase** to brush out an object, **Cutout** for a transparent background, or **Size** to change pixel dimensions without an AI request. AI edits use the ChatGPT / Codex connection.
+![Desktop editor showing Original, the selected Version 1, Version 2 and Save as new at the right](assets/screenshots/image-editor-versions.png)
+
+On a narrow phone screen, **Save as new** sits below the version buttons:
+
+<img src="assets/screenshots/image-editor-versions-mobile.png" alt="Phone layout with Version 1 selected and Save as new on the next row" width="390" />
+
+Both resizes run locally without AI. For AI edits, connect ChatGPT / Codex. Use **Image** to describe a whole-picture change, **Note** to point to an object, or **Mark** to draw the area yourself. **Erase** brushes out an object; **Cutout** removes the background.
 
 ## Keep several results in one Library card
 

@@ -105,7 +105,7 @@ def test_public_readme_explains_current_workflows_and_screenshots():
     for label in (
         "Explore", "Library", "Config → Providers", "ChatGPT / Codex OAuth",
         "Grok OAuth", "Default AI provider", "Suggest title", "Use title",
-        "via ChatGPT", "via Grok", "Work queue", "Save as new item",
+        "via ChatGPT", "via Grok", "Work queue", "Save to library", "Save as new",
     ):
         assert label in readme
     assert "copy public sample prompts" in readme
@@ -169,6 +169,10 @@ def test_readmes_lead_with_the_local_product_and_label_the_online_demo():
         assert screenshot_paths[0] in content[: content.index("## ")]
         assert content.count(screenshot_paths[3]) == 1
         assert content.index(demo_heading) < positions[3] < content.index(sample_heading)
+        editor_shot = "docs/assets/screenshots/image-editor-versions.png"
+        assert positions[2] < content.index(editor_shot) < content.index(demo_heading)
+        assert "Save as new item" not in content
+        assert "Save to library" in content and "Save as new" in content
 
 
 def test_generation_guide_uses_current_product_screenshots():
@@ -177,7 +181,7 @@ def test_generation_guide_uses_current_product_screenshots():
     for filename in [
         "generation-review-result.jpg", "generation-save-as-new-item.jpg",
         "generation-grok-provider.png", "default-ai-provider.png",
-        "library-image-management.png",
+        "library-image-management.png", "image-editor-versions.png", "image-editor-versions-mobile.png",
     ]:
         relative_path = f"assets/screenshots/{filename}"
         assert relative_path in guide
@@ -187,6 +191,9 @@ def test_generation_guide_uses_current_product_screenshots():
     assert "generation-composer-running.png" not in guide
     assert "generation-composer-result.png" not in guide
     assert guide.index("generation-review-result.jpg") < guide.index("generation-save-as-new-item.jpg")
+    tutorial = guide.split("## Edit a result before saving", 1)[1].split("\n## ", 1)[0]
+    assert tutorial.index("**Version 1**") < tutorial.index("**Version 2**") < tutorial.index("**Save as new**")
+    assert tutorial.index("image-editor-versions.png") < tutorial.index("image-editor-versions-mobile.png")
 
 
 def test_documentation_screenshot_extensions_match_file_content():
@@ -196,6 +203,8 @@ def test_documentation_screenshot_extensions_match_file_content():
         "docs/assets/screenshots/local-app-detail.jpg",
         "docs/assets/screenshots/generation-review-result.jpg",
         "docs/assets/screenshots/generation-save-as-new-item.jpg",
+        "docs/assets/screenshots/image-editor-versions.png",
+        "docs/assets/screenshots/image-editor-versions-mobile.png",
         "docs/assets/screenshots/generation-grok-provider.png",
         "docs/assets/screenshots/default-ai-provider.png",
         "docs/assets/screenshots/library-image-management.png",

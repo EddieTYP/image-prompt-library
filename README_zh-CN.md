@@ -76,9 +76,9 @@ image-prompt-library sample-data zh_hant awesome-gpt-image-2
 
 *Explore 用于浏览 collection；Library 用于管理个别卡片。*
 
-![卡片详情：图片、prompt 语言版本、标签和来源](docs/assets/screenshots/local-app-detail.jpg)
+![图库图片详情：标题上方有编辑图片的图标](docs/assets/screenshots/local-app-detail.jpg)
 
-*同一卡片集中保存图片、prompt 和来源。新生成的图片亦会保留 provider 及 model 资料。*
+*点击标题上方的图片铅笔图标可编辑这张图；prompt 旁边的按钮则是用文字生成另一张图。帆船是原创插画，截图使用示例记录，并非 AI 现场生成。*
 
 ## 使用 ChatGPT 或 Grok 生成图片
 
@@ -88,7 +88,11 @@ image-prompt-library sample-data zh_hant awesome-gpt-image-2
 2. 选择 **Default AI provider**。偏好会保存在目前的浏览器；生成时仍可暂时转用另一个 provider，不影响默认。
 3. 打开 **Generate**，输入 prompt，可选择加入参考图。Prompt 可使用 `{{主体}}` 等变量，生成前先填入内容。
 4. 选择可用的比例、质量及其他选项。一次生成 1 张或一组 3、5、10 张，再从 **Work queue** 查看结果。
-5. 选择 **Save as new item**，或附加至未经修改的来源卡片。查看同一组结果时，之后的图片可加入第一张结果创建的卡片，集中在同一详情窗口浏览。
+5. 选择 **存到图库**（Save to library）保留生成结果，或选 **编辑图片**（Edit image）先尝试修改。也可附加到未经修改的来源卡片；同一组的后续结果可加入第一张结果创建的卡片。
+
+![编辑器选中版本 1，仍可切换到版本 2，或点击 Save as new 另存](docs/assets/screenshots/image-editor-versions.png)
+
+*更喜欢第一版？选“版本 1”，再点 **另存新项目**（Save as new）。只有选中的版本会加入图库，原图不变。*
 
 Grok 使用 `grok-imagine-image-2.0`，提供 Low／Medium 质量、1K／2K 分辨率，最多三张参考图。ChatGPT 最多支持四张参考图，另有自己的质量选项。切换 provider 后会显示相应选项。
 
