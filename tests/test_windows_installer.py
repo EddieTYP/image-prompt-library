@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,16 @@ from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def clear_inherited_installation(monkeypatch: pytest.MonkeyPatch):
+    # A developer's library must never override the fixture .env during uninstall.
+    for name in tuple(os.environ):
+        if name.upper().startswith(("IMAGE_PROMPT_LIBRARY_", "SAMPLE_DATA_")) or name.upper() in {
+            "BACKUP_DIR", "BACKEND_HOST", "BACKEND_PORT",
+        }:
+            monkeypatch.delenv(name)
 
 
 def read(path: str) -> str:
@@ -67,7 +78,9 @@ def test_native_windows_smoke_and_ci_contract():
     assert "npm install" in windows_job
     assert "npm run build" in windows_job
     assert "tests/test_windows_installer.py" in windows_job
-    assert "tests/windows-installer-smoke.ps1" in windows_job
+    assert "tests/windows-installer-smoke.ps1 -CheckUserPath" in windows_job
+    assert 'if (-not $CheckUserPath) { $pathOptions += "-SkipPath" }' in smoke
+    assert 'SetEnvironmentVariable("Path"' not in smoke
 
 
 @pytest.mark.parametrize("dirty_kind", ("tracked", "untracked"))
@@ -196,6 +209,30 @@ $result | ConvertTo-Json -Compress
     ]
 
 
+def test_smoke_never_falls_back_to_an_unrelated_shim(tmp_path: Path):
+    smoke = powershell_literal(ROOT / "tests" / "windows-installer-smoke.ps1")
+    prefix = tmp_path / "Missing prefix"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "image-prompt-library.cmd").write_text("@echo WRONG-APP\n", encoding="ascii")
+    result = run_powershell(
+        f"""
+$source = [IO.File]::ReadAllText({smoke})
+$start = $source.IndexOf('function Assert-True')
+$end = $source.IndexOf('$runFailure = $null')
+Invoke-Expression $source.Substring($start, $end - $start)
+$prefix = {powershell_literal(prefix)}
+$repoRoot = {powershell_literal(tmp_path)}
+$env:Path = {powershell_literal(str(other) + ';')} + $env:Path
+Invoke-App -Arguments @('status') | ConvertTo-Json -Compress
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["ExitCode"] != 0
+    assert "WRONG-APP" not in payload["Output"]
+
+
 def test_native_windows_smoke_cleanup_is_independent_and_keep_root_is_explicit(
     tmp_path: Path,
 ):
@@ -220,7 +257,8 @@ $originalReleaseBase = [Environment]::GetEnvironmentVariable('IMAGE_PROMPT_LIBRA
 $sleeper = $null
 $script:stopCalls = 0
 function Invoke-App {{
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [string]$ShimPath)
+    if ($ShimPath -cne (Join-Path $prefix 'bin\\image-prompt-library.cmd')) {{ throw 'unexpected cleanup command' }}
     if ($Arguments[0] -eq 'stop') {{
         $script:stopCalls++
         return [pscustomobject]@{{ ExitCode = 0; Output = 'stopped' }}
@@ -249,6 +287,7 @@ $second = [pscustomobject]@{{ Errors = $keepErrors; RootExists = Test-Path -Lite
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert any("owned app" in error.lower() for error in payload["First"]["Errors"])
+    assert not any("unexpected cleanup command" in error for error in payload["First"]["Errors"])
     assert payload["First"]["StopCalls"] == 1
     assert payload["First"]["RootExists"] is False
     assert payload["First"]["UserPathRestored"] is True
@@ -269,13 +308,20 @@ def run_appctl(
     input_text: str | None = None,
     environment_overrides: dict[str, str] | None = None,
     cwd: Path | None = None,
+    path_fixture: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    controller = ROOT / "scripts" / "appctl.ps1"
     environment = os.environ.copy()
+    if arguments and arguments[0] == "uninstall":
+        if path_fixture is None:
+            raise ValueError("Uninstall tests require an isolated User PATH")
+        controller, _ = with_isolated_user_path(path_fixture, "appctl.ps1", "")
+        environment.pop("IMAGE_PROMPT_LIBRARY_PATH", None)
     environment["IMAGE_PROMPT_LIBRARY_PREFIX"] = str(prefix)
     if environment_overrides:
         environment.update(environment_overrides)
     return subprocess.run(
-        [powershell_executable(), "-NoProfile", "-File", str(ROOT / "scripts" / "appctl.ps1"), *arguments],
+        [powershell_executable(), "-NoProfile", "-File", str(controller), *arguments],
         cwd=cwd or ROOT,
         env=environment,
         input=input_text,
@@ -304,8 +350,34 @@ def run_powershell(script: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def run_installer_function(script: str) -> subprocess.CompletedProcess[str]:
-    installer = powershell_literal(ROOT / "scripts" / "install.ps1")
+def with_isolated_user_path(tmp_path: Path, script_name: str, initial: str) -> tuple[Path, Path]:
+    """Use a per-test file for User PATH, shared with child PowerShell processes."""
+    state = tmp_path / "user-path.txt"
+    state.write_text(initial, encoding="utf-8")
+    source = read(f"scripts/{script_name}")
+    path = powershell_literal(state)
+    target = r"""(?:["']User["']|\[EnvironmentVariableTarget\]::User)"""
+    get, reads = re.subn(
+        rf"""\[Environment\]::GetEnvironmentVariable\(["']Path["'], {target}\)""",
+        lambda _: f"[IO.File]::ReadAllText({path})",
+        source,
+    )
+    mocked, writes = re.subn(
+        rf"""\[Environment\]::SetEnvironmentVariable\(["']Path["'], (.+), {target}\)""",
+        lambda m: f"[IO.File]::WriteAllText({path}, {m[1]})",
+        get,
+    )
+    assert (reads, writes) == {"appctl.ps1": (2, 1), "install.ps1": (2, 2)}[script_name]
+    assert not re.search(r"""(?i)SetEnvironmentVariable\(\s*["']Path["']""", mocked)
+    copy = tmp_path / script_name
+    copy.write_text(mocked, encoding="utf-8-sig")
+    return copy, state
+
+
+def run_installer_function(
+    script: str, *, source: Path = ROOT / "scripts" / "install.ps1"
+) -> subprocess.CompletedProcess[str]:
+    installer = powershell_literal(source)
     return run_powershell(
         f"""
 $source = [IO.File]::ReadAllText({installer})
@@ -339,6 +411,8 @@ def run_sample_data_installer(
     app_root: Path,
     library: Path,
     environment: dict[str, str],
+    *,
+    cwd: Path = ROOT,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -355,7 +429,7 @@ def run_sample_data_installer(
             "-LibraryPath",
             str(library),
         ],
-        cwd=ROOT,
+        cwd=cwd,
         env={**os.environ, **environment},
         capture_output=True,
         text=True,
@@ -557,7 +631,8 @@ def test_real_release_package_extracts_with_hardened_windows_installer(tmp_path:
     for relative_path in (
         "backend",
         "frontend/dist",
-        "sample-data/manifests",
+        "sample-data/licenses",
+        "sample-data/ATTRIBUTION.md",
         "scripts/appctl.sh",
         "scripts/library-archive.py",
         "scripts/install.sh",
@@ -627,7 +702,9 @@ Assert-VersionPayload -Root {powershell_literal(destination)} -ExpectedVersion '
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (destination / "VERSION").read_text(encoding="ascii").strip() == version
-    assert (destination / "sample-data" / "manifests").is_dir()
+    assert not (destination / "sample-data" / "manifests").exists()
+    assert (destination / "sample-data" / "ATTRIBUTION.md").is_file()
+    assert (destination / "backend" / "services" / "sample_packs.py").is_file()
     assert (destination / "LICENSE").is_file()
     assert not any(path.exists() for path in repo_artifacts)
 
@@ -938,6 +1015,52 @@ Switch-VersionTransactional -Context $context -TargetVersion 'v1'
     ]
 
 
+def test_windows_appctl_round_trips_non_ascii_runtime_paths(tmp_path: Path):
+    app = tmp_path / "測試 User" / "app"
+    result = run_appctl_function(
+        rf"""
+$ctx = [pscustomobject]@{{ RunDir = {powershell_literal(tmp_path)} }}
+$root = {powershell_literal(app)}
+$python = Join-Path $root '.venv\Scripts\python.exe'
+$start = [DateTime]::UtcNow
+$record = [pscustomobject]@{{
+    pid = 123
+    process_start_time_utc = $start.ToString("o")
+    process_start_time_utc_ticks = $start.Ticks
+    process_executable_path = $python
+    app_root = $root
+    version = 'v1.0.0'
+    host = '127.0.0.1'
+    port = 8000
+    stdout_log = Join-Path $root 'out.log'
+    stderr_log = Join-Path $root 'err.log'
+    created_at = $start.ToString("o")
+}}
+$path = Join-Path $ctx.RunDir 'server.json'
+Write-ServerRecordFileAtomically -Path $path -Record $record
+$read = Read-ServerRecord -Context $ctx
+$previousController = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+[IO.File]::WriteAllText($path, ($record | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+$previousRecord = Read-ServerRecord -Context $ctx
+$version = [pscustomobject]@{{ Version = $record.version; Root = $root; Python = $python }}
+[pscustomobject]@{{
+    identity = Test-ServerRecordMatches -Expected $record -Actual $read
+    version = Test-ServerRecordMatchesVersion -Record $read -Version $version
+    previous_controller = Test-ServerRecordMatchesVersion -Record $previousController -Version $version
+    previous_record = Test-ServerRecordMatchesVersion -Record $previousRecord -Version $version
+}} | ConvertTo-Json -Compress
+"""
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip()) == {
+        "identity": True,
+        "version": True,
+        "previous_controller": True,
+        "previous_record": True,
+    }
+
+
 def test_windows_appctl_stop_uses_retained_handle_for_disposable_child(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1136,7 +1259,7 @@ def test_windows_appctl_uninstall_preserves_private_library_by_default_with_spac
     library = tmp_path / "private library"
     write_uninstall_layout(prefix, library)
 
-    result = run_appctl(prefix, "uninstall")
+    result = run_appctl(prefix, "uninstall", path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
@@ -1145,25 +1268,88 @@ def test_windows_appctl_uninstall_preserves_private_library_by_default_with_spac
     assert result.stdout.index("Private library preserved at") < result.stdout.index("uninstalled")
 
 
+@pytest.mark.parametrize("relative", [
+    "backups/old", "backups/2025/save", "private/renamed", "other/manual.tar.gz", "old/export",
+    "library/copy", "other/no-extension", "app/downloads/v1.0.0/image-prompt-library-v1.0.0.tar.gz",
+])
+def test_windows_uninstall_stops_before_removing_backups_or_path(tmp_path: Path, relative: str):
+    prefix = tmp_path / "app prefix"
+    library = tmp_path / "private library"
+    write_uninstall_layout(prefix, library)
+    archive = library / "copy" if relative == "library/copy" else prefix / relative
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if relative == "private/renamed":
+        (archive.parent / ".image-prompt-library-backup-output.lock").touch()
+    if relative in {"private/renamed", "other/no-extension", "library/copy"} or "downloads" in relative:
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.addfile(tarfile.TarInfo("manifest.json"))
+        if "downloads" in relative:
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".gz.sha256").write_text(f"{checksum}  {archive.name}\n", encoding="ascii")
+    else:
+        archive.write_bytes(b"partial recovery copy")
+    before = archive.read_bytes()
+    result = run_appctl(
+        prefix, "uninstall", "--delete-library", "--yes", path_fixture=tmp_path,
+        environment_overrides={"BACKUP_DIR": str(prefix / "old")},
+    )
+
+    assert result.returncode != 0
+    assert "backup" in result.stderr.lower() and "outside" in result.stderr.lower()
+    assert archive.read_bytes() == before
+    assert (prefix / "bin" / "image-prompt-library-delegate.ps1").exists()
+    assert (library / "private.txt").read_text(encoding="ascii") == "keep\n"
+
+
+@pytest.mark.parametrize("first_member", ["VERSION", "LICENSE"])
+def test_windows_uninstall_ignores_release_cache_and_external_backups(tmp_path: Path, first_member: str):
+    prefix = tmp_path / "app"
+    library = tmp_path / "library"
+    write_uninstall_layout(prefix, library)
+    (prefix / "backups").mkdir()
+    (prefix / "backups" / ".image-prompt-library-backup-output.lock").write_bytes(b"0")
+    cache = prefix / "app" / "downloads" / "v1.0.0" / "image-prompt-library-v1.0.0.tar.gz"
+    cache.parent.mkdir(parents=True)
+    with tarfile.open(cache, "w:gz") as bundle:
+        bundle.addfile(tarfile.TarInfo(first_member))
+    checksum = hashlib.sha256(cache.read_bytes()).hexdigest()
+    cache.with_suffix(".gz.sha256").write_text(f"{checksum}  {cache.name}\n", encoding="ascii")
+    saved = tmp_path / "elsewhere" / "recover.tar.gz"
+    saved.parent.mkdir()
+    saved.write_bytes(b"keep")
+    result = run_appctl(
+        prefix, "uninstall", path_fixture=tmp_path, environment_overrides={"BACKUP_DIR": str(saved.parent)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert not prefix.exists()
+    assert saved.read_bytes() == b"keep"
+
+
 def test_windows_appctl_uninstall_deletes_private_library_after_exact_confirmation(tmp_path: Path):
     prefix = tmp_path / "app prefix"
     library = tmp_path / "private library"
     write_uninstall_layout(prefix, library)
 
-    result = run_appctl(prefix, "uninstall", "--delete-library", input_text="DELETE\n")
+    result = run_appctl(prefix, "uninstall", "--delete-library", input_text="DELETE\n", path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
     assert not library.exists()
 
 
-def test_windows_appctl_uninstall_deletes_private_library_with_yes(tmp_path: Path):
+def test_windows_appctl_uninstall_deletes_private_library_with_yes(tmp_path: Path, monkeypatch):
+    unrelated = tmp_path / "other library"
+    unrelated.mkdir()
+    sentinel = unrelated / "private.txt"
+    sentinel.write_text("keep", encoding="ascii")
+    monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_PATH", str(unrelated))
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
 
-    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes")
+    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes", path_fixture=tmp_path)
 
+    assert sentinel.read_text(encoding="ascii") == "keep"
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
     assert not library.exists()
@@ -1176,7 +1362,7 @@ def test_windows_appctl_uninstall_preserves_normally_missing_private_library(tmp
     library = tmp_path / "missing-library"
     (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={library}\n", encoding="ascii")
 
-    result = run_appctl(prefix, "uninstall")
+    result = run_appctl(prefix, "uninstall", path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
@@ -1189,7 +1375,7 @@ def test_windows_appctl_uninstall_refusal_leaves_app_and_library_unchanged(tmp_p
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
 
-    result = run_appctl(prefix, "uninstall", "--delete-library", input_text="delete\n")
+    result = run_appctl(prefix, "uninstall", "--delete-library", input_text="delete\n", path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert "cancelled" in result.stdout.lower()
@@ -1211,7 +1397,7 @@ def test_windows_appctl_uninstall_rejects_duplicate_and_unknown_options(tmp_path
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
 
-    result = run_appctl(prefix, "uninstall", *arguments)
+    result = run_appctl(prefix, "uninstall", *arguments, path_fixture=tmp_path)
 
     assert result.returncode == 1
     assert (prefix / "bin" / "image-prompt-library-delegate.ps1").is_file()
@@ -1249,6 +1435,7 @@ def test_windows_appctl_uninstall_rejects_unsafe_targets_before_mutation(tmp_pat
     result = run_appctl(
         prefix,
         "uninstall",
+        path_fixture=tmp_path,
         environment_overrides={"IMAGE_PROMPT_LIBRARY_PATH": str(library)},
     )
 
@@ -1281,6 +1468,7 @@ def test_windows_appctl_uninstall_rejects_prefix_junction_before_read_or_write(t
     result = run_appctl(
         prefix,
         "uninstall",
+        path_fixture=tmp_path,
         environment_overrides={"IMAGE_PROMPT_LIBRARY_PATH": str(library)},
     )
 
@@ -1309,7 +1497,7 @@ def test_windows_appctl_uninstall_rejects_prefix_reparse_ancestor_before_mutatio
     sentinel = prefix / "sentinel.txt"
     sentinel.write_text("keep\n", encoding="ascii")
 
-    result = run_appctl(prefix, "uninstall", "--yes")
+    result = run_appctl(prefix, "uninstall", "--yes", path_fixture=tmp_path)
 
     assert result.returncode == 1
     assert "reparse" in result.stderr.lower()
@@ -1334,7 +1522,7 @@ def test_windows_appctl_uninstall_rejects_library_junction_before_mutation(tmp_p
         pytest.skip(f"Windows junction creation unavailable: {created.stderr.strip()}")
     (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={library}\n", encoding="ascii")
 
-    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes")
+    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes", path_fixture=tmp_path)
 
     assert result.returncode == 1
     assert "reparse" in result.stderr.lower()
@@ -1358,6 +1546,7 @@ def test_windows_appctl_uninstall_rejects_dangling_prefix_reparse_without_mutati
     result = run_appctl(
         prefix,
         "uninstall",
+        path_fixture=tmp_path,
         environment_overrides={"IMAGE_PROMPT_LIBRARY_PATH": str(library)},
     )
 
@@ -1381,7 +1570,7 @@ def test_windows_appctl_uninstall_rejects_dangling_library_reparse_without_mutat
     local_sentinel = tmp_path / "local-sentinel.txt"
     local_sentinel.write_text("keep\n", encoding="ascii")
 
-    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes")
+    result = run_appctl(prefix, "uninstall", "--delete-library", "--yes", path_fixture=tmp_path)
 
     assert result.returncode == 1
     assert "reparse" in result.stderr.lower()
@@ -1396,42 +1585,37 @@ def test_windows_appctl_uninstall_safe_working_directory_failure_is_nonmutating(
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
-    appctl = powershell_literal(ROOT / "scripts" / "appctl.ps1")
     original_text = f"Keep;{prefix / 'bin'};Tail"
-    path_state = tmp_path / "path-state.txt"
-    script = f"""
-$original = [Environment]::GetEnvironmentVariable("Path", "User")
-try {{
-    [Environment]::SetEnvironmentVariable("Path", {powershell_literal(original_text)}, "User")
-    $env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
-    $env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
-    $env:SystemRoot = "Z:\\missing-system-root"
-    & {appctl} uninstall
-}} finally {{
-    $after = [Environment]::GetEnvironmentVariable("Path", "User")
-    [IO.File]::WriteAllText({powershell_literal(path_state)}, $after, [Text.Encoding]::UTF8)
-    [Environment]::SetEnvironmentVariable("Path", $original, "User")
-}}
+    appctl, state = with_isolated_user_path(tmp_path, "appctl.ps1", original_text)
+    result = run_powershell(
+        f"""
+$env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
+$env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
+$env:SystemRoot = "Z:\\missing-system-root"
+& {powershell_literal(appctl)} uninstall
+exit $LASTEXITCODE
 """
-
-    result = run_powershell(script)
+    )
 
     assert result.returncode == 1
-    assert path_state.read_text(encoding="utf-8-sig") == original_text
+    assert state.read_text(encoding="utf-8") == original_text
     assert not (prefix / "run").exists()
     assert (prefix / "bin" / "image-prompt-library-delegate.ps1").is_file()
     assert (library / "private.txt").is_file()
 
 
-def test_windows_appctl_uninstall_reports_partial_library_delete_failure(tmp_path: Path):
+@pytest.mark.parametrize("share", ["None", "ReadWrite"])
+def test_windows_appctl_uninstall_handles_locked_library(tmp_path: Path, share: str):
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
-    appctl = powershell_literal(ROOT / "scripts" / "appctl.ps1")
+    original = f"Keep;{prefix / 'bin'};Tail"
+    controller, state = with_isolated_user_path(tmp_path, "appctl.ps1", original)
+    appctl = powershell_literal(controller)
     script = f"""
 $env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
 $env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
-$lock = [IO.File]::Open({powershell_literal(library / "private.txt")}, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+$lock = [IO.File]::Open({powershell_literal(library / "private.txt")}, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::{share})
 try {{
     & powershell.exe -NoProfile -File {appctl} uninstall --delete-library --yes
     $code = $LASTEXITCODE
@@ -1446,10 +1630,18 @@ try {{
     assert result.returncode == 0
     assert json.loads(result.stdout.strip().splitlines()[-1]) == {
         "code": 1,
-        "app_exists": False,
+        "app_exists": share == "None",
         "library_exists": True,
         "private_exists": True,
     }
+    assert (library / "private.txt").read_text(encoding="ascii") == "keep\n"
+    if share == "None":
+        # The backup scan cannot read this file. Stop before touching PATH or the app.
+        assert state.read_text(encoding="utf-8") == original
+        assert (prefix / "bin" / "image-prompt-library-delegate.ps1").is_file()
+        assert "Application removed" not in result.stdout
+        return
+    # A readable file can still block deletion after the app has been removed.
     assert f"Application removed at {prefix.resolve()}." in result.stdout
     assert "application removal succeeded, but private library removal failed" in result.stderr.lower()
 
@@ -1461,7 +1653,7 @@ def test_windows_appctl_uninstall_works_when_invoked_inside_prefix(tmp_path: Pat
     working_directory = prefix / "app" / "nested"
     working_directory.mkdir(parents=True)
 
-    result = run_appctl(prefix, "uninstall", cwd=working_directory)
+    result = run_appctl(prefix, "uninstall", cwd=working_directory, path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
@@ -1472,36 +1664,28 @@ def test_windows_appctl_uninstall_removes_only_matching_user_path_entry(tmp_path
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
-    appctl = powershell_literal(ROOT / "scripts" / "appctl.ps1")
     unmatched = tmp_path / "other" / ".." / "other-bin"
     original_text = f'Alpha;;"{unmatched}";bad|entry;"{prefix / "bin"}";'
-    script = f"""
-$original = [Environment]::GetEnvironmentVariable("Path", "User")
-try {{
-    [Environment]::SetEnvironmentVariable("Path", {powershell_literal(original_text)}, "User")
-    $env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
-    $env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
-    & powershell.exe -NoProfile -File {appctl} uninstall
-    $code = $LASTEXITCODE
-    $after = [Environment]::GetEnvironmentVariable("Path", "User")
-    [pscustomobject]@{{ code = $code; path = $after }} | ConvertTo-Json -Compress
-}} finally {{
-    [Environment]::SetEnvironmentVariable("Path", $original, "User")
-}}
+    appctl, state = with_isolated_user_path(tmp_path, "appctl.ps1", original_text)
+    result = run_powershell(
+        f"""
+$env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
+$env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
+& {powershell_literal(appctl)} uninstall
+exit $LASTEXITCODE
 """
+    )
 
-    result = run_powershell(script)
-
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout.strip().splitlines()[-1])
-    assert payload == {"code": 0, "path": f'Alpha;;"{unmatched}";bad|entry;'}
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text(encoding="utf-8") == f'Alpha;;"{unmatched}";bad|entry;'
 
 
 def test_windows_appctl_uninstall_stops_an_owned_runtime_before_removing_app(tmp_path: Path):
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
-    appctl = powershell_literal(ROOT / "scripts" / "appctl.ps1")
+    controller, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    appctl = powershell_literal(controller)
     script = f"""
 $env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
 $env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
@@ -1553,7 +1737,8 @@ def test_windows_appctl_uninstall_retains_conflicting_runtime_and_targets(tmp_pa
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_uninstall_layout(prefix, library)
-    appctl = powershell_literal(ROOT / "scripts" / "appctl.ps1")
+    controller, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    appctl = powershell_literal(controller)
     script = f"""
 $env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(prefix)}
 $env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(library)}
@@ -1616,49 +1801,11 @@ def test_windows_appctl_uninstall_does_not_follow_junction(tmp_path: Path):
     if created.returncode != 0:
         pytest.skip(f"Windows junction creation unavailable: {created.stderr.strip()}")
 
-    result = run_appctl(prefix, "uninstall")
+    result = run_appctl(prefix, "uninstall", path_fixture=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
     assert sentinel.read_text(encoding="ascii") == "keep"
-
-
-def test_windows_appctl_stop_waits_for_prefix_transaction_lock(tmp_path: Path):
-    ready_path = tmp_path / "lock-ready"
-    holder_script = f"""
-. {powershell_literal(ROOT / 'scripts' / 'appctl.ps1')} help
-$context = [pscustomobject]@{{ Prefix = {powershell_literal(tmp_path)} }}
-$lock = Enter-PrefixTransactionLock -Context $context
-try {{
-    [IO.File]::WriteAllText({powershell_literal(ready_path)}, "ready")
-    Start-Sleep -Milliseconds 1500
-}} finally {{
-    Exit-PrefixTransactionLock -Mutex $lock
-}}
-"""
-    holder = subprocess.Popen(
-        [powershell_executable(), "-NoProfile", "-Command", holder_script],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        deadline = time.monotonic() + 5
-        while not ready_path.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert ready_path.exists(), holder.communicate(timeout=1)[1]
-
-        started = time.monotonic()
-        result = run_appctl(tmp_path, "stop")
-        elapsed = time.monotonic() - started
-
-        assert result.returncode == 0, result.stderr
-        assert elapsed >= 1.0
-    finally:
-        if holder.poll() is None:
-            holder.terminate()
-        holder.communicate(timeout=5)
 
 
 def test_windows_appctl_atomic_publication_preserves_existing_destination(tmp_path: Path):
@@ -1771,8 +1918,10 @@ def test_windows_appctl_uses_runtime_endpoint_and_safe_argument_boundaries():
     assert "$status.Record.host" in status_section
     assert "$status.Record.port" in status_section
     assert "Test-BindHost -HostName $hostName" in start_section
-    assert '$arguments = @("-m", "uvicorn", "backend.main:app", "--host", $hostName, "--port", [string]$port)' in start_section
-    assert start_section.index("Test-BindHost -HostName $hostName") < start_section.index("$arguments = @(")
+    assert '@("-m", "backend.update_runner", "serve")' in start_section
+    assert '@("-m", "uvicorn", "backend.main:app", "--host", $hostName, "--port", [string]$port)' in start_section
+    assert start_section.index("Test-BindHost -HostName $hostName") < start_section.index("$arguments = if")
+    assert "$env:BACKEND_HOST = $hostName" in start_section and "$env:BACKEND_PORT = [string]$port" in start_section
     assert 'if ($HostName.Contains(":")) { "[" + $HostName.Replace("%", "%25") + "]" }' in script
     assert '$HostName -in @("0.0.0.0", "::")' in script
 
@@ -2277,7 +2426,8 @@ def test_windows_installer_cmd_preserves_success_when_uninstall_deletes_its_pref
     scripts = prefix / "app" / "versions" / "v1.0.0" / "scripts"
     scripts.mkdir(parents=True)
     (prefix / "app" / "current-version").write_text("v1.0.0\n", encoding="ascii")
-    shutil.copyfile(ROOT / "scripts" / "appctl.ps1", scripts / "appctl.ps1")
+    controller, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    shutil.copyfile(controller, scripts / "appctl.ps1")
     library = tmp_path / "private library"
     library.mkdir()
     (library / "sentinel.txt").write_text("keep\n", encoding="ascii")
@@ -2367,7 +2517,20 @@ $env:IMAGE_PROMPT_LIBRARY_CMD_DELEGATE_START_TICKS = [string](Get-Process -Id $P
     if failure_kind == "launch":
         script += "function Start-Process { throw 'forced helper launch failure' }\n"
     else:
-        script += "function Start-Process {}\n"
+        script += """
+function Start-Process {}
+$script:readinessPolls = 0
+function Start-Sleep {
+    param([int]$Milliseconds)
+    # A 20 ms deadline permits at most one 50 ms sleep. Measure the real
+    # polling loop, independent of powershell.exe startup and Add-Type.
+    $script:readinessPolls++
+    if ($script:readinessPolls -gt 1 -or $Milliseconds -gt 50) {
+        throw 'helper ignored the focused readiness timeout'
+    }
+    Microsoft.PowerShell.Utility\\Start-Sleep -Milliseconds $Milliseconds
+}
+"""
     script += """
 try {
     Start-DeferredPrefixRemoval -Context $context -Retired $retired -ReadyTimeoutMilliseconds 20
@@ -2377,14 +2540,10 @@ try {
 }
 """
 
-    started = time.monotonic()
     result = run_appctl_function(script)
-    elapsed = time.monotonic() - started
-
     assert result.returncode == 0, result.stdout + result.stderr
     expected = "forced helper launch failure" if failure_kind == "launch" else "did not start"
     assert expected in result.stdout.lower()
-    assert elapsed < 1, f"helper readiness timeout ignored the focused test bound ({elapsed:.2f}s)"
 
 
 def test_windows_generated_delegate_publishes_its_own_reuse_safe_identity():
@@ -2402,7 +2561,8 @@ def test_windows_cmd_uninstall_cleanup_completes_while_invoking_cmd_stays_alive(
     scripts = prefix / "app" / "versions" / "v1.0.0" / "scripts"
     scripts.mkdir(parents=True)
     (prefix / "app" / "current-version").write_text("v1.0.0\n", encoding="ascii")
-    shutil.copyfile(ROOT / "scripts" / "appctl.ps1", scripts / "appctl.ps1")
+    controller, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    shutil.copyfile(controller, scripts / "appctl.ps1")
     library = tmp_path / "library"
     library.mkdir()
     (library / "sentinel.txt").write_text("keep\n", encoding="ascii")
@@ -2412,35 +2572,49 @@ def test_windows_cmd_uninstall_cleanup_completes_while_invoking_cmd_stays_alive(
     )
     assert generated.returncode == 0, generated.stdout + generated.stderr
     environment = os.environ.copy()
+    environment["IMAGE_PROMPT_LIBRARY_PREFIX"] = str(prefix)
+    environment["IMAGE_PROMPT_LIBRARY_PATH"] = str(library)
     environment["PATH"] = str(prefix / "bin") + os.pathsep + environment["PATH"]
     command_done = tmp_path / "command-done.txt"
-    shell = subprocess.Popen(
-        ["cmd.exe", "/d", "/q", "/k"],
-        cwd=ROOT,
-        env=environment,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    try:
-        assert shell.stdin is not None
-        shell.stdin.write(f'image-prompt-library uninstall & echo done>"{command_done}"\n')
-        shell.stdin.flush()
-        deadline = time.monotonic() + 10
-        while not command_done.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert command_done.exists(), "persistent cmd did not finish the uninstall command"
-        assert shell.poll() is None, "persistent cmd exited unexpectedly"
-        deadline = time.monotonic() + 10
-        while prefix.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not prefix.exists(), "cleanup waited for persistent cmd.exe instead of the delegate"
-    finally:
-        if shell.poll() is None and shell.stdin is not None:
-            shell.stdin.write("exit\n")
+    transcript = tmp_path / "persistent-cmd.log"
+    with transcript.open("wb") as output:
+        shell = subprocess.Popen(
+            ["cmd.exe", "/d", "/q", "/k"],
+            cwd=ROOT,
+            env=environment,
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            assert shell.stdin is not None
+            # Read the shim's exit status on a separate command line so cmd
+            # expands ERRORLEVEL only after the delegate has returned.
+            shell.stdin.write(f'image-prompt-library uninstall\n>"{command_done}" echo %ERRORLEVEL%\n')
             shell.stdin.flush()
-        shell.communicate(timeout=10)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and shell.poll() is None:
+                if command_done.exists() and command_done.stat().st_size:
+                    break
+                time.sleep(0.05)
+            log = transcript.read_text(errors="replace")[-1500:]
+            assert command_done.exists(), f"persistent cmd did not finish the uninstall command\n{log}"
+            assert command_done.read_text(encoding="ascii").strip() == "0", log
+            # Keep the invoking shell alive while both the shim directory and
+            # the retired payload are removed, even on a slow PowerShell start.
+            deadline = time.monotonic() + 15
+            while (prefix.exists() or any(tmp_path.glob(".prefix.uninstall-*"))) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not prefix.exists(), f"cleanup waited for persistent cmd.exe instead of the delegate\n{log}"
+            assert not any(tmp_path.glob(".prefix.uninstall-*")), log
+            assert (library / "sentinel.txt").read_text(encoding="ascii") == "keep\n"
+            assert shell.poll() is None, f"persistent cmd exited unexpectedly\n{log}"
+        finally:
+            if shell.poll() is None and shell.stdin is not None:
+                shell.stdin.write("exit\n")
+                shell.stdin.flush()
+            shell.communicate(timeout=30)
 
 
 def test_windows_installer_generated_shim_does_not_leak_handled_native_exit(
@@ -2570,7 +2744,8 @@ def test_windows_installer_rolls_back_late_publication_and_start_failure(tmp_pat
     (app / "current-version").write_text("v1.0.0\n", encoding="ascii")
     (app / "previous-version").write_text("v0.9.0\n", encoding="ascii")
     prefix.mkdir(exist_ok=True)
-    (prefix / ".env").write_text("old env\n", encoding="ascii")
+    old_env = f"# Preserve this setting\nIMAGE_PROMPT_LIBRARY_PATH={library}\n"
+    (prefix / ".env").write_text(old_env, encoding="utf-8")
     (prefix / "bin").mkdir()
     (prefix / "bin" / "image-prompt-library.ps1").write_text("old ps1\n", encoding="ascii")
     (prefix / "bin" / "image-prompt-library.cmd").write_text("old cmd\n", encoding="ascii")
@@ -2587,7 +2762,7 @@ def test_windows_installer_rolls_back_late_publication_and_start_failure(tmp_pat
     assert (old_target / "keep.txt").read_text(encoding="ascii") == "old runtime"
     assert (app / "current-version").read_text(encoding="ascii") == "v1.0.0\n"
     assert (app / "previous-version").read_text(encoding="ascii") == "v0.9.0\n"
-    assert (prefix / ".env").read_text(encoding="ascii") == "old env\n"
+    assert (prefix / ".env").read_text(encoding="utf-8") == old_env
     assert (prefix / "bin" / "image-prompt-library.ps1").read_text(encoding="ascii") == "old ps1\n"
     assert (prefix / "bin" / "image-prompt-library.cmd").read_text(encoding="ascii") == "old cmd\n"
     assert not (app / "versions" / "v1.2.3").exists()
@@ -2607,7 +2782,8 @@ def test_windows_installer_restores_published_state_when_replacing_target_then_s
     (app / "current-version").write_text("v1.0.0\n", encoding="ascii")
     (app / "previous-version").write_text("v0.9.0\n", encoding="ascii")
     prefix.mkdir(exist_ok=True)
-    (prefix / ".env").write_text("old env\n", encoding="ascii")
+    old_env = f"# Preserve this setting\nIMAGE_PROMPT_LIBRARY_PATH={library}\n"
+    (prefix / ".env").write_text(old_env, encoding="utf-8")
     (prefix / "bin").mkdir()
     (prefix / "bin" / "image-prompt-library.ps1").write_text("old ps1\n", encoding="ascii")
     (prefix / "bin" / "image-prompt-library.cmd").write_text("old cmd\n", encoding="ascii")
@@ -2621,7 +2797,7 @@ def test_windows_installer_restores_published_state_when_replacing_target_then_s
     assert "intentional start failure" in result.stderr
     assert (app / "current-version").read_text(encoding="ascii") == "v1.0.0\n"
     assert (app / "previous-version").read_text(encoding="ascii") == "v0.9.0\n"
-    assert (prefix / ".env").read_text(encoding="ascii") == "old env\n"
+    assert (prefix / ".env").read_text(encoding="utf-8") == old_env
     assert (prefix / "bin" / "image-prompt-library.ps1").read_text(encoding="ascii") == "old ps1\n"
     assert (prefix / "bin" / "image-prompt-library.cmd").read_text(encoding="ascii") == "old cmd\n"
     assert (replaced_target / "locked.txt").read_text(encoding="ascii") == "locked old target"
@@ -2703,30 +2879,17 @@ def test_windows_installer_preserves_user_path_text_when_appending(tmp_path: Pat
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_test_release(release_dir)
-    installer = powershell_literal(ROOT / "scripts" / "install.ps1")
-    release = powershell_literal(release_dir)
-    prefix_literal = powershell_literal(prefix)
-    library_literal = powershell_literal(library)
-    python_literal = powershell_literal(shutil.which("python.exe") or shutil.which("python") or "python")
-    script = f"""
-$original = [Environment]::GetEnvironmentVariable("Path", "User")
-try {{
-    [Environment]::SetEnvironmentVariable("Path", "Alpha;;Beta;", "User")
-    & powershell.exe -NoProfile -File {installer} -Version v1.2.3 -Prefix {prefix_literal} -LibraryPath {library_literal} -ReleaseBaseUrl {release} -PythonExe {python_literal} -NoStart
-    $code = $LASTEXITCODE
-    $after = [Environment]::GetEnvironmentVariable("Path", "User")
-    [pscustomobject]@{{ code = $code; path = $after }} | ConvertTo-Json -Compress
-}} finally {{
-    [Environment]::SetEnvironmentVariable("Path", $original, "User")
-}}
-"""
+    original_text = "Alpha;;Beta;"
+    installer, state = with_isolated_user_path(tmp_path, "install.ps1", original_text)
+    result = subprocess.run(
+        [powershell_executable(), "-NoProfile", "-File", str(installer), "-Version", "v1.2.3",
+         "-Prefix", str(prefix), "-LibraryPath", str(library), "-ReleaseBaseUrl", str(release_dir),
+         "-PythonExe", sys.executable, "-NoStart"],
+        text=True, capture_output=True, timeout=30,
+    )
 
-    result = run_powershell(script)
-
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout.strip().splitlines()[-1])
-    assert payload["code"] == 0
-    assert payload["path"] == f"Alpha;;Beta;;{(prefix / 'bin').resolve()}"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text(encoding="utf-8") == f"Alpha;;Beta;;{(prefix / 'bin').resolve()}"
 
 
 def test_windows_installer_preserves_malformed_user_path_entries(tmp_path: Path):
@@ -2734,60 +2897,40 @@ def test_windows_installer_preserves_malformed_user_path_entries(tmp_path: Path)
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
     write_test_release(release_dir)
-    installer = powershell_literal(ROOT / "scripts" / "install.ps1")
-    release = powershell_literal(release_dir)
-    prefix_literal = powershell_literal(prefix)
-    library_literal = powershell_literal(library)
-    python_literal = powershell_literal(shutil.which("python.exe") or shutil.which("python") or "python")
     quoted_noncanonical_target = prefix / "other" / ".." / "bin"
     original_text = f'Alpha;;"{quoted_noncanonical_target}";bad|entry;'
-    script = f"""
-$original = [Environment]::GetEnvironmentVariable("Path", "User")
-try {{
-    [Environment]::SetEnvironmentVariable("Path", {powershell_literal(original_text)}, "User")
-    & powershell.exe -NoProfile -File {installer} -Version v1.2.3 -Prefix {prefix_literal} -LibraryPath {library_literal} -ReleaseBaseUrl {release} -PythonExe {python_literal} -NoStart
-    $code = $LASTEXITCODE
-    $after = [Environment]::GetEnvironmentVariable("Path", "User")
-    [pscustomobject]@{{ code = $code; path = $after }} | ConvertTo-Json -Compress
-}} finally {{
-    [Environment]::SetEnvironmentVariable("Path", $original, "User")
-}}
-"""
+    installer, state = with_isolated_user_path(tmp_path, "install.ps1", original_text)
+    result = subprocess.run(
+        [powershell_executable(), "-NoProfile", "-File", str(installer), "-Version", "v1.2.3",
+         "-Prefix", str(prefix), "-LibraryPath", str(library), "-ReleaseBaseUrl", str(release_dir),
+         "-PythonExe", sys.executable, "-NoStart"],
+        text=True, capture_output=True, timeout=30,
+    )
 
-    result = run_powershell(script)
-
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout.strip().splitlines()[-1])
-    assert payload["code"] == 0
-    assert payload["path"] == original_text
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text(encoding="utf-8") == original_text
 
 
 def test_windows_installer_path_rollback_removes_only_added_entry_and_preserves_concurrent_edits(
     tmp_path: Path,
 ):
     bin_path = tmp_path / "prefix" / "bin"
+    installer, state = with_isolated_user_path(tmp_path, "install.ps1", "UserBefore")
     result = run_installer_function(
         f"""
-$originalUser = [Environment]::GetEnvironmentVariable('Path', 'User')
-$originalProcess = $env:Path
-try {{
-    [Environment]::SetEnvironmentVariable('Path', 'UserBefore', 'User')
-    $env:Path = 'ProcessBefore'
-    $change = Add-UserPathEntry -BinPath {powershell_literal(bin_path)}
-    [Environment]::SetEnvironmentVariable('Path', ([Environment]::GetEnvironmentVariable('Path', 'User') + ';UserConcurrent'), 'User')
-    $env:Path += ';ProcessConcurrent'
-    Undo-AddedPathEntry -BinPath {powershell_literal(bin_path)} -Change $change
-    [pscustomobject]@{{
-        user = [Environment]::GetEnvironmentVariable('Path', 'User')
-        process = $env:Path
-        added_user = $change.AddedUser
-        added_process = $change.AddedProcess
-    }} | ConvertTo-Json -Compress
-}} finally {{
-    [Environment]::SetEnvironmentVariable('Path', $originalUser, 'User')
-    $env:Path = $originalProcess
-}}
-"""
+$env:Path = 'ProcessBefore'
+$change = Add-UserPathEntry -BinPath {powershell_literal(bin_path)}
+[IO.File]::AppendAllText({powershell_literal(state)}, ';UserConcurrent')
+$env:Path += ';ProcessConcurrent'
+Undo-AddedPathEntry -BinPath {powershell_literal(bin_path)} -Change $change
+[pscustomobject]@{{
+    user = [IO.File]::ReadAllText({powershell_literal(state)})
+    process = $env:Path
+    added_user = $change.AddedUser
+    added_process = $change.AddedProcess
+}} | ConvertTo-Json -Compress
+""",
+        source=installer,
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2816,6 +2959,7 @@ def write_test_release(
     locked_start_failure: bool = False,
     lock_backup_during_setup: bool = False,
     setup_delay_ms: int = 0,
+    controller_prelude: str = "",
 ) -> None:
     release_dir.mkdir(parents=True)
     artifact_name = f"image-prompt-library-{version}.tar.gz"
@@ -2825,7 +2969,7 @@ def write_test_release(
         "pyproject.toml": "[project]\nname='image-prompt-library'\nversion='1.2.3'\n",
         "backend/main.py": "app = None\n",
         "frontend/dist/index.html": "<!doctype html>\n",
-        "scripts/appctl.ps1": (
+        "scripts/appctl.ps1": controller_prelude + (
             "$global:testLock = [IO.File]::Open((Join-Path $PSScriptRoot 'locked.bin'), 'OpenOrCreate', 'ReadWrite', 'None')\n"
             "if ($args -contains 'internal-start') { throw 'intentional locked start failure' }\n"
             if locked_start_failure
@@ -3029,7 +3173,8 @@ def test_windows_cmd_uninstall_retires_old_generation_before_concurrent_start_an
     scripts = prefix / "app" / "versions" / "v0.9.0" / "scripts"
     scripts.mkdir(parents=True)
     controller_path = scripts / "appctl.ps1"
-    controller = read("scripts/appctl.ps1")
+    isolated, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    controller = isolated.read_text(encoding="utf-8-sig")
     controller = controller.replace(
         "function Enter-PrefixTransactionLock {\n    param($Context)\n",
         "function Enter-PrefixTransactionLock {\n"
@@ -3190,6 +3335,7 @@ def test_windows_cmd_uninstall_retires_old_generation_before_concurrent_start_an
     "arguments, expected_code",
     [
         (("start", "--no-browser"), 1),
+        (("stop",), 0),
         (("rollback",), 1),
         (("uninstall", "--yes"), 0),
     ],
@@ -3212,34 +3358,59 @@ def test_windows_mutations_wait_for_the_installer_prefix_transaction_lock(
         "Invoke-Expression $source.Substring(0, $entryPoint)\n"
         f"$mutex = Enter-InstallLock -AppPrefix {powershell_literal(prefix)}\n"
         f"[IO.File]::WriteAllText({powershell_literal(marker)}, 'ready')\n"
-        "try { Start-Sleep -Milliseconds 1200 } finally { Exit-InstallLock -Mutex $mutex }\n",
+        "try { [Console]::ReadLine() | Out-Null } finally { Exit-InstallLock -Mutex $mutex }\n",
         encoding="ascii",
     )
+    # Hold the real installer mutex until explicitly released. Only shorten
+    # the controller timeout in this copy so contention has an observable result.
+    isolated, _ = with_isolated_user_path(tmp_path, "appctl.ps1", "")
+    controller = isolated.read_text(encoding="utf-8-sig")
+    wait = "$mutex.WaitOne([TimeSpan]::FromMinutes(2))"
+    assert controller.count(wait) == 1
+    probe = holder.with_name("probe.ps1")
+    probe.write_text(controller.replace(wait, "$mutex.WaitOne(100)"), encoding="utf-8-sig")
+    environment = {
+        "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix),
+        "IMAGE_PROMPT_LIBRARY_PATH": str(library),
+    }
+    shell = [powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     process = subprocess.Popen(
-        [powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(holder)],
+        [*shell, str(holder)],
         cwd=ROOT,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
-        deadline = time.monotonic() + 5
-        while not marker.exists() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 30
+        while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert marker.exists(), process.communicate(timeout=5)
-        started = time.monotonic()
-        result = run_appctl(
-            prefix,
-            *arguments,
-            environment_overrides={"IMAGE_PROMPT_LIBRARY_PATH": str(library)},
+        assert marker.exists(), "installer lock holder did not start"
+        blocked = subprocess.run(
+            [*shell, str(probe), *arguments],
+            cwd=ROOT,
+            env={**os.environ, **environment},
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
-        elapsed = time.monotonic() - started
+        assert blocked.returncode == 1, blocked.stdout + blocked.stderr
+        assert "transaction is already running for this prefix" in (blocked.stdout + blocked.stderr)
+        if arguments[0] == "uninstall":
+            assert prefix.is_dir()
     finally:
-        stdout, stderr = process.communicate(timeout=5)
+        try:
+            stdout, stderr = process.communicate(input="\n", timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
 
     assert process.returncode == 0, stdout + stderr
+    result = run_appctl(prefix, *arguments, environment_overrides=environment, path_fixture=tmp_path)
     assert result.returncode == expected_code, result.stdout + result.stderr
-    assert elapsed >= 0.8, f"{arguments[0]} bypassed the prefix transaction lock ({elapsed:.3f}s)"
+    assert "transaction is already running" not in (result.stdout + result.stderr)
 
 
 def test_windows_installer_cleanup_does_not_follow_junction(tmp_path: Path):
@@ -3409,21 +3580,27 @@ def test_windows_installer_and_controller_lock_on_physical_prefix_identity():
     )[0]
 
     assert "Get-PhysicalPathIdentity" in install_lock
-    assert "Get-PhysicalPathIdentity" in appctl_lock
+    identity = controller.split("function Get-PrefixTransactionName", 1)[1].split("function ", 1)[0]
+    assert "Get-PhysicalPathIdentity" in identity
+    assert "Get-PrefixTransactionName -Context $Context" in appctl_lock
+    assert "$env:IMAGE_PROMPT_LIBRARY_TRANSACTION_NAME = Get-PrefixTransactionName -Context $Context" in controller
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires Windows 8.3 aliases")
 def test_windows_installer_physical_identity_resolves_8dot3_alias_when_available(tmp_path: Path):
+    import ctypes
+
     target = tmp_path / "long physical identity directory"
     target.mkdir()
-    short = subprocess.run(
-        ["cmd.exe", "/d", "/c", f'for %I in ("{target}") do @echo %~sI'],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if not short or "~" not in short or short.lower() == str(target).lower():
-        pytest.skip("8.3 aliases are disabled on this volume")
+    # cmd's FOR quoting can split a path containing spaces and make a real
+    # alias look unavailable. Check the leaf itself, not a shortened parent.
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(target), buffer, len(buffer))
+    assert 0 < length < len(buffer)
+    short = buffer.value
+    if Path(short).name.casefold() == target.name.casefold():
+        pytest.skip("No 8.3 alias was created for the test directory")
+    assert Path(short).samefile(target)
 
     result = run_installer_function(
         f"$a = Get-PhysicalPathIdentity -Path {powershell_literal(short)}; "
@@ -3460,7 +3637,7 @@ def test_windows_installer_places_runtime_then_publishes_shim_and_pointers(tmp_p
         f"IMAGE_PROMPT_LIBRARY_PATH={library.resolve()}",
         "BACKEND_HOST=localhost",
         "BACKEND_PORT=8123",
-        f"BACKUP_DIR={(prefix / 'backups').resolve()}",
+        f"BACKUP_DIR={prefix.resolve()}.backups",
     ]
 
 
@@ -3749,6 +3926,62 @@ Write-Output 'INTERACTIVE-SHELL-RETAINED'
     assert "must not contain each other" in piped.stderr.lower()
 
 
+@pytest.mark.parametrize("live", ["matches", "override", "other_version", "redirect"])
+def test_windows_upgrade_verifies_the_live_library_before_stopping(tmp_path: Path, live: str):
+    release = tmp_path / "release"
+    prefix = tmp_path / "prefix"
+    library = tmp_path / "私人 圖庫"
+    other = tmp_path / "other"
+    for directory in (library, other):
+        directory.mkdir()
+        (directory / "untouched").write_text(directory.name, encoding="utf8")
+    write_test_release(release, extra_members=(("file", "backend/services/windows_upgrade.py"),))
+    old = prefix / "app" / "versions" / "v1.0.0"
+    old.mkdir(parents=True)
+    pointer = prefix / "app" / "current-version"
+    pointer.write_text("v1.0.0\n", encoding="ascii")
+    (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={library}\n", encoding="utf8")
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            body = json.dumps({
+                "version": "v0.9.0" if live == "other_version" else "v1.0.0",
+                "library_path": str(other if live == "override" else library),
+            }, ensure_ascii=False).encode("utf8")
+            self.send_response(302 if live == "redirect" else 200)
+            if live == "redirect":
+                self.send_header("Location", "/wrong")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        write_running_test_controller(old, host="0.0.0.0", port=server.server_port)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = run_installer(release, prefix, library)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert requests == ["/api/config"], result.stdout + result.stderr
+    commands = (old / "scripts" / "commands.log").read_text(encoding="ascii").splitlines()
+    if live == "matches":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert commands == ["internal-owned-runtime", "internal-stop"]
+        assert pointer.read_text().strip() == "v1.2.3"
+        assert "internal-upgrade-start" in result.stdout
+    else:
+        assert result.returncode != 0 and "running Library" in result.stdout + result.stderr
+        assert commands == ["internal-owned-runtime"]
+        assert pointer.read_text().strip() == "v1.0.0"
+        assert not (old.parent / "v1.2.3").exists()
+    for directory in (library, other):
+        assert (directory / "untouched").read_text(encoding="utf8") == directory.name
+
+
 def test_windows_installer_running_update_ignores_no_start_and_preserves_endpoint(tmp_path: Path):
     release_dir = tmp_path / "release"
     prefix = tmp_path / "prefix"
@@ -3767,6 +4000,175 @@ def test_windows_installer_running_update_ignores_no_start_and_preserves_endpoin
     assert "start --host 127.0.0.9 --port 4312 --no-browser" in result.stdout
     assert (app / "current-version").read_text(encoding="ascii") == "v1.2.3\n"
     assert (app / "previous-version").read_text(encoding="ascii") == "v1.0.0\n"
+
+
+@pytest.mark.parametrize("start_failure", [False, True])
+def test_windows_installer_hands_off_non_ascii_runtime_before_switching_version(
+    tmp_path: Path, start_failure: bool
+):
+    release = tmp_path / "release"
+    prefix = tmp_path / "圖庫 App"
+    old = prefix / "app" / "versions" / "v1.0.0"
+    write_installed_version_payload(old, "v1.0.0")
+    (prefix / "app" / "current-version").write_text("v1.0.0\n", encoding="ascii")
+    (old / "scripts" / "appctl.ps1").write_text("throw 'legacy reader'\n", encoding="ascii")
+    (prefix / "run").mkdir()
+    (prefix / "run" / "server.json").write_text(
+        json.dumps({"app_root": str(old)}, ensure_ascii=False), encoding="utf-8"
+    )
+    failure = (
+        "if ($selected -eq 'v1.2.3' -and $args -contains 'internal-start') { throw 'test start failure' }\n"
+        if start_failure else ""
+    )
+    write_test_release(
+        release,
+        controller_prelude=(
+            "$app = Join-Path $env:IMAGE_PROMPT_LIBRARY_PREFIX 'app'\n"
+            "$selected = (Get-Content -LiteralPath (Join-Path $app 'current-version') -Raw).Trim()\n"
+            "($selected + ' ' + ($args -join ' ')) | Add-Content -LiteralPath (Join-Path $app 'commands.log')\n"
+            "if ($args -contains 'internal-owned-runtime') { Write-Output '{\"running\":true,\"host\":\"127.0.0.1\",\"port\":4312}'; exit 0 }\n"
+            + failure
+        ),
+    )
+
+    result = run_installer(release, prefix, tmp_path / "library")
+
+    expected = [
+        "v1.0.0 internal-owned-runtime",
+        "v1.0.0 internal-stop",
+        "v1.2.3 internal-start --host 127.0.0.1 --port 4312 --no-browser",
+    ]
+    app = prefix / "app"
+    if start_failure:
+        assert result.returncode != 0
+        assert "Automatic recovery restored v1.0.0" in result.stdout
+        assert not (app / "versions" / "v1.2.3").exists()
+        expected.extend([
+            "v1.2.3 internal-stop",
+            "v1.0.0 internal-start --host 127.0.0.1 --port 4312 --no-browser",
+        ])
+    else:
+        assert result.returncode == 0, result.stderr
+    assert (app / "current-version").read_text(encoding="ascii").strip() == ("v1.0.0" if start_failure else "v1.2.3")
+    assert (app / "commands.log").read_text(encoding="ascii").splitlines() == expected
+
+
+def test_windows_installer_binds_controllers_to_explicit_target(tmp_path: Path):
+    release = tmp_path / "release"
+    target = tmp_path / "install A"
+    library = tmp_path / "library A"
+    other = tmp_path / "install B"
+    write_test_release(release)
+    for prefix in (target, other):
+        version = prefix / "app" / "versions" / "v1.0.0"
+        version.mkdir(parents=True)
+        write_running_test_controller(version)
+        (prefix / "app" / "current-version").write_text("v1.0.0\n", encoding="ascii")
+    probe = target / "app" / "versions" / "v1.0.0" / "scripts" / "appctl.ps1"
+    probe.write_text(
+        "($args[0] + '|' + $env:IMAGE_PROMPT_LIBRARY_PREFIX + '|' + $env:IMAGE_PROMPT_LIBRARY_PATH) "
+        "| Add-Content -LiteralPath (Join-Path $PSScriptRoot 'targets.log') -Encoding UTF8\n"
+        + probe.read_text(encoding="ascii"),
+        encoding="ascii",
+    )
+
+    result = run_installer(
+        release, target, library,
+        environment={
+            "IMAGE_PROMPT_LIBRARY_PREFIX": str(other),
+            "IMAGE_PROMPT_LIBRARY_PATH": str(tmp_path / "library B"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (probe.parent / "targets.log").read_text(encoding="utf-8-sig").splitlines() == [
+        f"{action}|{target}|{library}" for action in ("internal-owned-runtime", "internal-stop")
+    ]
+    assert (other / "app" / "current-version").read_text(encoding="ascii") == "v1.0.0\n"
+    assert "start --host 127.0.0.1 --port 8000 --no-browser" in result.stdout
+
+
+@pytest.mark.parametrize("start_failure", [False, True])
+def test_windows_direct_upgrade_keeps_configured_library_and_restores_shell(
+    tmp_path: Path, start_failure: bool
+):
+    release = tmp_path / "release"
+    prefix = tmp_path / "install A"
+    library = tmp_path / "images = private"
+    old = prefix / "app" / "versions" / "v1.0.0"
+    old.mkdir(parents=True)
+    (prefix / "app" / "current-version").write_text("v1.0.0\n", encoding="ascii")
+    config = f"# Existing installation\nIMAGE_PROMPT_LIBRARY_PATH=unused\nIMAGE_PROMPT_LIBRARY_PATH={library}\n"
+    (prefix / ".env").write_text(config, encoding="utf-8-sig")
+    trace = (
+        "($args[0] + '|' + $env:IMAGE_PROMPT_LIBRARY_PREFIX + '|' + $env:IMAGE_PROMPT_LIBRARY_PATH) "
+        "| Add-Content -LiteralPath (Join-Path $env:IMAGE_PROMPT_LIBRARY_PREFIX 'targets.log') -Encoding UTF8\n"
+    )
+    write_test_release(release, start_failure=start_failure, controller_prelude=trace)
+    write_running_test_controller(old)
+    probe = old / "scripts" / "appctl.ps1"
+    probe.write_text(trace + probe.read_text(encoding="ascii"), encoding="ascii")
+    # Invoke a script block like the web installer so we can inspect the caller's
+    # environment even after a handled update failure.
+    profile = tmp_path / "isolated user"
+    profile.mkdir()
+    result = run_powershell(f"""
+$env:USERPROFILE = {powershell_literal(profile)}
+$env:IMAGE_PROMPT_LIBRARY_PREFIX = {powershell_literal(tmp_path / 'install B')}
+$env:IMAGE_PROMPT_LIBRARY_PATH = {powershell_literal(tmp_path / 'library B')}
+$installer = [scriptblock]::Create([IO.File]::ReadAllText({powershell_literal(ROOT / 'scripts' / 'install.ps1')}))
+& $installer -Version v1.2.3 -Prefix {powershell_literal(prefix)} -SkipPath -NoStart -ReleaseBaseUrl {powershell_literal(release)} -PythonExe {powershell_literal(shutil.which('python.exe') or shutil.which('python') or 'python')}
+if ($env:IMAGE_PROMPT_LIBRARY_PREFIX -ne {powershell_literal(tmp_path / 'install B')}) {{ throw 'Leaked prefix' }}
+if ($env:IMAGE_PROMPT_LIBRARY_PATH -ne {powershell_literal(tmp_path / 'library B')}) {{ throw 'Leaked library' }}
+Write-Output 'Caller restored'
+""")
+    assert result.returncode == 0, result.stderr
+    assert "Caller restored" in result.stdout
+    assert not (profile / "ImagePromptLibrary").exists()
+    if start_failure:
+        assert "Automatic recovery restored v1.0.0" in result.stdout
+    else:
+        assert "Installed Image Prompt Library v1.2.3" in result.stdout
+    assert (prefix / ".env").read_text(encoding="utf-8-sig") == config
+    actions = ["internal-owned-runtime", "internal-stop", "internal-start"]
+    if start_failure:
+        actions.extend(["internal-stop", "internal-start"])
+    assert (prefix / "targets.log").read_text(encoding="utf-8-sig").splitlines() == [
+        f"{action}|{prefix}|{library}" for action in actions
+    ]
+
+
+@pytest.mark.parametrize("has_path", [True, False])
+def test_windows_installer_rejects_library_change_before_updating(tmp_path: Path, has_path: bool):
+    prefix = tmp_path / "install"
+    old = prefix / "app" / "versions" / "v1.0.0"
+    old.mkdir(parents=True)
+    write_running_test_controller(old)
+    pointer = prefix / "app" / "current-version"
+    pointer.write_text("v1.0.0\n", encoding="ascii")
+    config = f"IMAGE_PROMPT_LIBRARY_PATH={tmp_path / 'images'}\n" if has_path else "BACKEND_PORT=8901\n"
+    (prefix / ".env").write_text(config, encoding="utf-8-sig")
+    result = run_installer(
+        tmp_path / "unused-release", prefix, tmp_path / "wrong library",
+        environment={"USERPROFILE": str(tmp_path / "isolated user")},
+    )
+    assert result.returncode == 1
+    assert "does not match" in result.stderr and "LibraryPath" in result.stderr
+    assert pointer.read_text(encoding="ascii") == "v1.0.0\n"
+    assert not (old / "scripts" / "commands.log").exists()
+    assert not (prefix / "app" / "downloads").exists()
+    assert (prefix / ".env").read_text(encoding="utf-8-sig") == config
+
+
+@pytest.mark.parametrize("value", [r".\images", r"D:images", r"\images"])
+def test_windows_installer_rejects_ambiguous_configured_library(tmp_path: Path, value: str):
+    prefix = tmp_path / "install"
+    prefix.mkdir()
+    (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={value}\n", encoding="utf-8")
+    result = run_installer(tmp_path / "unused-release", prefix, tmp_path / "images")
+    assert result.returncode == 1
+    assert "full path" in result.stderr and "IMAGE_PROMPT_LIBRARY_PATH" in result.stderr
+    assert not (prefix / "app").exists()
 
 
 def test_windows_installer_stopped_update_preserves_stopped_state(tmp_path: Path):
@@ -3807,7 +4209,7 @@ def test_windows_appctl_update_invokes_installer_with_exact_context(
     (scripts / "install.ps1").write_text(
         "[CmdletBinding()]\n"
         "param([string]$Version,[string]$Prefix,[string]$LibraryPath,[string]$ReleaseBaseUrl,[string]$PythonExe='',[string[]]$PythonPrefixArgs=@(),[switch]$NoStart,[switch]$SkipPath,[switch]$NoBrowser)\n"
-        "[ordered]@{ Version=$Version; Prefix=$Prefix; LibraryPath=$LibraryPath; ReleaseBaseUrl=$ReleaseBaseUrl; PythonExe=$PythonExe } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:IMAGE_PROMPT_LIBRARY_PREFIX 'update-args.json') -Encoding UTF8\n"
+        "[ordered]@{ Version=$Version; Prefix=$Prefix; LibraryPath=$LibraryPath; ReleaseBaseUrl=$ReleaseBaseUrl; PythonExe=$PythonExe; SkipPath=$SkipPath.IsPresent } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:IMAGE_PROMPT_LIBRARY_PREFIX 'update-args.json') -Encoding UTF8\n"
         "$global:LASTEXITCODE = 0\n",
         encoding="ascii",
     )
@@ -3822,6 +4224,7 @@ def test_windows_appctl_update_invokes_installer_with_exact_context(
         "LibraryPath": str(library),
         "ReleaseBaseUrl": str(release),
         "PythonExe": str(runtime_python),
+        "SkipPath": True,
     }
 
 
@@ -3831,34 +4234,45 @@ def test_windows_installer_controller_start_does_not_wait_for_detached_app(
     version_root = tmp_path / "version %TEMP% literal"
     scripts = version_root / "scripts"
     scripts.mkdir(parents=True)
-    pid_path = tmp_path / "sleeper.pid"
+    returned = tmp_path / "controller-returned"
+    observed = tmp_path / "child-observed-return"
+    # The detached child can only acknowledge a controller that returns while
+    # it is still running. Compiling the initial PowerShell helper can take
+    # longer than the previous stopwatch threshold on a cold machine. Signal
+    # directly after Invoke-Controller, before the wrapper closes its pipes.
     (scripts / "appctl.ps1").write_text(
         "$processPath = $env:Path\n"
         "[Environment]::SetEnvironmentVariable('PATH', $null, 'Process')\n"
         "[Environment]::SetEnvironmentVariable('Path', $processPath, 'Process')\n"
         "$outLog = Join-Path $PSScriptRoot 'child.out.log'\n"
         "$errLog = Join-Path $PSScriptRoot 'child.err.log'\n"
-        "$sleeper = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 5') -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru\n"
-        f"[IO.File]::WriteAllText({powershell_literal(pid_path)}, [string]$sleeper.Id)\n"
+        f"$env:IPL_TEST_CONTROLLER_RETURNED = {powershell_literal(returned)}\n"
+        f"$env:IPL_TEST_CHILD_ACK = {powershell_literal(observed)}\n"
+        "$wait = '$limit = [DateTime]::UtcNow.AddSeconds(15); "
+        "while ([DateTime]::UtcNow -lt $limit) { "
+        "if ([IO.File]::Exists($env:IPL_TEST_CONTROLLER_RETURNED)) { "
+        "[IO.File]::WriteAllText($env:IPL_TEST_CHILD_ACK, [string]$PID); exit 0 }; "
+        "Start-Sleep -Milliseconds 50 }; exit 1'\n"
+        "Start-Process powershell.exe -ArgumentList @('-NoProfile', '-Command', $wait) "
+        "-WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog\n"
         "Write-Output 'started'\n",
         encoding="ascii",
     )
     result = run_installer_function(
         f"""
-$stopwatch = [Diagnostics.Stopwatch]::StartNew()
 $controllerResult = Invoke-Controller -VersionRoot {powershell_literal(version_root)} -Arguments @('start')
-$stopwatch.Stop()
-$sleeperId = [int][IO.File]::ReadAllText({powershell_literal(pid_path)})
-$sleeper = Get-Process -Id $sleeperId -ErrorAction SilentlyContinue
-if ($sleeper) {{ Stop-Process -Id $sleeperId -Force; Wait-Process -Id $sleeperId -ErrorAction SilentlyContinue }}
-[pscustomobject]@{{ ExitCode = $controllerResult.ExitCode; ElapsedMilliseconds = $stopwatch.ElapsedMilliseconds }} | ConvertTo-Json -Compress
+[IO.File]::WriteAllText({powershell_literal(returned)}, 'returned')
+[pscustomobject]@{{ ExitCode = $controllerResult.ExitCode; Output = ($controllerResult.Output -join '').Trim() }} | ConvertTo-Json -Compress
 """
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout.strip().splitlines()[-1])
-    assert payload["ExitCode"] == 0
-    assert payload["ElapsedMilliseconds"] < 3000
+    assert payload == {"ExitCode": 0, "Output": "started"}
+    deadline = time.monotonic() + 15
+    while not observed.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert observed.exists(), "The detached app did not see its controller return"
 
 
 def test_windows_appctl_rollback_command_preserves_stopped_state(tmp_path: Path):
@@ -3993,7 +4407,8 @@ try {{ Rollback-App -Context $context }} catch {{ $failure = $_.Exception.Messag
     ]
 
 
-def test_windows_appctl_pointer_failure_restores_both_and_restarts_old_runtime(tmp_path: Path):
+@pytest.mark.parametrize("failure", ["transient", "persistent", "silent"])
+def test_windows_appctl_pointer_failure_restarts_only_after_verified_restoration(tmp_path: Path, failure: str):
     prefix = tmp_path / "prefix"
     app = prefix / "app"
     write_installed_version_payload(app / "versions" / "v1.0.0", "v1.0.0")
@@ -4017,6 +4432,9 @@ function Write-VersionPointerAtomic {{
     param([string]$Path, [AllowEmptyString()][string]$Value)
     $script:writeCalls++
     if ($script:writeCalls -eq 2) {{ throw 'forced second pointer failure' }}
+    if ($script:writeCalls -ge 3 -and '{failure}' -eq 'silent') {{ return }}
+    if ($script:writeCalls -gt 4 -and '{failure}' -eq 'persistent' -and
+        (Split-Path -Leaf $Path) -eq 'current-version' -and $Value -eq 'v1.0.0') {{ throw 'still locked' }}
     if ($script:writeCalls -eq 3) {{ throw 'forced current restoration failure' }}
     if ($script:writeCalls -eq 4) {{ throw 'forced previous restoration failure' }}
     & $script:realWriter -Path $Path -Value $Value
@@ -4037,12 +4455,16 @@ try {{ Rollback-App -Context $context }} catch {{ $failure = $_.Exception.Messag
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert "forced second pointer failure" in payload["failure"]
-    assert "forced current restoration failure" in payload["failure"]
-    assert "forced previous restoration failure" in payload["failure"]
-    assert payload["write_calls"] == 4
-    assert payload["current"] == "v0.9.0"
+    assert payload["write_calls"] == 5  # only the mismatched pointer is retried
+    if failure == "persistent":
+        for error in ("forced current restoration failure", "forced previous restoration failure", "still locked"):
+            assert error in payload["failure"]
+    if failure != "transient":
+        assert "could not be confirmed" in payload["failure"]
+    assert payload["current"] == ("v1.0.0" if failure == "transient" else "v0.9.0")
     assert payload["previous"] == "v0.9.0"
-    assert payload["starts"] == ["v1.0.0|--host 127.0.0.8 --port 4678 --no-browser"]
+    expected = ["v1.0.0|--host 127.0.0.8 --port 4678 --no-browser"] if failure == "transient" else []
+    assert payload["starts"] == expected
 
 
 def test_windows_sample_data_uses_same_handle_pinned_hash_and_safe_zip_extraction():
@@ -4227,7 +4649,44 @@ def test_windows_sample_data_imports_a_safe_zip_and_cleans_its_staging_directory
     assert not list(work_dir.glob(".staging-*"))
 
 
-def test_windows_appctl_sample_data_invokes_current_installer_with_exact_context(tmp_path: Path):
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows PowerShell")
+def test_custom_manifest_and_assets_resolve_from_caller(tmp_path: Path, sample_data_app_root: Path):
+    inputs = tmp_path / "範例 Files"
+    inputs.mkdir()
+    write_empty_sample_manifest(inputs / "en.json")
+    result = run_sample_data_installer(
+        "en", "gpt-image-2-skill", sample_data_app_root, tmp_path / "library",
+        {"SAMPLE_DATA_MANIFEST_DIR": inputs.name, "SAMPLE_DATA_IMAGE_DIR": inputs.name,
+         "SAMPLE_DATA_WORK_DIR": ".cache"}, cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Imported 0 items and 0 images" in result.stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows PowerShell")
+def test_custom_manifest_stays_offline_and_checks_cached_images(tmp_path: Path, sample_data_app_root: Path, monkeypatch):
+    for name in tuple(os.environ):
+        if name.startswith("SAMPLE_DATA_"):
+            monkeypatch.delenv(name)
+    manifest = tmp_path / "custom.json"
+    write_empty_sample_manifest(manifest)
+    work = tmp_path / "local cache"
+    work.mkdir()
+    archive = work / "image-prompt-library-sample-images-v1.zip"
+    args = ("en", "gpt-image-2-skill", sample_data_app_root, tmp_path / "library")
+    env = {"SAMPLE_DATA_MANIFEST": manifest.name, "SAMPLE_DATA_WORK_DIR": work.name}
+    missing = run_sample_data_installer(*args, env, cwd=tmp_path)
+    assert missing.returncode == 1 and "Missing local images" in missing.stderr
+    assert "Downloading" not in missing.stdout
+    write_sample_zip(archive, [("file", "image.txt")])
+    env["SAMPLE_DATA_IMAGE_ZIP_SHA256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    cached = run_sample_data_installer(*args, env, cwd=tmp_path)
+    assert cached.returncode == 0 and "Imported 0 items" in cached.stdout, cached.stderr
+    assert "Downloading" not in cached.stdout
+
+
+@pytest.mark.parametrize(("language", "flags"), [("zh_hant", []), ("en", ["--update"]), ("zh_hans", [])])
+def test_windows_appctl_sample_data_invokes_current_installer_with_exact_context(tmp_path: Path, language, flags):
     prefix = tmp_path / "prefix with spaces"
     library = tmp_path / "library with spaces"
     current = write_sample_data_appctl_install(
@@ -4237,18 +4696,19 @@ def test_windows_appctl_sample_data_invokes_current_installer_with_exact_context
         "$global:LASTEXITCODE = 0\n",
     )
 
-    result = run_appctl(prefix, "sample-data", "zh_hant", "awesome-gpt-image-2")
+    result = run_appctl(prefix, "sample-data", language, "awesome-gpt-image-2", *flags)
 
     assert result.returncode == 0, result.stderr
     assert json.loads((prefix / "sample-data-args.json").read_text(encoding="utf-8-sig")) == [
         "-Language",
-        "zh_hant",
+        language,
         "-Package",
         "awesome-gpt-image-2",
         "-AppRoot",
         str(current),
         "-LibraryPath",
         str(library),
+        *(["-UpdateOnly"] if flags else []),
     ]
 
 
@@ -4298,7 +4758,7 @@ def test_windows_appctl_sample_data_preserves_child_exit_code(tmp_path: Path):
         (),
         ("-Language", "invalid"),
         ("-Language", "en", "-Package", "invalid"),
-        ("-Language", "en", "-Package", "awesome-gpt-image-2"),
+        ("-Language", "ja", "-Package", "awesome-gpt-image-2"),
     ],
 )
 def test_windows_sample_data_direct_invalid_usage_exits_two(arguments: tuple[str, ...]):
@@ -4307,7 +4767,8 @@ def test_windows_sample_data_direct_invalid_usage_exits_two(arguments: tuple[str
     assert result.returncode == 2
 
 
-def test_windows_installer_pointer_failure_restores_both_and_restarts_old_runtime(tmp_path: Path):
+@pytest.mark.parametrize("failure", ["transient", "persistent", "silent"])
+def test_windows_installer_pointer_failure_restarts_only_after_verified_restoration(tmp_path: Path, failure: str):
     release_dir = tmp_path / "release"
     prefix = tmp_path / "prefix"
     library = tmp_path / "library"
@@ -4334,6 +4795,9 @@ function Write-VersionPointer {{
     param([string]$Path, [AllowEmptyString()][string]$Value, [string]$AppPrefix)
     $script:writeCalls++
     if ($script:writeCalls -eq 2) {{ throw 'forced second pointer failure' }}
+    if ($script:writeCalls -ge 3 -and '{failure}' -eq 'silent') {{ return }}
+    if ($script:writeCalls -gt 4 -and '{failure}' -eq 'persistent' -and
+        (Split-Path -Leaf $Path) -eq 'previous-version' -and $Value -eq 'v0.9.0') {{ throw 'still locked' }}
     if ($script:writeCalls -eq 3) {{ throw 'forced current restoration failure' }}
     if ($script:writeCalls -eq 4) {{ throw 'forced previous restoration failure' }}
     & $script:realWriter -Path $Path -Value $Value -AppPrefix $AppPrefix
@@ -4348,13 +4812,20 @@ try {{ Invoke-Install }} catch {{ $failure = $_.Exception.Message }}
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert "forced second pointer failure" in payload["failure"]
-    assert "forced current restoration failure" in payload["failure"]
-    assert "forced previous restoration failure" in payload["failure"]
-    assert payload["write_calls"] == 4
+    assert payload["write_calls"] == 5  # only the mismatched pointer is retried
+    if failure == "persistent":
+        for error in ("forced current restoration failure", "forced previous restoration failure", "still locked"):
+            assert error in payload["failure"]
+    if failure != "transient":
+        assert "could not be confirmed" in payload["failure"]
     assert (app / "current-version").read_text(encoding="ascii") == "v1.0.0\n"
     assert (app / "previous-version").read_text(encoding="ascii") == "v0.9.0\n"
     commands = (old_target / "scripts" / "commands.log").read_text(encoding="ascii").splitlines()
-    assert "internal-start --host 127.0.0.6 --port 4789 --no-browser" in commands
+    # The outer file rollback can repair the pointers even after recovery
+    # gave up. No runtime may start before their successful readback.
+    starts = [command for command in commands if command.startswith("internal-start")]
+    expected = ["internal-start --host 127.0.0.6 --port 4789 --no-browser"] if failure == "transient" else []
+    assert starts == expected
 
 
 def test_public_docs_explain_windows_python_prerequisite_and_installation():
@@ -4406,3 +4877,81 @@ def test_windows_docs_match_restricted_policy_command_and_recovery_contracts():
         unix_index = document.index(heading)
         curl_prerequisite = document.index("`curl`")
         assert windows_index < unix_index < curl_prerequisite
+
+
+@pytest.mark.parametrize("kind", ["missing", "healthy", "integrity_error", "unreadable"])
+def test_windows_doctor_database_result_controls_exit_status(tmp_path, kind):
+    powershell_executable()
+    prefix = tmp_path / "prefix"
+    app = prefix / "app"
+    current = app / "versions" / "v2.0.0"
+    write_installed_version_payload(current, "v2.0.0")
+    (app / "current-version").write_text("v2.0.0\n", encoding="ascii")
+    library = tmp_path / "library"
+    library.mkdir()
+    database = library / "db.sqlite"
+    if kind == "unreadable":
+        database.write_bytes(b"not a SQLite database: private fixture")
+    elif kind != "missing":
+        with sqlite3.connect(database) as conn:
+            conn.executescript("CREATE TABLE items (rating INTEGER CHECK (rating >= 0));")
+            if kind == "integrity_error":
+                conn.executescript("PRAGMA ignore_check_constraints = ON; INSERT INTO items VALUES (-1);")
+                conn.execute("PRAGMA ignore_check_constraints = OFF")
+                assert conn.execute("SELECT COUNT(*) FROM items").fetchone() == (1,)
+                assert conn.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+    before = database.read_bytes() if database.is_file() else None
+    setup = subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(current / ".venv")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    result = run_appctl(
+        prefix, "doctor", cwd=tmp_path,
+        environment_overrides={
+            "IMAGE_PROMPT_LIBRARY_PATH": str(library),
+            "IMAGE_PROMPT_LIBRARY_AUTH_PATH": str(tmp_path / "auth.json"),
+            "IMAGE_PROMPT_LIBRARY_CONFIG_PATH": str(tmp_path / "config.json"),
+        },
+    )
+    if kind == "missing":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Database: MISSING" in result.stdout
+        assert not database.exists()
+    elif kind == "healthy":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Database: OK (0 items)" in result.stdout
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Database: ERROR" in result.stdout
+        assert "Database: OK" not in result.stdout
+        assert "private fixture" not in result.stdout + result.stderr
+    if before is not None:
+        assert database.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows native file sharing")
+def test_stop_refuses_paid_worker_instead_of_killing_managed_process(tmp_path):
+    script = """
+$script:Killed = $false
+$script:Removed = $false
+function Read-ServerRecord { return 'managed' }
+function Get-OwnedProcess { return 'lease' }
+function Close-ProcessLease { }
+function Remove-ServerRecordIfMatches { $script:Removed = $true; return $true }
+function Stop-VerifiedProcess { $script:Killed = $true; return $true }
+try { Stop-AppInternal -Context @{RunDir=__RUN__} }
+catch { Write-Output $_.Exception.Message }
+Write-Output "Killed=$script:Killed Removed=$script:Removed"
+""".replace("__RUN__", powershell_literal(tmp_path))
+    gate = tmp_path / "image-api.lock"
+    gate.touch()
+    with gate.open("rb"):
+        result = run_appctl_function(script)
+        assert result.returncode == 0, result.stderr
+        assert "OpenAI API" in result.stdout
+        assert "Killed=False Removed=False" in result.stdout
+    result = run_appctl_function(script)
+    assert "Killed=True Removed=True" in result.stdout

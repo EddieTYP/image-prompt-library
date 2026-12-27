@@ -172,7 +172,7 @@ def test_matte_declines_distant_foreground():
     assert result.getpixel((20, 20)) == (130, 130, 130, 128)
 
 
-def cutout_with_gap_and_pale_strand(strand, strand_alpha):
+def gap_fixture(strand, strand_alpha):
     # The source background continues through the gap. Only the horizontal
     # pale strand and the two darker strands really occupy this area.
     size = (96, 80)
@@ -185,6 +185,11 @@ def cutout_with_gap_and_pale_strand(strand, strand_alpha):
         matte.paste(255, (left, 17, left + 6, 60))
     source.paste(strand, (39, 41, 59, 43))
     matte.paste(strand_alpha, (39, 41, 59, 43))
+    return source, matte
+
+
+def cutout_with_gap_and_pale_strand(strand, strand_alpha):
+    source, matte = gap_fixture(strand, strand_alpha)
     return Image.open(BytesIO(apply_matte(png(source), png(matte))))
 
 
@@ -200,11 +205,46 @@ def test_cutout_preserves_light_strand_crossing_mismasked_gap(strand, alpha):
     assert result.getpixel((48, 4))[3] == 0
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="The cutout still carries the supplied matte's false coverage between strands")
-def test_cutout_reduces_false_coverage_in_photographed_gap():
-    result = cutout_with_gap_and_pale_strand((218, 207, 181), 154)
-    assert result.getpixel((48, 30))[3] < 100
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_cutout_reduces_false_coverage_in_photographed_gap(rotation):
+    # A non-uniform outer edge means the flat-colour shortcut cannot be used.
+    source, matte = gap_fixture((173, 199, 217), 100)
+    source.paste((149, 180, 200), (15, 0, 85, 8))
+    result = Image.open(BytesIO(apply_matte(png(source.rotate(rotation, expand=True)),
+                                            png(matte.rotate(rotation, expand=True)))))
+    result = result.rotate(-rotation, expand=True)
+    assert result.getpixel((48, 30))[3] == 0
+    assert result.getpixel((48, 49))[3] == 0
+    assert result.getpixel((48, 41)) == (173, 199, 217, 100)
+
+
+@pytest.mark.parametrize("case", ["provider-alpha", "source-alpha", "different-background", "one-sided",
+                                  "strong-coverage", "closed", "low-contrast", "no-colour-evidence"])
+def test_cutout_keeps_ambiguous_gaps(case):
+    source, matte = gap_fixture((218, 207, 181), 154)
+    expected = 100
+    if case == "provider-alpha":
+        model = Image.new("RGBA", source.size)
+        model.putalpha(matte)
+        matte = model
+    if case == "source-alpha":
+        source.putalpha(255)
+        source.putpixel((0, 0), (0, 0, 0, 0))
+    if case == "different-background":
+        source.paste((183, 204, 206), (37, 57, 59, 80))
+    if case == "one-sided":
+        matte.paste(0, (59, 17, 65, 60))
+    if case == "strong-coverage":
+        expected = 164
+        matte.paste(expected, (37, 20, 59, 57))
+    if case == "closed":
+        matte.paste(255, (37, 17, 59, 20))
+    if case == "low-contrast":
+        source.paste((170, 202, 212), (31, 17, 37, 60))
+    if case == "no-colour-evidence":
+        source.paste((173, 199, 217), (37, 20, 59, 57))
+    result = Image.open(BytesIO(apply_matte(png(source), png(matte))))
+    assert result.getpixel((48, 30))[3] == expected
 
 
 def test_bright_strand_is_not_tinted_by_downsampled_neighbours():
@@ -293,6 +333,32 @@ def test_flat_cutout_defers_ambiguous_handle_openings():
     draw.ellipse((12, 12, 88, 88), fill="red")
     draw.ellipse((32, 32, 68, 68), fill="blue")
     assert try_flat_cutout(png(source)) is None
+
+
+def test_flat_cutout_follows_winding_spans_but_not_diagonal_contact():
+    background = (208, 210, 212, 255)
+    source = Image.new("RGBA", (64, 60), background)
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((5, 5, 58, 54), fill=(123, 107, 89, 180))
+    draw.line([(5, 11), (55, 11), (55, 23), (13, 23), (13, 35), (50, 35)], fill=background)
+    draw.line([(43, 23), (43, 30)], fill=background)
+    result = Image.open(BytesIO(try_flat_cutout(png(source))))
+    for point in ((50, 35), (43, 30), (13, 28), (63, 59)):
+        assert result.getpixel(point) == background[:3] + (0,)
+    assert result.getpixel((51, 35)) == (123, 107, 89, 180)
+    source.putpixel((51, 36), background)
+    assert try_flat_cutout(png(source)) is None
+
+
+@pytest.mark.parametrize("opacity", [0, 1, 160, 255])
+def test_flat_cutout_uses_only_visible_subject_pixels(opacity):
+    source = Image.new("RGBA", (20, 20), "white")
+    source.paste((132, 131, 130, opacity), (8, 7, 10, 9))
+    output = try_flat_cutout(png(source))
+    if opacity:
+        assert Image.open(BytesIO(output)).getpixel((8, 7)) == (132, 131, 130, opacity)
+    else:
+        assert output is None
 
 
 def test_flat_cutout_tolerates_only_near_uniform_background():

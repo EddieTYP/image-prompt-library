@@ -11,6 +11,8 @@ const FRONTEND_ROOT = fileURLToPath(new URL('../frontend', import.meta.url));
 let vite;
 let ExploreView;
 let CardsView;
+let GalleryProvider;
+let GalleryToolbar;
 let ItemCard;
 let GenerationQueueDrawer;
 let BatchActionDialog;
@@ -110,18 +112,13 @@ function render(props = {}) {
 }
 
 function renderCards(props = {}) {
-  return renderToStaticMarkup(React.createElement(CardsView, {
-    t,
-    items: [],
-    loading: false,
-    total: 0,
-    sort: 'updated_desc',
-    onSort: () => undefined,
-    onClearCluster: () => undefined,
-    onOpen: () => undefined,
-    onCopyPrompt: () => undefined,
-    ...props,
-  }));
+  const defaults = { t, items: [], loading: false, total: 0, onOpen() {}, onCopyPrompt() {}, ...props };
+  return renderToStaticMarkup(React.createElement(GalleryProvider, { t: defaults.t, items: defaults.items },
+    React.createElement(GalleryToolbar, {
+      t: defaults.t, tab: props.tab || 'library', searching: props.hasActiveSearch, count: defaults.total,
+      sort: props.sort || 'created_desc', onSort() {}, filtersOpen: false, onFilters() {},
+    }),
+    React.createElement(CardsView, defaults)));
 }
 
 test('loading scopes render neutral skeletons instead of false empty guidance', () => {
@@ -146,10 +143,12 @@ before(async () => {
     root: FRONTEND_ROOT,
     configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
     appType: 'custom',
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, ws: false },
   });
   ({ default: ExploreView } = await vite.ssrLoadModule('/src/components/ExploreView.tsx'));
   ({ default: CardsView } = await vite.ssrLoadModule('/src/components/CardsView.tsx'));
+  ({ GalleryProvider } = await vite.ssrLoadModule('/src/components/GalleryDisplay.tsx'));
+  ({ default: GalleryToolbar } = await vite.ssrLoadModule('/src/components/GalleryToolbar.tsx'));
   ({ default: ItemCard } = await vite.ssrLoadModule('/src/components/ItemCard.tsx'));
   ({ default: GenerationQueueDrawer, groupGenerationQueueJobs, generationQueueBatchCounts } = await vite.ssrLoadModule('/src/components/GenerationQueueDrawer.tsx'));
   ({ default: BatchActionDialog } = await vite.ssrLoadModule('/src/components/BatchActionDialog.tsx'));
@@ -215,6 +214,7 @@ test('Explore directory lists only non-empty Collections with uncropped preview 
   assert.match(html, /<button type="button" class="explore-collection-heading"/);
   assert.match(html, /width="900" height="600"/);
   assert.match(html, /flex-grow:1\.5/);
+  assert.match(html, /--image-ratio:1\.5/);
   assert.doesNotMatch(html, /constellation/);
 });
 
@@ -294,15 +294,82 @@ test('Library keeps one contextual scope, sort, and first-run count', () => {
 
   assert.equal((html.match(/<h1\b/g) || []).length, 1);
   assert.match(html, /<h1>All references<\/h1>/);
-  assert.match(html, /class="scope-count"[\s\S]*?>1<span class="sr-only"> references<\/span>/);
-  assert.match(html, /class="scope-sort-control"[\s\S]*?<span class="scope-sort-prefix">Sort<\/span>[\s\S]*?<span class="scope-sort-picker">[\s\S]*?<select\b/);
-  assert.match(html, /<label class="scope-sort-control" for="[^"]+">[\s\S]*?<select id="[^"]+" class="scope-sort-select"/);
-  assert.match(html, /<select\b[^>]*aria-label="Sort"/);
-
+  assert.match(html, /class="gallery-heading"[\s\S]*?>1<span class="sr-only"> references<\/span>/);
+  assert.match(html, /<label class="gallery-sort"[^>]*>[\s\S]*?<select aria-label="Sort"/);
+  assert.equal((html.match(/<select\b/g) || []).length, 1);
+  assert.equal((html.match(/<option\b/g) || []).length, 7);
+  assert.match(html, /<option value="created_desc" selected="">Recently added<\/option>/);
   const firstRunHtml = renderCards({ emptyMode: 'first-run' });
   assert.match(firstRunHtml, /<h1>All references<\/h1>/);
-  assert.match(firstRunHtml, /class="scope-count"[\s\S]*?>0<span class="sr-only"> references<\/span>/);
+  assert.match(firstRunHtml, /class="gallery-heading"[\s\S]*?>0<span class="sr-only"> references<\/span>/);
   assert.match(firstRunHtml, /<select\b[^>]*aria-label="Sort"/);
+  assert.match(renderCards({ tab: 'favorites' }), /<h1>scopeFavorites<\/h1>/);
+  assert.match(renderCards({ tab: 'archived' }), /<h1>scopeArchived<\/h1>/);
+});
+
+test('the first language prompt respects local Chinese variants and falls back to English', async () => {
+  const { languageForFirstVisit } = await vite.ssrLoadModule('/src/utils/i18n.ts');
+  for (const locale of ['zh-HK', 'zh_Hant', 'zh-MO', 'zh-TW', 'yue-HK']) assert.equal(languageForFirstVisit(locale), 'zh_hant');
+  for (const locale of ['zh-Hans-HK', 'zh-CN', 'zh-SG', 'zh']) assert.equal(languageForFirstVisit(locale), 'zh_hans');
+  assert.equal(languageForFirstVisit('en-HK'), 'en');
+  assert.equal(languageForFirstVisit('de-DE'), 'en');
+});
+
+test('empty searches and an empty archive do not offer to create the first item', async () => {
+  const { makeTranslator } = await vite.ssrLoadModule('/src/utils/i18n.ts');
+  const translate = makeTranslator('en');
+  const renderEmpty = props => renderCards({ t: translate, onAdd() {}, onClearSearch() {}, ...props });
+  for (const language of ['en', 'zh_hant', 'zh_hans']) {
+    assert.equal(makeTranslator(language)('firstRunSampleCommand'), 'image-prompt-library sample-data ' + language);
+  }
+  assert.ok(renderEmpty({ emptyMode: 'first-run' }).includes(translate('addFirstPrompt')));
+  const empty = renderEmpty({ emptyMode: 'no-results', hasActiveSearch: true });
+  assert.ok(empty.includes(translate('noMatchingPrompts')));
+  assert.ok(!empty.includes(translate('addFirstPrompt')));
+  const allArchived = renderEmpty({ emptyMode: 'all-archived', onOpenArchive() {} });
+  assert.ok(allArchived.includes(translate('allWorksArchived')));
+  assert.ok(allArchived.includes(translate('viewArchived')));
+  assert.ok(!allArchived.includes(translate('addFirstPrompt')));
+  const archive = renderEmpty({ emptyMode: 'archived' });
+  assert.ok(archive.includes(translate('archiveEmptyTitle')));
+  assert.ok(!archive.includes(translate('addFirstPrompt')));
+});
+
+test('read-only demo shares its first download but a failed request can be retried', async () => {
+  const instance = await createServer({
+    root: FRONTEND_ROOT,
+    configFile: false,
+    mode: 'demo',
+    appType: 'custom',
+    server: { middlewareMode: true, ws: false },
+  });
+  const fetchBefore = globalThis.fetch;
+  try {
+    const { api, isDemoMode } = await instance.ssrLoadModule('/src/api/client.ts');
+    assert.equal(isDemoMode, true);
+    let requests = 0;
+    globalThis.fetch = async url => {
+      assert.match(String(url), /\/demo-data\/items\.json$/);
+      ++requests;
+      return requests === 1 ? new Response('Retry', { status: 503 }) : Response.json([{
+        ...item(1, { id: 'c', name: '繪畫', names: { en: 'Painting', zh_hans: '绘画' } }),
+        prompts: [{ text: 'Evening\n  shadows' }, { text: '冬日\n  夜景' }, { text: '冬季  \n森林' }],
+      }]);
+    };
+    const attempts = await Promise.allSettled([api.items({}), api.items({})]);
+    assert.ok(attempts.every(result => result.status === 'rejected'));
+    assert.equal(requests, 1);
+    const result = await api.items({});
+    assert.equal(result.total, 1);
+    assert.equal((await api.items({ q: 'missing' })).total, 0);
+    for (const q of ['Evening shadows', '冬日 夜景', '冬季 森林', 'collection:Painting', 'collection:繪畫', 'collection:绘画']) {
+      assert.equal((await api.items({ q })).total, 1, q);
+    }
+    assert.equal(requests, 2);
+  } finally {
+    globalThis.fetch = fetchBefore;
+    await instance.close();
+  }
 });
 
 test('empty work queue uses one composed state instead of four empty sections', () => {
@@ -701,12 +768,13 @@ test('generation review never resurrects deleted results or stale active context
   assert.match(siblings, /\['discarded', 'cancelled', 'failed'\]\.includes\(job\.status\)/);
 });
 
-test('detail gallery thumbnails prefer display images and contain them in the rail box', async () => {
+test('detail gallery uses small thumbnails with a single display fallback inside the rail box', async () => {
   const [detail, styles] = await Promise.all([
     readFile(`${ROOT}/frontend/src/components/ItemDetailModal.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/styles.css`, 'utf8'),
   ]);
-  assert.match(detail, /imageDisplayPath\(img\) \|\| imageThumbnailPath\(img\)/);
+  assert.match(detail, /imageThumbnailPath\(img\) \|\| imageDisplayPath\(img\)/);
+  assert.match(detail, /const fallback = mediaUrl\(imageDisplayPath\(img\)\)[\s\S]*?getAttribute\('src'\) !== fallback/);
   assert.match(styles, /\.image-gallery-thumb\{[^}]*width:64px;[^}]*height:64px/);
   assert.match(styles, /\.image-gallery-thumb img\{[^}]*width:100%;[^}]*height:100%;[^}]*min-width:0;[^}]*min-height:0;[^}]*max-width:100%;[^}]*max-height:100%;[^}]*object-fit:contain/);
   assert.match(styles, /\.image-gallery-thumb img\{[^}]*border:0;[^}]*border-radius:0/);
@@ -793,7 +861,7 @@ test('Config provider actions clear busy on close without accepting stale result
 
   assert.match(config, /if \(!open\) \{\s*providersRequestRef\.current \+= 1;\s*providerActionRequestRef\.current \+= 1;\s*setProviderBusy\(undefined\);\s*return;/);
   assert.match(config, /useEffect\(\(\) => \(\) => \{\s*providersRequestRef\.current \+= 1;\s*providerActionRequestRef\.current \+= 1;\s*closeMotionCleanupRef\.current\?\.\(\);\s*\}, \[\]\);/);
-  assert.match(config, /const closePanel = \(\) => \{\s*providersRequestRef\.current \+= 1;\s*providerActionRequestRef\.current \+= 1;\s*setProviderBusy\(undefined\);[\s\S]*?onClose\(\);/);
+  assert.match(config, /const leaveSettings = \(\) => \{\s*providersRequestRef\.current \+= 1;\s*providerActionRequestRef\.current \+= 1;\s*setProviderBusy\(undefined\);[\s\S]*?onClose\(\);/);
   assert.equal((config.match(/if \(providerActionRequestRef\.current === requestId\) setProviderBusy\(undefined\);/g) || []).length, 3);
 });
 
@@ -807,8 +875,8 @@ test('Config serializes OAuth actions across provider cards', async () => {
   assert.doesNotMatch(config, /providerBusy === provider\.provider/);
 });
 
-test('Explore wiring preserves Library management, semantic appearance, and restrained motion', async () => {
-  const [app, cards, explore, config, styles, translations, toggle, topBar, generationPanel, queueDrawer, editorModal, suggestedTitleField, modalFocus, appearance, itemCard] = await Promise.all([
+test('Explore wiring preserves Library management, skin colors, and restrained motion', async () => {
+  const [app, cards, explore, config, styles, translations, toggle, topBar, generationPanel, queueDrawer, editorModal, suggestedTitleField, modalFocus, gallery, itemCard] = await Promise.all([
     readFile(`${ROOT}/frontend/src/App.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/components/CardsView.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/components/ExploreView.tsx`, 'utf8'),
@@ -822,7 +890,7 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
     readFile(`${ROOT}/frontend/src/components/ItemEditorModal.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/components/SuggestedTitleField.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/hooks/useModalFocus.ts`, 'utf8'),
-    readFile(`${ROOT}/frontend/src/utils/appearance.ts`, 'utf8'),
+    readFile(`${ROOT}/frontend/src/gallery.css`, 'utf8'),
     readFile(`${ROOT}/frontend/src/components/ItemCard.tsx`, 'utf8'),
   ]);
 
@@ -853,14 +921,15 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(app, /onOpenCollection=\{selectCluster\}/);
   assert.doesNotMatch(app, /ThumbnailBudget|THUMBNAIL_BUDGET/);
   assert.doesNotMatch(config, /range-setting|ThumbnailBudget|globalThumbnails|focusThumbnails/);
-  assert.match(config, /\.config-button, \.toolbar-search input/);
+  assert.match(config, /const fallbacks = \[document\.querySelector<HTMLElement>\('\.config-button'\), document\.querySelector<HTMLElement>\('\.toolbar-search input'\)\]/);
   assert.doesNotMatch(styles, /constellation/);
   assert.match(explore, /onClick=\{\(\) => onOpen\(openItemId\)\}/);
   assert.match(explore, /onClick=\{\(\) => onOpenCollection\(cluster\)\}/);
   assert.doesNotMatch(explore, /focusedClusterId|onFocusCluster/);
   assert.doesNotMatch(cards, /mobile-masonry-columns|leftColumnItems|rightColumnItems/);
-  assert.match(cards, /responsive-cards-grid/);
-  assert.match(cards, /items\.length <= 8/);
+  assert.match(cards, /gallery-grid/);
+  assert.match(cards, /layoutGallery/);
+  assert.match(cards, /new ResizeObserver/);
   assert.match(styles, /\.card-image-frame img,[\s\S]*?height:auto;[\s\S]*?object-fit:contain/);
   assert.match(styles, /\.item-card:focus-within \.card-actions/);
   assert.match(styles, /\.card-open-hit:focus-visible\{[^}]*outline:2px/);
@@ -876,9 +945,8 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(styles, /\.sr-only\{position:absolute;width:1px;height:1px/);
   assert.match(styles, /@media\(min-width:761px\) and \(max-width:900px\)/);
   assert.doesNotMatch(styles, /\.app-main\.is-refreshing[^\n]*filter:/);
-  assert.match(styles, /--studio-accent:#a84532/);
-  assert.match(styles, /html\[data-appearance="pine_archive"\]/);
-  assert.match(styles, /html\[data-appearance="aubergine_ink"\]/);
+  assert.doesNotMatch(styles + gallery, /data-appearance|appearance-swatch/);
+  assert.match(gallery, /--studio-accent: var\(--brand\)/);
   assert.match(styles, /html\{scrollbar-gutter:stable\}/);
   assert.match(styles, /\.chrome,\.app-main\{[\s\S]*?--ink:var\(--studio-ink\)/);
   assert.match(styles, /\.app-command-dock[\s\S]*?var\(--studio-ink\)/);
@@ -893,10 +961,12 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(styles, /\.generation-generating-block::after,.generation-shimmer,.content-loading-state span,.spin\{animation:none!important;transition:none!important\}/);
   assert.doesNotMatch(styles, /prefers-reduced-motion[\s\S]*?transform:none!important/);
   assert.match(styles, /\.generation-result-fade-in\{animation:none!important;transition:none!important;opacity:1!important\}/);
-  assert.equal((translations.match(/cards: 'Library'/g) || []).length, 3);
-  assert.match(toggle, /onView\('cards'\)/);
-  assert.match(topBar, /className=\{`vista-button filter-button[\s\S]*?aria-label=\{t\('filters'\)\}/);
-  assert.match(topBar, /className="logo-wordmark" lang="en"/);
+  for (const label of ['作品庫', '作品库', 'Library']) assert.ok(translations.includes('cards: "' + label + '"'));
+  assert.match(toggle, /onTab\(/);
+  assert.match(toggle, /aria-pressed=\{current\}/);
+  assert.match(topBar, /className="gallery-brand"/);
+  assert.match(topBar, /role="search"/);
+  assert.match(app, /<GalleryToolbar\b/);
   assert.match(topBar, /inert=\{modalOpen\} aria-hidden=\{modalOpen \|\| undefined\}/);
   assert.match(app, /const blockingModalOpen = !hasChosenUiLanguage \|\| Boolean\(detailId \|\| editorOpen \|\| imageEdit \|\| standaloneGenerationOpen \|\| batchActionDialog\)/);
   assert.match(app, /allowDelete=\{showManagementActions\}/);
@@ -935,31 +1005,30 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(modalFocus, /element === document\.body/);
   assert.match(modalFocus, /element\.getClientRects\(\)\.length > 0/);
   assert.match(modalFocus, /\.toolbar-search input/);
-  assert.match(config, /focusFirstAvailable\(\[opener, \.\.\.fallbacks\]\)/);
+  assert.match(config, /restoreFocusAfterMotion\(drawerRef\.current, \[composer, owner, openerRef\.current, \.\.\.fallbacks\]\)/);
   assert.match(config, /cleanupPrecheck/);
+  assert.doesNotMatch(config, /applyCleanup|remove_unreferenced_files|remove_broken_image_records/);
+  assert.match(config, /onClick=\{exportHealthReport\}/);
   assert.match(config, /const cleanupInFlightRef = useRef\(false\)/);
   assert.match(config, /if \(cleanupRequestRef\.current === requestId\)/);
   assert.match(config, /const providersRequestRef = useRef\(0\)/);
   assert.match(config, /const providerActionRequestRef = useRef\(0\)/);
   assert.match(config, /if \(providersRequestRef\.current !== requestId\) return;/);
-  assert.match(config, /const closePanel = \(\) => \{[\s\S]*?providersRequestRef\.current \+= 1;[\s\S]*?providerActionRequestRef\.current \+= 1/);
+  assert.match(config, /const leaveSettings = \(\) => \{[\s\S]*?providersRequestRef\.current \+= 1;[\s\S]*?providerActionRequestRef\.current \+= 1/);
   assert.match(config, /const pollProviderAuth = async \(providerId: string\) => \{[\s\S]*?if \(providerActionRequestRef\.current !== requestId\) return;[\s\S]*?if \(providerActionRequestRef\.current === requestId\) setProviderBusy\(undefined\)/);
   assert.doesNotMatch(styles, /search-query-chip/);
   assert.match(styles, /\.item-card \.hover-action\{width:34px;height:34px;min-width:34px;min-height:34px/);
   assert.match(generationPanel, /\.generate-variant-button, \.mobile-generate-variant-button/);
   assert.match(generationPanel, /secondaryFallbackFocusSelector: item \? '\.detail\.modal'/);
   assert.match(modalFocus, /\.\.\.fallbacks, \.\.\.secondaryFallbacks, appFallback/);
-  assert.match(appearance, /image-prompt-library\.appearance\.v1/);
-  assert.match(appearance, /DEFAULT_APPEARANCE: AppearancePreset = 'gallery_vermilion'/);
-  assert.match(app, /applyAppearance\(appearance\)/);
-  for (const preset of ['gallery_vermilion', 'pine_archive', 'aubergine_ink']) {
-    assert.match(config, new RegExp(preset));
-  }
+  assert.doesNotMatch(config + app + translations, /appearance-control|AppearancePreset|applyAppearance|appearanceGalleryVermilion/);
+  assert.match(config, /const closePanel = \(\) => \{\s*leaveSettings\(\);/);
+  assert.match(config, /<DisplayButton leaveSettings=\{leaveSettings\} \/>/);
+  assert.doesNotMatch(generationPanel, /<DisplayButton/);
   const settingOrder = [
     "t('uiLanguage')",
     "t('promptCopyLanguage')",
-    "t('appearance')",
-    "t('appUpdate')",
+    '<AppUpdateSection ',
     "t('cleanupTitle')",
     "t('providers')",
     "t('systemInformation')",
@@ -969,7 +1038,7 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.equal((config.match(/cfg\?\.library_path/g) || []).length, 1);
   assert.equal((config.match(/cfg\?\.database_path/g) || []).length, 1);
   assert.match(config, /filter\(provider => provider\.provider !== 'manual_upload'\)/);
-  assert.match(generationPanel, /filter\(nextProvider => nextProvider\.provider !== 'manual_upload'\)/);
+  assert.match(generationPanel, /filter\(nextProvider => nextProvider\.provider !== 'manual_upload' && nextProvider\.provider !== IMAGE_API\)/);
   assert.match(generationPanel, /\.catch\(\(\) => \{\s*if \(cancelled\) return;\s*setProviders/);
   assert.match(queueDrawer, /api\.generationSet\(group\.generationGroupId\)/);
   assert.match(queueDrawer, /queueLoadOlder/);
@@ -986,16 +1055,18 @@ test('Explore wiring preserves Library management, semantic appearance, and rest
   assert.match(app, /if \(generationJobRequestRef\.current !== requestId\) return;/);
   assert.match(app, /const clustersRequestRef = useRef\(0\)/);
   assert.match(app, /const libraryTotalRequestRef = useRef\(0\)/);
-  assert.match(app, /if \(libraryTotalRequestRef\.current === requestId\) setLibraryTotal/);
+  assert.match(app, /if \(libraryTotalRequestRef\.current !== requestId\) return;\s*setLibraryTotal/);
+  assert.match(app, /if \(libraryTotalRequestRef\.current === requestId\) setOnlyArchived/);
   assert.match(app, /const \[generationQueueRefreshKey, setGenerationQueueRefreshKey\]/);
   assert.match(app, /const batchActionInFlightRef = useRef\(false\)/);
   assert.match(app, /if \(!selectedItemIds\.size \|\| batchActionInFlightRef\.current\) return false;/);
-  assert.match(app, /const cancelPendingEdit = \(\) => \{/);
+  assert.match(app, /const cancelPendingEdit = useCallback\(\(\) => \{/);
   assert.match(app, /const openGenerationQueue = \(\) => \{[\s\S]*?cancelPendingEdit\(\)/);
   assert.match(app, /if \(result\.failed > 0\)/);
   assert.match(editorModal, /t\('savePartiallyCompleted'\)/);
-  assert.match(editorModal, /await api\.deleteItem\(saved\.id\)/);
-  assert.match(editorModal, /resultUploaded && reconciled\?\.images\.some\(image => image\.role === 'result_image'\)/);
+  assert.doesNotMatch(editorModal, /api\.deleteItem\(saved\.id\)/);
+  assert.match(editorModal, /if \(resultUploaded\) resultChoice\.clear\(\)/);
+  assert.match(editorModal, /const needsFirstResult = !item && !hasExistingResultImage/);
   assert.match(generationPanel, /const generationSetRequestRef = useRef\(0\)/);
   assert.match(generationPanel, /if \(generationSetRequestRef\.current !== requestId\) return undefined;/);
   assert.match(generationPanel, /localizedGenerationSetProgressText\(activeGenerationSet, t\)/);
@@ -1023,10 +1094,10 @@ test('Explore detail boundary keeps local mutation actions while gating manageme
   assert.match(app, /showMutations={!isDemoMode} showManagementActions={showManagementActions}/);
   assert.match(detail, /const allowManagementActions = showMutations && showManagementActions;/);
   assert.match(detail, /const inlineMutationBusyRef = useRef\(false\)/);
-  assert.match(detail, /if \(!item \|\| inlineMutationBusyRef\.current\) return false;/);
+  assert.match(detail, /if \(inlineMutationBusyRef\.current\) \{\s*finish\(false\)/);
   assert.match(detail, /disabled=\{deleteBusy\}/);
   assert.match(detail, /showMutations && canGenerate/);
-  assert.match(detail, /showMutations && <button type="button" onClick=\{\(\) => onEdit\(item\)\}/);
+  assert.match(detail, /showMutations && <button type="button"[^\n]*canLeaveInlineEditor\(\)\) onEdit\(item\)/);
   assert.match(detail, /allowManagementActions && <button className="modal-icon-button favorite-button"/);
   assert.match(detail, /allowManagementActions && <button type="button" className="danger" disabled=\{deleteBusy\} onClick=\{handleDelete\}/);
   assert.match(detail, /allowManagementActions && editingPromptLanguage === lang/);
@@ -1034,7 +1105,7 @@ test('Explore detail boundary keeps local mutation actions while gating manageme
   assert.match(detail, /selectedImage \|\| showMutations/);
   assert.match(detail, /className="modal-icon-button detail-fullscreen-overlay"/);
   assert.doesNotMatch(detail, /heroAspectRatio/);
-  assert.match(detail, /focusFirstAvailable\(\[opener, \.\.\.fallbacks, searchFallback\]\)/);
+  assert.match(detail, /focusFirstAvailable\(\[opener, current, document\.querySelector\('\.toolbar-search input'\), document\.querySelector\('\.gallery-brand'\)\]\)/);
   assert.match(detail, /\[data-card-id\]/);
   assert.equal((detail.match(/\{selectedImage && <a className="modal-icon-button download-button"/g) || []).length, 2);
   assert.match(detail, /mobile-generate-variant-button"[^\n]*aria-label=\{t\('editThisImage'\)\}[^>]*title=\{t\('editThisImage'\)\}>\s*\{imageEditIcon\}/);
@@ -1053,22 +1124,22 @@ test('multi-image Library management and grouped batch save reuse existing modal
     readFile(`${ROOT}/frontend/src/components/ItemEditorModal.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/components/GenerationPanel.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/api/client.ts`, 'utf8'),
-    readFile(`${ROOT}/frontend/src/styles.css`, 'utf8'),
+    readFile(`${ROOT}/frontend/src/studio.css`, 'utf8'),
     readFile(`${ROOT}/frontend/src/utils/i18n.ts`, 'utf8'),
   ]);
 
   assert.match(client, /updateImages: \(id: string, images: ItemImageUpdate\[\]\)/);
-  assert.match(client, /acceptGenerationJobIntoItem: \(id: string, itemId: string\)/);
+  assert.match(client, /acceptGenerationJobIntoItem: \(id: string, itemId: string, signal\?: AbortSignal\)/);
   assert.match(editor, /className="item-image-manager"/);
-  assert.match(editor, /await api\.updateImages\(saved\.id/);
+  assert.match(editor, /saveItemEdits\(api, base, changes\)/);
   assert.match(editor, /makePrimaryImage\(image\.id\)/);
   assert.match(editor, /updateImageRole\(image\.id/);
   assert.match(editor, /removeImage\(image\.id\)/);
   assert.match(generation, /const groupedBatchTarget = useMemo/);
   assert.match(generation, /api\.acceptGenerationJobIntoItem\(job\.id, groupedBatchTarget\.id\)/);
   assert.match(generation, /t\('addToGroupedItem'\)/);
-  assert.match(styles, /\.item-image-manager-list\{[^}]*grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/);
-  assert.match(styles, /@media\(max-width:760px\)\{[\s\S]*?\.item-image-manager-list\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(styles, /\.item-image-manager-list\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(styles, /@media \(max-width: 540px\)[\s\S]*?\.item-image-manager-row\.can-reorder \.item-image-manager-actions \{ grid-column: 2 \/ -1/);
   assert.match(i18n, /addToGroupedItem: 'Add to “\$\{item\}”'/);
 });
 
@@ -1141,16 +1212,24 @@ test('UI polish keeps demo details, visible generation settings, and separate se
     readFile(`${ROOT}/frontend/src/components/ConfigPanel.tsx`, 'utf8'),
     readFile(`${ROOT}/frontend/src/styles.css`, 'utf8'),
   ]);
-  assert.match(app, /<details className="demo-banner">[\s\S]*?<summary>[\s\S]*?runLocallyForPrivateLibrary[\s\S]*?localInstallHighlights[\s\S]*?<\/details>/);
+  assert.match(app, /isDemoMode && <DemoActions/);
+  assert.match(config, /isDemoMode \? <section[\s\S]*?localInstallHighlights[\s\S]*?demoSources/);
+  const demos = await readFile(`${ROOT}/frontend/src/components/DemoActions.tsx`, 'utf8');
+  assert.match(demos, /#quick-start/);
+  assert.match(demos, /aria-describedby="demo-disclosure"/);
   assert.match(generation, /generation-control-label[\s\S]*?queueAspectRatio[\s\S]*?generation-control-value[\s\S]*?aspectRatio, t/);
   assert.match(generation, /generation-control-label[\s\S]*?queueQuality[\s\S]*?generation-control-value[\s\S]*?selectedOutputLabel/);
   assert.match(generation, /generation-empty-preview[\s\S]*?generationPreviewTitle[\s\S]*?generationPreviewHelp/);
   assert.doesNotMatch(generation, /<small>\{t\('generationPreviewSaveHelp'\)\}/);
   assert.match(styles, /\.generation-control-value\{[^}]*display:block;[^}]*font-size:14px/);
-  assert.match(config, /setSettingsArea\(focusProviders \? 'generation' : 'general'\)/);
+  assert.match(config, /setSettingsArea\(focusProviders && !isDemoMode \? 'generation' : 'general'\)/);
   assert.match(config, /aria-pressed=\{settingsArea === area\} onClick=\{\(\) => setSettingsArea\(area\)\}/);
-  assert.equal((config.match(/hidden=\{settingsArea !== 'general'\}/g) || []).length, 3);
-  assert.equal((config.match(/hidden=\{settingsArea !== 'data'\}/g) || []).length, 3);
+  const generalSections = [...config.matchAll(/hidden=\{settingsArea !== 'general'\}>\s*<h3>\{t\('([^']+)'\)/g)];
+  assert.deepEqual(generalSections.map(section => section[1]), ['uiLanguage', 'promptCopyLanguage']);
+  assert.equal((config.match(/hidden=\{settingsArea !== 'data'\}/g) || []).length, 2);
+  assert.match(config, /<AppUpdateSection [^>]*active=\{open && settingsArea === 'data'\}/);
+  const update = await readFile(`${ROOT}/frontend/src/components/AppUpdateSection.tsx`, 'utf8');
+  assert.match(update, /<section [^>]*hidden=\{!active\}>[\s\S]*?t\('appUpdate'\)/);
   assert.match(config, /provider-section" hidden=\{settingsArea !== 'generation'\}/);
   assert.match(styles, /\.drawer\.config \.setting-group\[hidden\]\{display:none\}/);
 });
@@ -1168,15 +1247,15 @@ test('redesign interaction guards keep overlays mutually exclusive and focus-saf
 
   assert.match(app, /setGenerationQueueOpen\(false\); setFiltersOpen\(true\)/);
   assert.match(app, /setGenerationQueueOpen\(false\); setConfigOpen\(true\)/);
-  assert.match(app, /const openGenerationFromDetail = \(item: ItemDetail, draft\?: GenerationDraftContext, jobId\?: string\) => \{[\s\S]*?setGenerationDraft\(draft\);[\s\S]*?setFocusedGenerationJobId\(jobId\);[\s\S]*?setGenerationSourceItem\(item\);[\s\S]*?setStandaloneGenerationOpen\(true\)/);
+  assert.match(app, /const openGenerationFromDetail = useCallback\(\(item: ItemDetail, draft\?: GenerationDraftContext, jobId\?: string\) => \{[\s\S]*?setGenerationDraft\(draft\);[\s\S]*?setFocusedGenerationJobId\(jobId\);[\s\S]*?setGenerationSourceItem\(item\);[\s\S]*?setStandaloneGenerationOpen\(true\)/);
   assert.match(app, /const closeStandaloneGeneration = \(\) => \{[\s\S]*?setStandaloneGenerationOpen\(false\);[\s\S]*?setGenerationSourceItem\(undefined\);[\s\S]*?\};/);
-  assert.match(app, /\{!standaloneGenerationOpen && detailId && <ItemDetailModal key=\{detailId\}/);
+  assert.match(app, /\{!standaloneGenerationOpen && !imageEdit && detailId && <ItemDetailModal key=\{detailId\}/);
   assert.match(app, /\{standaloneGenerationOpen && <GenerationPanel item=\{generationSourceItem\}/);
   assert.match(app, /className="app-content" inert=\{drawerModalOpen\}/);
   assert.match(filters, /const selectCluster = \(cluster: ClusterRecord\) => \{[\s\S]*closePanel\(\);[\s\S]*onSelect\(cluster\)/);
   assert.match(filters, /const clearSelection = \(\) => \{[\s\S]*closePanel\(\);[\s\S]*onClear\(\)/);
-  assert.match(filters, /window\.requestAnimationFrame\(\(\) => \{[\s\S]*?focusTarget\?\.focus/);
-  assert.match(config, /window\.requestAnimationFrame\(\(\) => \{[\s\S]*?closeButtonRef\.current\?\.focus/);
+  assert.match(filters, /useLayoutEffect\(\(\) => \{[\s\S]*?focusTarget\?\.focus/);
+  assert.match(config, /useLayoutEffect\(\(\) => \{[\s\S]*?closeButtonRef\.current\?\.focus/);
   assert.match(filters, /className="drawer-scrim"[\s\S]*?onClick=\{closePanel\}/);
   assert.match(config, /className="drawer-scrim"[\s\S]*?onClick=\{closePanel\}/);
   assert.doesNotMatch(config, />verification_url<|user_code:\s*\{/);
@@ -1216,7 +1295,7 @@ test('redesign interaction guards keep overlays mutually exclusive and focus-saf
   assert.match(detail, /heroFullscreenTriggerRef\.current/);
   assert.match(styles, /@media\(max-width:760px\)\{[\s\S]*?\.modal-hero\{height:36dvh;min-height:220px;max-height:320px/);
   assert.match(styles, /\.modal-hero\.is-mobile-fullscreen\{height:100dvh;min-height:100dvh;max-height:none;aspect-ratio:auto\}/);
-  assert.match(styles, /\.scope-sort-control\{[\s\S]*?cursor:pointer/);
+  assert.match(styles, /\.scope-sort-control\{[^}]*background:var\(--studio-surface\);[^}]*cursor:pointer/);
   assert.match(styles, /\.scope-sort-picker\{position:relative;display:flex;align-items:center;min-width:0\}/);
   assert.match(styles, /\.scope-sort-select\{[^}]*width:auto;[^}]*cursor:pointer;[^}]*appearance:none/);
   assert.doesNotMatch(styles, /\.scope-sort-select\{[^}]*position:absolute;[^}]*opacity:0/);
@@ -1352,7 +1431,7 @@ test('title suggestions are explicit, provider-aware, prompt-only, and shared by
   assert.match(generation, /<SuggestedTitleField[^>]*promptText=\{metadataDraft\.prompts\?\.\[0\]\?\.text \|\| ''\}[^>]*provider=\{isTitleSuggestionProvider\(reviewJob\.provider\) \? reviewJob\.provider : defaultAiProvider\}/);
   assert.match(defaultProvider, /image-prompt-library\.default_ai_provider/);
   assert.match(app, /readyProviders\.length !== 1/);
-  assert.match(app, /window\.localStorage\.setItem\(DEFAULT_AI_PROVIDER_STORAGE_KEY, provider\)/);
+  assert.match(app, /writeUiPreference\(DEFAULT_AI_PROVIDER_STORAGE_KEY, provider\)/);
   assert.match(config, /role="radiogroup"/);
   assert.match(config, /disabled=\{!enabled\}/);
   assert.match(config, /defaultAiProvider === providerId/);
@@ -1368,10 +1447,11 @@ test('UX recovery keeps draft guards, keyboard exit and required onboarding fiel
     readFile(`${ROOT}/frontend/src/components/ConfigPanel.tsx`, 'utf8'),
   ]);
   assert.match(generation, /promptText !== openingDraftRef\.current\.prompt/);
-  assert.match(generation, /!force && \(unsavedVersions > 0 \|\| editorDraft \|\| hasUnsubmittedDraft\(\)\)/);
+  assert.match(generation, /!force && \(unsavedVersions > 0 \|\| editorDraft \|\| closeWouldLoseDraft\)/);
   assert.match(generation, /Object\.keys\(openingDraftRef\.current\.templateValues\)/);
   assert.match(generation, /event\.key === 'Escape' \|\| event\.key === 'Tab'/);
-  assert.ok(editor.indexOf('prompt-field-en') < editor.indexOf('result-drop-zone'));
+  assert.ok(editor.includes('editor-prompt-tabs'));
+  assert.ok(editor.indexOf('editor-prompt-tabs') < editor.indexOf('result-drop-zone'));
   assert.ok(editor.indexOf('result-drop-zone') < editor.indexOf("{t('collection')}"));
   assert.match(field, /!error && providerAvailable === false && <p className="muted title-suggestion-help"/);
   assert.match(cards, /onClearSearch.*clearSearchFilters/);

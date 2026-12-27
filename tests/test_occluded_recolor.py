@@ -222,8 +222,11 @@ def test_native_recolour_locates_the_object_without_showing_the_proposal(tmp_pat
     def collect(_,prompt,**args):
         calls.append(prompt)
         inputs=[base64.b64decode(i["image_url"].split(",")[1]) for i in args["input_images"]]
-        assert inputs==([clean,guide] if len(calls)==1 else [source,guide])
-        assert png(proposal) not in inputs
+        # Both passes must see the same normalized origin and guide. The
+        # second identifies the garment without seeing the proposal.
+        assert inputs == [clean, guide]
+        assert open_edit_image(inputs[0]).tobytes() == original.tobytes()
+        assert all(open_edit_image(frame).tobytes() != proposal.tobytes() for frame in inputs)
         if len(calls)==2:
             assert "cyan" in prompt and "orange" not in prompt
         return base64.b64encode(png(proposal if len(calls)==1 else witness(original,matte,ctx))).decode(),{}

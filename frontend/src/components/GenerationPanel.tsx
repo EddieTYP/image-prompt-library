@@ -1,22 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { isDirectCutout } from '../utils/cutout';
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, Paperclip, Pencil, Plus, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, Paperclip, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
+import {
+  API_ENABLED, API_LEVELS, IMAGE_API, IMAGE_API_MODELS, cancellableImages, imageApiError, imageApiProvider, isApiJob,
+} from '../api/openaiImages';
+import { apiLevel, apiModel, apiModelLabel, useCheckImageSession, useImageApi } from './ImageApiControls';
 import type { ClusterRecord, GenerationJobAcceptAsNewItemPayload, GenerationJobCreate, GenerationJobRecord, GenerationJobSetRecord, GenerationProviderQueueState, GenerationProviderStatus, GenerationSetCount, ImageRecord, ItemDetail, ItemSummary, TagRecord, TitleSuggestionProvider } from '../types';
 import type { Translator } from '../utils/i18n';
-import { acceptGenerationSetJob, providerPauseSeconds } from '../utils/generationSets';
+import { acceptGenerationSetJob, generationSaveError, providerPauseSeconds } from '../utils/generationSets';
 import { downloadFileName } from '../utils/images';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { generationFailure } from '../utils/generationFailures';
-import { resolveOriginalPrompt, resolvePromptText, type PromptCopyLanguage } from '../utils/prompts';
+import { resolveCopyPrompt, type PromptCopyLanguage } from '../utils/prompts';
 import { extractPromptTemplateVariableRecords, resolvePromptTemplate } from '../utils/promptTemplateVariables';
 import { createGenerationReviewSession, generationResultPosition, generationReviewNext, generationReviewOpenContext, generationReviewSlotNavigation, generationReviewSummary, generationSiblingNavigation, isActionableGenerationResult, mapGenerationRetryJobs, mapGenerationRetryToReviewSlot, reconcileGenerationReviewSession, resolveGenerationReviewSlot, retainPendingRetryJobIds, type GenerationReviewSession } from '../utils/generationSiblings';
-import { useModalFocus } from '../hooks/useModalFocus';
+import { shouldRestoreFocus, useModalFocus } from '../hooks/useModalFocus';
 import SuggestedTitleField from './SuggestedTitleField';
-import ImageEditPanel, { type ImageEditSessionStatus } from './ImageEditPanel';
+import { isRefinement } from './CutoutRefiner';
+import ImageEditPanel, { isCanvasJob, recoverApiEdit, type ImageEditSessionStatus } from './ImageEditPanel';
 import type { UiLanguage } from '../types';
 import type { GenerationDraftContext } from '../types';
-import { loadGenerationQuality, saveGenerationQuality } from '../utils/generationQuality';
+import { generationQualityInfo, loadGenerationQuality, saveGenerationQuality } from '../utils/generationQuality';
+import { HistoryQuality, ResultQuality } from './GenerationQuality';
 
 function providerReady(provider: GenerationProviderStatus) {
   return Boolean(provider.available && provider.authenticated && provider.configured);
@@ -30,8 +38,12 @@ function providerCanGenerate(provider?: GenerationProviderStatus) {
 function providerReadinessLabel(provider: GenerationProviderStatus | undefined, t: Translator) {
   if (!provider) return t('providerUnavailable');
   if (providerCanGenerate(provider)) return t('providerReady').replace('${provider}', provider.display_name);
-  if (provider.status === 'login_required' || provider.state === 'not_connected') return t('connectProvider').replace('${provider}', provider.display_name);
-  if (provider.status === 'auth_error') return t('providerNeedsAttention').replace('${provider}', provider.display_name);
+  const name = compactProviderLabel(provider);
+  if (provider.state === 'expired' || provider.status === 'auth_error') return t('reconnectProvider').replace('${provider}', name);
+  if (!provider.configured) return t('configureProvider').replace('${provider}', name);
+  if (provider.status === 'login_required' || provider.state === 'not_connected' || provider.state === 'disconnected') {
+    return t('connectProvider').replace('${provider}', name);
+  }
   if (provider.message) return provider.message;
   return t('providerUnavailableForGeneration').replace('${provider}', provider.display_name);
 }
@@ -49,6 +61,8 @@ function compactProviderLabel(provider: GenerationProviderStatus | undefined) {
 
 function compactProviderStateLabel(provider: GenerationProviderStatus | undefined, t: Translator) {
   if (providerCanGenerate(provider)) return t('providerStateAvailable');
+  if (provider?.state === 'expired' || provider?.status === 'auth_error') return t('providerStateExpired');
+  if (provider && !provider.configured) return t('providerStateNotConfigured');
   if (provider?.authenticated) return t('providerStateUnavailable');
   return t('providerStateNotConnected');
 }
@@ -82,12 +96,13 @@ const ASPECT_RATIO_OPTIONS = [
 ];
 
 const QUALITY_OPTIONS = [
+  { value: 'auto', label: 'Auto' },
   { value: 'low', label: 'Low' },
   { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' },
 ];
 
-const GROK_QUALITY_OPTIONS = QUALITY_OPTIONS.filter(option => option.value !== 'high');
+const GROK_QUALITY_OPTIONS = QUALITY_OPTIONS.filter(option => option.value === 'low' || option.value === 'medium');
 const GROK_RESOLUTION_OPTIONS = [
   { value: '1k', label: '1K' },
   { value: '2k', label: '2K' },
@@ -114,6 +129,25 @@ type EditAttachment = {
   role?: string;
 };
 
+type GenerationDraftSettings = {
+  promptLanguage: string;
+  provider: string;
+  aspectRatio: string;
+  quality: string;
+  apiQuality: string;
+  apiImageModel: string;
+  grokQuality: string;
+  grokResolution: string;
+};
+
+export type GenerationComposerDraft = GenerationDraftSettings & {
+  dirty: boolean;
+  promptText: string;
+  attachments: EditAttachment[];
+  templateValues: Record<string, string>;
+  baseline: { prompt: string; attachmentIds: string; templateValues: Record<string, string>; settings: GenerationDraftSettings };
+};
+
 function libraryAttachment(image: ImageRecord, title: string): EditAttachment {
   return {
     id: `library-${image.id}`,
@@ -127,6 +161,7 @@ function libraryAttachment(image: ImageRecord, title: string): EditAttachment {
 }
 
 function jobAttachments(job?: GenerationJobRecord): EditAttachment[] {
+  if (isRefinement(job) || isDirectCutout(job)) return [];
   const inputs = job?.parameters?.input_images;
   if (!Array.isArray(inputs)) return [];
   return inputs.flatMap((raw, index) => {
@@ -181,7 +216,7 @@ function jobAspectRatio(job?: GenerationJobRecord) {
 function jobQuality(job?: GenerationJobRecord) {
   const value = job?.parameters?.quality;
   if (value === 'standard') return 'medium';
-  return typeof value === 'string' && ['low', 'medium', 'high'].includes(value) ? value : job?.provider === 'xai_grok_oauth' ? 'medium' : 'high';
+  return typeof value === 'string' && ['auto', 'low', 'medium', 'high'].includes(value) ? value : job?.provider === 'xai_grok_oauth' ? 'medium' : 'high';
 }
 
 function jobResolution(job?: GenerationJobRecord) {
@@ -201,16 +236,17 @@ function retriedByJobId(job?: GenerationJobRecord) {
 }
 
 function canRetryFailedJob(job?: GenerationJobRecord) {
-  return job?.status === 'failed' && !retriedByJobId(job);
+  return job?.status === 'failed' && !isApiJob(job) && !isDirectCutout(job) && !retriedByJobId(job);
 }
 
 function isStaleRunningJob(job?: GenerationJobRecord) {
-  if (job?.status !== 'running') return false;
+  if (isApiJob(job) || job?.status !== 'running') return false;
   const started = Date.parse(job.started_at || job.updated_at || job.created_at);
   return Number.isFinite(started) && Date.now() - started > STALE_RUNNING_JOB_MS;
 }
 
 function jobModel(job?: GenerationJobRecord) {
+  if (isApiJob(job)) return `API · ${apiModelLabel(job?.model || '')}`;
   if (job?.metadata?.generation_route === 'images') return job.model || 'gpt-image-2';
   const parameterModel = job?.parameters?.orchestrator_model;
   const metadataModel = job?.metadata?.orchestrator_model;
@@ -224,6 +260,8 @@ function optionLabel(options: { value: string; label: string }[], value: string,
   if (value === 'low') return t('generationLow');
   if (value === 'medium') return t('generationMedium');
   if (value === 'high') return t('generationHigh');
+  if (value === 'xhigh') return t('qualityXHigh');
+  if (value === 'max') return t('qualityMax');
   return options.find(option => option.value === value)?.label || value;
 }
 
@@ -300,6 +338,11 @@ export default function GenerationPanel({
   promptVariablesEnabled = false,
   defaultAiProvider,
   initialDraft,
+  savedDraft,
+  hasParkedDraft = false,
+  parkedResultPaths = [],
+  onSaveDraft,
+  providerRefreshKey = 0,
   uiLanguage = 'en',
 }: {
   item?: ItemDetail;
@@ -316,30 +359,41 @@ export default function GenerationPanel({
   promptVariablesEnabled?: boolean;
   defaultAiProvider: TitleSuggestionProvider;
   initialDraft?: GenerationDraftContext;
+  savedDraft?: GenerationComposerDraft;
+  hasParkedDraft?: boolean;
+  parkedResultPaths?: readonly string[];
+  onSaveDraft?: (draft: GenerationComposerDraft) => void;
+  providerRefreshKey?: number;
 }) {
-  const [editResults, setEditResults] = useState<GenerationJobRecord[]>([]);
-  const [editingResultId, setEditingResultId] = useState<string>();
+  const [editResults, setEditResults] = useState<{ id: string; job: GenerationJobRecord; reopen?: boolean }[]>([]);
+  const [editingResult, setEditingResult] = useState<{ sourceId: string; versionId?: string }>();
+  const editingResultId = editingResult?.sourceId;
   const editSessionStatus = useRef<Record<string, ImageEditSessionStatus>>({});
   const resumeOwnedEdit = (job: GenerationJobRecord) => {
     const owner = Object.entries(editSessionStatus.current).find(([, session]) => session.childJobIds?.includes(job.id));
     if (!owner) return false;
-    setEditingResultId(owner[0]);
+    setEditingResult({ sourceId: owner[0], versionId: job.id });
     setShowHistoryDrawer(false);
     return true;
   };
   const hasProtectedEditSession = (job: GenerationJobRecord) => {
-    const session = editSessionStatus.current[job.id];
-    return Boolean(session && (session.unsavedVersions || session.pendingDraft || session.blocking || session.running));
+    return [job.id, 'reopen-' + job.id].some(key => {
+      const session = editSessionStatus.current[key];
+      return Boolean(session && (session.unsavedVersions || session.pendingDraft || session.blocking || session.running));
+    });
   };
   const editCopy = {
     en: { edit: 'Edit image', continue: 'Continue editing', reference: 'Use as reference image', loss: 'Close generator? ${count} unsaved edited versions and pending drafts will be lost. Submitted jobs stay in the queue.', draftLoss: 'Close generator and discard pending drafts? Submitted jobs stay in the queue.', running: 'Close generator? An image edit is still running. It will stay in the queue.' },
     zh_hant: { edit: '編輯圖片', continue: '繼續編輯', reference: '用作參考圖片', loss: '關閉生成器？將失去 ${count} 個未儲存編輯版本及草稿。已提交工作會保留在佇列。', draftLoss: '關閉生成器並捨棄草稿？已提交工作會保留在佇列。', running: '關閉生成器？圖片仍在編輯中，工作會保留在佇列。' },
     zh_hans: { edit: '编辑图片', continue: '继续编辑', reference: '用作参考图片', loss: '关闭生成器？将丢失 ${count} 个未保存编辑版本及草稿。已提交任务保留在队列。', draftLoss: '关闭生成器并丢弃草稿？已提交任务保留在队列。', running: '关闭生成器？图片仍在编辑中，任务保留在队列。' },
   }[uiLanguage];
-  const originalPrompt = resolveOriginalPrompt(item?.prompts);
-  const defaultPromptLanguage = initialDraft?.promptLanguage || (preferredLanguage === 'origin' ? (originalPrompt?.language || 'en') : preferredLanguage);
-  const defaultPrompt = initialDraft?.promptText ?? (item ? resolvePromptText(item.prompts, preferredLanguage, item.title) : '');
-  const [providers, setProviders] = useState<GenerationProviderStatus[]>([]);
+  const sourcePrompt = resolveCopyPrompt(item?.prompts, preferredLanguage);
+  const defaultPromptLanguage = initialDraft?.promptLanguage || sourcePrompt?.language || (preferredLanguage === 'origin' ? 'en' : preferredLanguage);
+  const defaultPrompt = initialDraft?.promptText ?? sourcePrompt?.text ?? item?.title ?? '';
+  const imageApi = useImageApi(t);
+  const [accountProviders, setProviders] = useState<GenerationProviderStatus[]>([]);
+  const providers = useMemo(() => API_ENABLED
+    ? [...accountProviders, imageApiProvider(imageApi.ready)] : accountProviders, [accountProviders, imageApi.ready]);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [jobs, setJobs] = useState<GenerationJobRecord[]>([]);
   const [acceptedTargets, setAcceptedTargets] = useState<Record<string, { id: string; title: string }>>({});
@@ -348,19 +402,30 @@ export default function GenerationPanel({
   const [statusRefreshFailed, setStatusRefreshFailed] = useState(false);
   const statusRefreshRequestRef = useRef(0);
   const statusRefreshBusyRef = useRef(false);
-  const [provider, setProvider] = useState<string>(defaultAiProvider);
-  const [aspectRatio, setAspectRatio] = useState('auto');
-  const [quality, setQuality] = useState(loadGenerationQuality);
-  const [grokQuality, setGrokQuality] = useState('medium');
-  const [grokResolution, setGrokResolution] = useState('1k');
+  const [provider, setProvider] = useState(savedDraft?.provider || defaultAiProvider);
+  const providerRef = useRef(provider);
+  providerRef.current = provider;
+  const [aspectRatio, setAspectRatio] = useState(savedDraft?.aspectRatio || 'auto');
+  const [quality, setQuality] = useState(() => savedDraft?.quality || loadGenerationQuality('auto'));
+  const [apiQuality, setApiQuality] = useState<string>(() => apiLevel(savedDraft?.apiQuality));
+  const [apiImageModel, setApiImageModel] = useState<string>(() => apiModel(savedDraft?.apiImageModel));
+  const paid = provider === IMAGE_API;
+  const [grokQuality, setGrokQuality] = useState(savedDraft?.grokQuality || 'medium');
+  const [grokResolution, setGrokResolution] = useState(savedDraft?.grokResolution || '1k');
   const [openControl, setOpenControl] = useState<'provider' | 'aspect' | 'quality' | null>(null);
   const [generationCountMenuOpen, setGenerationCountMenuOpen] = useState(false);
   const [cancelSetBusy, setCancelSetBusy] = useState(false);
   const [queueClock, setQueueClock] = useState(() => Date.now());
-  const [promptText, setPromptText] = useState(defaultPrompt);
-  const [editAttachments, setEditAttachments] = useState<EditAttachment[]>(() => initialDraft?.referenceImage
-    ? [libraryAttachment(initialDraft.referenceImage, item?.title || '')] : []);
-  const openingDraftRef = useRef({ prompt: defaultPrompt, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: {} as Record<string, string> });
+  const [promptText, setPromptText] = useState(savedDraft?.promptText ?? defaultPrompt);
+  const [promptLanguage, setPromptLanguage] = useState(savedDraft?.promptLanguage || defaultPromptLanguage);
+  const [editAttachments, setEditAttachments] = useState<EditAttachment[]>(() => savedDraft?.attachments ?? (initialDraft?.referenceImage
+    ? [libraryAttachment(initialDraft.referenceImage, item?.title || '')] : []));
+  const draftSettings = { promptLanguage, provider, aspectRatio, quality, grokQuality, grokResolution, apiQuality, apiImageModel };
+  const openingDraftRef = useRef(savedDraft?.baseline ?? { prompt: defaultPrompt, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: {} as Record<string, string>, settings: draftSettings });
+  const composerStartedRef = useRef(!initialJobId);
+  const closeStartedRef = useRef(false);
+  const readingAttachmentsRef = useRef(false);
+  const [readingAttachments, setReadingAttachments] = useState(false);
   const [referenceMenuOpen, setReferenceMenuOpen] = useState(false);
   const [referencePicker, setReferencePicker] = useState<'library' | 'recent' | null>(null);
   const [libraryItems, setLibraryItems] = useState<ItemSummary[]>([]);
@@ -373,19 +438,40 @@ export default function GenerationPanel({
   const [activeJobId, setActiveJobId] = useState<string | undefined>(initialJobId);
   const [focusedJobHighlightId, setFocusedJobHighlightId] = useState<string | undefined>(initialJobId);
   const [reviewJob, setReviewJob] = useState<GenerationJobRecord>();
+  const [saveTargetLost, setSaveTargetLost] = useState(false);
+  const metadataBaseline = useRef<GenerationJobAcceptAsNewItemPayload | undefined>(undefined);
   const [metadataDraft, setMetadataDraft] = useState<GenerationJobAcceptAsNewItemPayload>();
   const [metadataTagsText, setMetadataTagsText] = useState('');
   const [metadataTagQuery, setMetadataTagQuery] = useState('');
   const [isSavePanelClosing, setIsSavePanelClosing] = useState(false);
+  const savePanelClosingRef = useRef(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const historyFocusReturnPendingRef = useRef(false);
   const [isHistoryDrawerClosing, setIsHistoryDrawerClosing] = useState(false);
   const [historyReviewJobId, setHistoryReviewJobId] = useState<string | undefined>(initialJobId);
+  const [historyMissing, setHistoryMissing] = useState(false);
   const [batchReviewSession, setBatchReviewSession] = useState<GenerationReviewSession>();
   const [batchReviewPaused, setBatchReviewPaused] = useState(false);
   const [pendingRetryJobIds, setPendingRetryJobIds] = useState<string[]>([]);
   const [isClosing, setIsClosing] = useState(false);
   const [isStageFullscreen, setIsStageFullscreen] = useState(false);
+  const inspectorRef = useRef<HTMLDialogElement | null>(null);
+  const [inspection, setInspection] = useState<
+    { title: string; image: string } | { title: string; prompt: string } | { title: string; editable: true }
+  >();
+  useLayoutEffect(() => {
+    const dialog = inspectorRef.current;
+    if (!dialog || !inspection) return;
+    if (!dialog.open) dialog.showModal();
+    if ('editable' in inspection) {
+      const expanded = dialog.querySelector('textarea');
+      const original = promptInputRef.current;
+      if (!expanded || !original) return;
+      expanded.focus({ preventScroll: true });
+      expanded.setSelectionRange(original.selectionStart, original.selectionEnd);
+      expanded.scrollTop = original.scrollTop;
+    }
+  }, [inspection]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onAcceptedRef = useRef(onAccepted);
@@ -395,7 +481,6 @@ export default function GenerationPanel({
   const onQueueChangedRef = useRef(onQueueChanged);
   onQueueChangedRef.current = onQueueChanged;
   const pendingAcceptedRef = useRef<{ item?: ItemDetail; message?: string } | undefined>(undefined);
-  const backdropRef = useRef<HTMLDivElement | null>(null);
   const metadataPanelRef = useRef<HTMLElement | null>(null);
   const focusedJobRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
@@ -473,6 +558,7 @@ export default function GenerationPanel({
     if (slot?.resultPath && !candidate.result_path && !['discarded', 'cancelled', 'failed'].includes(candidate.status)) return { ...candidate, result_path: slot.resultPath };
     return candidate;
   }, [activeJob, batchReviewSession, historyReviewJob]);
+  useCheckImageSession(selectedStageJob);
   const siblingNavigation = useMemo(() => generationSiblingNavigation(visibleJobs, selectedStageJob), [visibleJobs, selectedStageJob]);
   const batchReviewSummary = useMemo(
     () => batchReviewSession ? generationReviewSummary(jobs, batchReviewSession, pendingRetryJobIds) : undefined,
@@ -486,7 +572,9 @@ export default function GenerationPanel({
   const selectedProvider = useMemo(() => providers.find(candidate => candidate.provider === provider), [providers, provider]);
   const selectedProviderCanGenerate = !providersLoading && providerCanGenerate(selectedProvider);
   const selectedProviderMaxInputImages = selectedProvider?.max_input_images || MAX_EDIT_ATTACHMENTS;
-  const selectedProviderSupportsEdit = editAttachments.length === 0 || Boolean(selectedProvider?.features.image_edit);
+  const selectedProviderSupportsEdit = editAttachments.length === 0
+    ? selectedProvider?.features.text_to_image !== false
+    : Boolean(selectedProvider?.features.image_edit);
   const selectedProviderWithinInputLimit = editAttachments.length <= selectedProviderMaxInputImages;
   const selectedProviderSupportsDraft = selectedProviderSupportsEdit && selectedProviderWithinInputLimit;
   const selectedProviderCanGenerateDraft = selectedProviderCanGenerate && selectedProviderSupportsDraft;
@@ -495,26 +583,36 @@ export default function GenerationPanel({
     ? t('generationReferenceLimit').replace('${limit}', String(selectedProviderMaxInputImages))
     : selectedProviderSupportsDraft
     ? compactProviderReadinessLabel(selectedProvider, t)
-    : t('providerUnavailableForGeneration');
+    : !selectedProviderCanGenerate ? selectedProviderMessage : t('unsupportedReference').replace('${provider}', compactProviderLabel(selectedProvider));
+  const providerBlocker = providersLoading || selectedProviderCanGenerateDraft ? undefined : compactProviderMessage;
+  const blockerId = providerBlocker ? 'generation-provider-blocker' : undefined;
   const selectedProviderQueueState = providerQueueStates.find(state => state.provider === provider);
   const selectedProviderPauseSeconds = selectedProviderQueueState ? providerPauseSeconds(selectedProviderQueueState, queueClock) : 0;
-  const selectedModelLabel = selectedProvider?.default_image_model || 'grok-imagine-image-2.0';
+  const selectedModelLabel = paid ? apiImageModel : selectedProvider?.default_image_model || 'grok-imagine-image-2.0';
   const selectedOutputLabel = provider === 'xai_grok_oauth'
     ? `${optionLabel(GROK_QUALITY_OPTIONS, grokQuality, t)} · ${optionLabel(GROK_RESOLUTION_OPTIONS, grokResolution, t)}`
-    : optionLabel(QUALITY_OPTIONS, quality, t);
+    : paid ? optionLabel(QUALITY_OPTIONS, apiQuality, t) : optionLabel(QUALITY_OPTIONS, quality, t);
   const selectedOutputAriaLabel = provider === 'xai_grok_oauth'
     ? `${t('queueQuality')}: ${optionLabel(GROK_QUALITY_OPTIONS, grokQuality, t)}, ${t('generationResolution')}: ${optionLabel(GROK_RESOLUTION_OPTIONS, grokResolution, t)}`
-    : `${t('queueQuality')}: ${selectedOutputLabel}`;
+    : `${t(paid ? 'queueQuality' : 'codexPreference')}: ${selectedOutputLabel}`;
   const templateVariables = useMemo(() => promptVariablesEnabled ? extractPromptTemplateVariableRecords(promptText) : [], [promptVariablesEnabled, promptText]);
-  const [templateValues, setTemplateValues] = useState<Record<string, string>>({});
+  const [templateValues, setTemplateValues] = useState<Record<string, string>>(savedDraft?.templateValues ?? {});
   const hasTemplateVariables = templateVariables.length > 0;
   const hasMissingTemplateValues = hasTemplateVariables && templateVariables.some(variable => !templateValues[variable.key]?.trim());
   const resolvedPrompt = hasTemplateVariables ? resolvePromptTemplate(promptText, templateValues).trim() : promptText.trim();
-  const promptChangedFromSource = hasTemplateVariables ? resolvedPrompt !== defaultPrompt.trim() : promptText.trim() !== defaultPrompt.trim();
   const promptTemplateValues = useMemo(() => Object.fromEntries(templateVariables.map(variable => [variable.key, templateValues[variable.key] || ''])), [templateVariables, templateValues]);
   const templateVariableKeySignature = useMemo(() => templateVariables.map(variable => variable.key).join('\u0000'), [templateVariables]);
-  const canAttachToSourceItem = (job?: GenerationJobRecord) => Boolean(item && job?.source_item_id === item.id && !promptChangedFromSource);
-  const isHistoryReview = Boolean(historyReviewJob);
+  const canAttachToSourceItem = (job?: GenerationJobRecord) => {
+    if (!item || !job || job.source_item_id !== item.id) return false;
+    // Editor instructions describe a change, not the original prompt.
+    if (job.mode === 'image_edit' && job.parameters?.image_edit) return true;
+    const submittedPrompt = (job.edited_prompt_text || job.prompt_text).trim();
+    return Boolean(submittedPrompt && item.prompts.some(prompt => (
+      prompt.language === (job.prompt_language || 'en') && prompt.text.trim() === submittedPrompt
+    )));
+  };
+  const awaitingHistory = Boolean(initialJobId && historyReviewJobId === initialJobId && !historyReviewJob);
+  const isHistoryReview = Boolean(historyReviewJob) || awaitingHistory;
   const canUseResultActions = (job?: GenerationJobRecord) => Boolean(job && job.status === 'succeeded' && !job.accepted_image_id && job.result_path);
   const canDiscardTransientResult = (job?: GenerationJobRecord) => canUseResultActions(job) && Boolean(job?.result_path?.startsWith(`generation-results/${job.id}/`));
   const ensureBatchReviewSession = (job?: GenerationJobRecord) => {
@@ -629,22 +727,32 @@ export default function GenerationPanel({
       try {
         const fetchedJob = await api.generationJob(initialJobId);
         if (jobsRequestRef.current !== requestId) return undefined;
-        const belongsToScope = item ? fetchedJob.source_item_id === item.id : !fetchedJob.source_item_id;
+        // The image detail links to the job that produced this image. A
+        // standalone generation or a variant may have a different source.
+        const belongsToScope = item
+          ? fetchedJob.source_item_id === item.id || fetchedJob.accepted_destination?.id === item.id
+          : !fetchedJob.source_item_id;
         if (belongsToScope) {
           const mappedFetchedJob = mapGenerationRetryJobs([fetchedJob])[0];
           if (!mappedFetchedJob) return undefined;
           focusedJob = mappedFetchedJob;
           nextJobs = mergeGenerationJobs(nextJobs, [mappedFetchedJob]);
-          if (mappedFetchedJob.generation_group_id) {
-            focusedSet = await api.generationSet(mappedFetchedJob.generation_group_id);
-            if (jobsRequestRef.current !== requestId || generationSetRequestRef.current !== generationSetRequestId) return undefined;
-            nextJobs = mergeGenerationJobs(nextJobs, mapGenerationRetryJobs(focusedSet.jobs));
-          }
         }
       } catch (error) {
         if (!(error instanceof Error) || !('status' in error) || error.status !== 404) throw error;
         // The queue can contain a job that was removed after the drawer loaded.
         contextHydrationFailedIds.add(initialJobId);
+      }
+    }
+    if (initialJobId && !initialFocusAppliedRef.current) setHistoryMissing(!focusedJob);
+    if (focusedJob?.generation_group_id && (focusedJob.source_item_id || undefined) === item?.id) {
+      try {
+        focusedSet = await api.generationSet(focusedJob.generation_group_id);
+        if (jobsRequestRef.current !== requestId || generationSetRequestRef.current !== generationSetRequestId) return undefined;
+        const scopedSetJobs = focusedSet.jobs.filter(job => (job.source_item_id || undefined) === item?.id);
+        nextJobs = mergeGenerationJobs(nextJobs, mapGenerationRetryJobs(scopedSetJobs));
+      } catch (error) {
+        if (!(error instanceof Error) || !('status' in error) || error.status !== 404) throw error;
       }
     }
     if (options.preserveActive) {
@@ -657,14 +765,14 @@ export default function GenerationPanel({
       const preservedJobs = jobsRef.current.filter(job => preservedIds.has(job.id) && !contextHydrationFailedIds.has(job.id));
       nextJobs = mergeGenerationJobs(preservedJobs, nextJobs);
     }
-    replaceGenerationJobs(nextJobs);
-    setProviderQueueStates(result.provider_queue_states || []);
     const trackedSetId = activeGenerationSet?.generation_group_id
-      || focusedJob?.generation_group_id
+      || ((focusedJob?.source_item_id || undefined) === item?.id ? focusedJob?.generation_group_id : undefined)
       || nextJobs.find(job => job.generation_group_id && ['queued', 'running'].includes(job.status))?.generation_group_id;
     const refreshedSet = focusedSet || (trackedSetId
       ? (result.generation_sets || []).find(set => set.generation_group_id === trackedSetId)
       : undefined);
+    replaceGenerationJobs(nextJobs);
+    setProviderQueueStates(result.provider_queue_states || []);
     if (refreshedSet && generationSetRequestRef.current === generationSetRequestId) setActiveGenerationSet(refreshedSet);
     if (focusedJob) {
       initialFocusAppliedRef.current = true;
@@ -710,11 +818,16 @@ export default function GenerationPanel({
     api.generationProviders()
       .then(nextProviders => {
         if (cancelled) return;
-        const automatedProviders = nextProviders.filter(nextProvider => nextProvider.provider !== 'manual_upload');
+        const automatedProviders = nextProviders.filter(nextProvider => nextProvider.provider !== 'manual_upload' && nextProvider.provider !== IMAGE_API);
         setProviders(automatedProviders);
         const preferredProvider = automatedProviders.find(candidate => candidate.provider === defaultAiProvider);
         const initialProvider = preferredProvider || automatedProviders.find(providerCanGenerate) || automatedProviders[0];
-        if (initialProvider) {
+        const currentProvider = providerRef.current;
+        if (currentProvider !== IMAGE_API && initialProvider && !automatedProviders.some(candidate => candidate.provider === currentProvider)) {
+          const baseline = openingDraftRef.current;
+          if (currentProvider === baseline.settings.provider) {
+            openingDraftRef.current = { ...baseline, settings: { ...baseline.settings, provider: initialProvider.provider } };
+          }
           setProvider(initialProvider.provider);
         }
       })
@@ -734,14 +847,17 @@ export default function GenerationPanel({
         }]);
       })
       .finally(() => { if (!cancelled) setProvidersLoading(false); });
+    return () => { cancelled = true; };
+  }, [defaultAiProvider, providerRefreshKey]);
+
+  useEffect(() => {
     void refreshStatus(false);
     return () => {
-      cancelled = true;
       jobsRequestRef.current += 1;
       statusRefreshRequestRef.current += 1;
       statusRefreshBusyRef.current = false;
     };
-  }, [item?.id, initialJobId, defaultAiProvider]);
+  }, [item?.id, initialJobId]);
 
   useEffect(() => {
     setTemplateValues(current => {
@@ -755,6 +871,7 @@ export default function GenerationPanel({
   useEffect(() => {
     if (!initialJobId) return;
     initialFocusAppliedRef.current = false;
+    setHistoryMissing(false);
     setActiveJobId(initialJobId);
     setFocusedJobHighlightId(initialJobId);
     setHistoryReviewJobId(initialJobId);
@@ -763,12 +880,13 @@ export default function GenerationPanel({
   useEffect(() => {
     if (batchReviewSession || !initialJobId) return;
     const focused = jobs.find(job => job.id === initialJobId);
+    if (focused && (focused.source_item_id || undefined) !== item?.id) return;
     const session = createGenerationReviewSession(jobs, focused);
     if (session) {
       batchReviewCursorJobIdRef.current = focused?.id;
       setBatchReviewSession(session);
     }
-  }, [batchReviewSession, initialJobId, jobs]);
+  }, [batchReviewSession, initialJobId, jobs, item?.id]);
 
   useEffect(() => {
     if (!activeGenerationSet?.remaining && !jobs.some(job => ['queued', 'running'].includes(job.status))) return undefined;
@@ -839,14 +957,12 @@ export default function GenerationPanel({
     };
   }, []);
 
-  useEffect(() => {
-    if (!isClosing) return undefined;
-    return watchMotionEnd(backdropRef.current, () => {
-      const pending = pendingAcceptedRef.current;
-      pendingAcceptedRef.current = undefined;
-      onCloseRef.current();
-      if (pending) onAcceptedRef.current(pending.item, pending.message);
-    });
+  useLayoutEffect(() => {
+    if (!isClosing) return;
+    const pending = pendingAcceptedRef.current;
+    pendingAcceptedRef.current = undefined;
+    onCloseRef.current();
+    if (pending) onAcceptedRef.current(pending.item, pending.message);
   }, [isClosing]);
 
   useEffect(() => {
@@ -858,18 +974,15 @@ export default function GenerationPanel({
     });
   }, [isHistoryDrawerClosing]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (showHistoryDrawer || !historyFocusReturnPendingRef.current) return;
     historyFocusReturnPendingRef.current = false;
     (historyTriggerRef.current || generationDialogRef.current?.querySelector<HTMLElement>('.generation-history-back'))?.focus({ preventScroll: true });
   }, [showHistoryDrawer]);
 
-  useEffect(() => {
-    if (!showHistoryDrawer || isHistoryDrawerClosing) return undefined;
-    const frame = window.requestAnimationFrame(() => {
-      historyDrawerRef.current?.querySelector<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])')?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
+  useLayoutEffect(() => {
+    if (!showHistoryDrawer || isHistoryDrawerClosing) return;
+    historyDrawerRef.current?.querySelector<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])')?.focus({ preventScroll: true });
   }, [showHistoryDrawer, isHistoryDrawerClosing]);
 
   useEffect(() => {
@@ -880,12 +993,17 @@ export default function GenerationPanel({
       setMetadataTagsText('');
       setMetadataTagQuery('');
       setIsSavePanelClosing(false);
-      const trigger = saveAsNewTriggerRef.current;
-      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     });
   }, [isSavePanelClosing]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // The result actions remount only after the save review is gone.
+    if (reviewJob || !savePanelClosingRef.current) return;
+    savePanelClosingRef.current = false;
+    if (shouldRestoreFocus()) saveAsNewTriggerRef.current?.focus({ preventScroll: true });
+  }, [reviewJob]);
+
+  useLayoutEffect(() => {
     if (!generationCountMenuOpen || !generationCountFocusOnOpenRef.current) return;
     generationCountFocusOnOpenRef.current = false;
     generationCountMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
@@ -900,19 +1018,14 @@ export default function GenerationPanel({
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [generationCountMenuOpen]);
 
-  useEffect(() => {
-    if (!referenceMenuOpen) return undefined;
-    const frame = window.requestAnimationFrame(() => {
-      referenceAddWrapRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-    });
+  useLayoutEffect(() => {
+    if (!referenceMenuOpen) return;
+    referenceAddWrapRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
     const closeOutside = (event: PointerEvent) => {
       if (!referenceAddWrapRef.current?.contains(event.target as Node)) setReferenceMenuOpen(false);
     };
     document.addEventListener('pointerdown', closeOutside);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      document.removeEventListener('pointerdown', closeOutside);
-    };
+    return () => document.removeEventListener('pointerdown', closeOutside);
   }, [referenceMenuOpen]);
 
   const handleGenerationCountMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -943,10 +1056,13 @@ export default function GenerationPanel({
 
   useEffect(() => {
     if (!reviewJob || !metadataDraft) return;
-    window.requestAnimationFrame(() => {
-      scrollIntoViewRespectingMotion(metadataPanelRef.current, 'start');
-      metadataPanelRef.current?.focus({ preventScroll: true });
+    // useModalFocus has already focused the title. Moving focus again here
+    // can interrupt the first keystroke or an in-progress composition.
+    const panel = metadataPanelRef.current;
+    const frame = window.requestAnimationFrame(() => {
+      if (panel?.isConnected && !savePanelClosingRef.current) scrollIntoViewRespectingMotion(panel, 'start');
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [reviewJob?.id]);
 
   useEffect(() => {
@@ -955,7 +1071,7 @@ export default function GenerationPanel({
     return () => document.removeEventListener('fullscreenchange', syncFullscreenState);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let focusTarget: HTMLElement | null = null;
     if (isStageFullscreen) {
       fullscreenWasOpenRef.current = true;
@@ -964,9 +1080,7 @@ export default function GenerationPanel({
       fullscreenWasOpenRef.current = false;
       focusTarget = fullscreenTriggerRef.current;
     }
-    if (!focusTarget) return undefined;
-    const frame = window.requestAnimationFrame(() => focusTarget?.focus({ preventScroll: true }));
-    return () => window.cancelAnimationFrame(frame);
+    focusTarget?.focus({ preventScroll: true });
   }, [isStageFullscreen]);
 
   useEffect(() => {
@@ -983,19 +1097,13 @@ export default function GenerationPanel({
   };
 
   const createJob = async (count: GenerationSetCount = 1) => {
-    if (createJobInFlightRef.current) return;
+    if (createJobInFlightRef.current || readingAttachmentsRef.current || readingAttachments) return;
     const prompt = promptText.trim();
     if (!prompt || hasMissingTemplateValues || !resolvedPrompt || !selectedProviderCanGenerateDraft || (provider === 'manual_upload' && count !== 1)) return;
     createJobInFlightRef.current = true;
-    const submittedDraft = { prompt: promptText, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: { ...templateValues } };
+    const submittedDraft = { prompt: promptText, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: { ...templateValues }, settings: draftSettings };
     const preservePausedReview = Boolean(batchReviewSession && batchReviewPaused);
-    setBusy(true);
-    setMessage('');
     setGenerationCountMenuOpen(false);
-    setHistoryReviewJobId(undefined);
-    jobsRequestRef.current += 1;
-    invalidateGenerationSetRequest();
-    window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
     try {
       const attachments = imageAttachmentPayload();
       const sourcePrompt = defaultPrompt || prompt;
@@ -1009,8 +1117,8 @@ export default function GenerationPanel({
         source_item_id: item?.id,
         mode: attachments.length > 0 ? 'image_edit' : 'text_to_image',
         provider,
-        model: selectedProvider?.default_image_model || (provider === 'openai_codex_oauth_native' ? 'gpt-image-2' : null),
-        prompt_language: defaultPromptLanguage,
+        model: paid ? apiImageModel : selectedProvider?.default_image_model || (provider === 'openai_codex_oauth_native' ? 'gpt-image-2' : null),
+        prompt_language: promptLanguage,
         prompt_text: sourcePrompt,
         edited_prompt_text: jobEditedPromptText,
         reference_image_ids: [],
@@ -1021,13 +1129,30 @@ export default function GenerationPanel({
             ? { quality }
             : provider === 'xai_grok_oauth'
               ? { quality: grokQuality, resolution: grokResolution }
-              : {}),
+              : paid ? { quality: apiQuality } : {}),
           input_images: attachments,
           ...templateParameters,
         },
       };
       let createdJobs: GenerationJobRecord[];
-      if (count === 1) {
+      const send = paid ? await imageApi.approve(jobPayload, count) : undefined;
+      if (paid && !send) return;
+      setBusy(true);
+      setMessage('');
+      setHistoryReviewJobId(undefined);
+      jobsRequestRef.current += 1;
+      invalidateGenerationSetRequest();
+      window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
+      if (send) {
+        const confirmed = await send();
+        if ('jobs' in confirmed) {
+          createdJobs = confirmed.jobs;
+          setActiveGenerationSetSafely(confirmed);
+        } else {
+          createdJobs = [confirmed];
+          setActiveGenerationSetSafely(undefined);
+        }
+      } else if (count === 1) {
         const created = await api.createGenerationJob(jobPayload);
         createdJobs = [created];
         setActiveGenerationSetSafely(undefined);
@@ -1053,10 +1178,10 @@ export default function GenerationPanel({
       // Use the submitted snapshot, so edits made while awaiting acknowledgement remain unsent.
       openingDraftRef.current = submittedDraft;
       onQueueChangedRef.current?.();
-    window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
+      window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
       setMessage('');
     } catch (error) {
-      setMessage(`${error instanceof Error ? error.message : t('generationCreateFailed')} ${t('generationCreateRetrySafe')}`);
+      setMessage(paid ? imageApiError(error, t) : `${error instanceof Error ? error.message : t('generationCreateFailed')} ${t('generationCreateRetrySafe')}`);
     } finally {
       createJobInFlightRef.current = false;
       setBusy(false);
@@ -1067,7 +1192,7 @@ export default function GenerationPanel({
   };
 
   const cancelRemainingGenerationSet = async () => {
-    if (!activeGenerationSet?.remaining || cancelSetBusy) return;
+    if (!activeGenerationSet || !cancellableImages(activeGenerationSet) || cancelSetBusy) return;
     setCancelSetBusy(true);
     invalidateGenerationSetRequest();
     try {
@@ -1076,7 +1201,8 @@ export default function GenerationPanel({
       setActiveGenerationSetSafely(cancelled);
       updateGenerationJobs(current => mergeGenerationJobs(current, cancelled.jobs));
       onQueueChangedRef.current?.();
-       setMessage(`${t('cancelRemaining').replace('${remaining}', '0')} · ${t('queueReady')}`);
+      setMessage(cancelled.jobs.some(job => isApiJob(job) && job.status === 'running')
+        ? t('imageApiPending') : t('queueReady'));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('queueCancelSetFailed'));
     } finally {
@@ -1113,12 +1239,14 @@ export default function GenerationPanel({
 
   const acceptAttach = async (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
-    if (!item) return;
+    if (!canAttachToSourceItem(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setMessage('');
     try {
-      const result = await api.acceptGenerationJob(job.id);
+      const result = job.mode === 'image_edit' && job.parameters?.image_edit && item && job.source_item_id === item.id
+        ? await api.acceptGenerationJobIntoItem(job.id, item.id)
+        : await api.acceptGenerationJob(job.id);
       const acceptedJob = result.job.result_path ? result.job : { ...result.job, result_path: job.result_path };
       invalidateGenerationRefreshRequests();
       setActiveGenerationSet(current => acceptGenerationSetJob(current, acceptedJob));
@@ -1138,7 +1266,7 @@ export default function GenerationPanel({
         queueAccepted(result.item, t('imageAddedToItem'), acceptedJob.id);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : t('generationAcceptFailed'));
+      setMessage(generationSaveError(error, t, t('generationAcceptFailed')));
     } finally {
       setBusy(false);
     }
@@ -1171,7 +1299,10 @@ export default function GenerationPanel({
         queueAccepted(result.item, t('imageAddedToItem'), acceptedJob.id);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : t('generationAcceptFailed'));
+      if (reviewSession && error instanceof Error && 'status' in error && error.status === 404) {
+        void refreshGenerationSet(reviewSession.generationGroupId).catch(() => undefined);
+      }
+      setMessage(generationSaveError(error, t, t('generationAcceptFailed')));
     } finally {
       setBusy(false);
     }
@@ -1180,45 +1311,66 @@ export default function GenerationPanel({
   const openSaveAsNewReview = (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
     setMessage('');
+    setSaveTargetLost(false);
     ensureBatchReviewSession(job);
     const initialMetadata = buildInitialMetadata(job, item);
+    savePanelClosingRef.current = false;
     setIsSavePanelClosing(false);
     setReviewJob(job);
+    metadataBaseline.current = initialMetadata;
     setMetadataDraft(initialMetadata);
     setMetadataTagsText((initialMetadata.tags || []).join(', '));
     setMetadataTagQuery('');
   };
 
+  const metadataChanged = Boolean(metadataDraft && metadataBaseline.current && (
+    metadataTagsText !== (metadataBaseline.current.tags || []).join(', ')
+    || JSON.stringify(metadataDraft) !== JSON.stringify(metadataBaseline.current)
+  ));
   const closeSaveAsNewReview = () => {
-    if (busy || isSavePanelClosing) return;
+    if (busy || acceptAsNewInFlightRef.current || savePanelClosingRef.current) return;
+    if (metadataChanged && !window.confirm(t('discardResultMetadata'))) return;
+    savePanelClosingRef.current = true;
     setIsSavePanelClosing(true);
   };
 
   const hasUnsubmittedDraft = () => promptText !== openingDraftRef.current.prompt
     || editAttachments.map(attachment => attachment.id).join('|') !== openingDraftRef.current.attachmentIds
+    || Object.entries(draftSettings).some(([key, value]) => openingDraftRef.current.settings[key as keyof GenerationDraftSettings] !== value)
     || [...new Set([...Object.keys(templateValues), ...Object.keys(openingDraftRef.current.templateValues)])]
       .some(key => (templateValues[key] || '') !== (openingDraftRef.current.templateValues[key] || ''));
 
+  useUnsavedChanges(readingAttachments || hasUnsubmittedDraft() || (metadataChanged && !isSavePanelClosing));
+
   const handleClose = (force = false) => {
     if (busy && !force) return false;
-    if (isClosing) return false;
+    if (closeStartedRef.current || isClosing || readingAttachmentsRef.current || readingAttachments) return false;
     const sessions = Object.values(editSessionStatus.current);
     if (sessions.some(session => session.blocking)) return false;
     const unsavedVersions = sessions.reduce((count, session) => count + session.unsavedVersions, 0);
     const editorDraft = sessions.some(session => session.pendingDraft || session.running);
-    if (!force && (unsavedVersions > 0 || editorDraft || hasUnsubmittedDraft()) && !window.confirm(
-      unsavedVersions > 0 ? editCopy.loss.replace('${count}', String(unsavedVersions)) : editorDraft ? sessions.some(session => session.pendingDraft) || hasUnsubmittedDraft() ? editCopy.draftLoss : editCopy.running : t('discardGenerationDraft'),
+    const dirty = hasUnsubmittedDraft();
+    const keepDraft = composerStartedRef.current || dirty;
+    const closeWouldLoseDraft = !onSaveDraft && keepDraft && dirty;
+    if (!force && (unsavedVersions > 0 || editorDraft || closeWouldLoseDraft) && !window.confirm(
+      unsavedVersions > 0 ? editCopy.loss.replace('${count}', String(unsavedVersions)) : editorDraft ? sessions.some(session => session.pendingDraft) || closeWouldLoseDraft ? editCopy.draftLoss : editCopy.running : t('discardGenerationDraft'),
     )) return false;
+    if (onSaveDraft && keepDraft && !composerStartedRef.current && hasParkedDraft && !window.confirm(t('replaceGenerationDraft'))) return false;
+    closeStartedRef.current = true;
+    if (onSaveDraft && keepDraft) {
+      onSaveDraft({ ...draftSettings, dirty, promptText, attachments: editAttachments, templateValues, baseline: openingDraftRef.current });
+    }
     setIsClosing(true);
     return true;
   };
 
   const closeGenerationControl = (control = openControl) => {
     setOpenControl(null);
-    if (control) window.requestAnimationFrame(() => controlTriggerRefs.current[control]?.focus({ preventScroll: true }));
+    // Return focus before the menu unmounts. A second Escape can arrive before the next frame.
+    if (control) controlTriggerRefs.current[control]?.focus({ preventScroll: true });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!openControl) return;
     const menu = controlTriggerRefs.current[openControl]?.parentElement?.querySelector<HTMLElement>('[role="menu"]');
     const selected = menu?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]:not(:disabled)');
@@ -1251,7 +1403,7 @@ export default function GenerationPanel({
 
   const closeReferenceMenu = () => {
     setReferenceMenuOpen(false);
-    window.requestAnimationFrame(() => referenceAddTriggerRef.current?.focus({ preventScroll: true }));
+    referenceAddTriggerRef.current?.focus({ preventScroll: true });
   };
 
   const handleReferenceSourceMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -1275,20 +1427,19 @@ export default function GenerationPanel({
   const closeReferencePicker = () => {
     libraryItemRequestRef.current += 1;
     setReferencePicker(null);
-    window.requestAnimationFrame(() => referenceAddTriggerRef.current?.focus({ preventScroll: true }));
+    referenceAddTriggerRef.current?.focus({ preventScroll: true });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (referencePicker !== 'library') return;
-    const frame = window.requestAnimationFrame(() => {
-      (libraryItem ? libraryItemBackRef.current : librarySearchRef.current)?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
+    (libraryItem ? libraryItemBackRef.current : librarySearchRef.current)?.focus({ preventScroll: true });
   }, [libraryItem, referencePicker]);
 
   const openHistoryDrawer = () => {
     setIsHistoryDrawerClosing(false);
     setShowHistoryDrawer(true);
+    // A parked editor can finish an edit while the generator is idle.
+    void refreshStatus();
   };
 
   const closeHistoryDrawer = () => {
@@ -1341,6 +1492,7 @@ export default function GenerationPanel({
   };
 
   const handleGenerationDialogKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const target = event.target as HTMLElement | null;
     const editingText = target instanceof HTMLInputElement
       || target instanceof HTMLTextAreaElement
@@ -1438,22 +1590,32 @@ export default function GenerationPanel({
     name: attachment.name,
     source: attachment.source,
     data_url: attachment.dataUrl,
-    result_path: attachment.resultPath,
+    result_path: paid && attachment.imageId ? undefined : attachment.resultPath,
     image_id: attachment.imageId,
     source_item_id: attachment.sourceItemId,
     role: attachment.role,
   }));
 
   const addUploadedAttachments = async (files: FileList | null) => {
+    if (readingAttachmentsRef.current || readingAttachments || closeStartedRef.current || createJobInFlightRef.current) return;
     const nextFiles = Array.from(files || []).filter(file => file.type.startsWith('image/'));
     if (nextFiles.length === 0) return;
     const slots = selectedProviderMaxInputImages - editAttachments.length;
     const limitedFiles = nextFiles.slice(0, Math.max(0, slots));
+    if (!limitedFiles.length) return;
+    if (paid && (limitedFiles.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
+        || limitedFiles.reduce((sum, file) => sum + file.size, 0) > 30 * 1024 * 1024)) {
+      setMessage(t('imageApiUploadLimit'));
+      return;
+    }
+    readingAttachmentsRef.current = true;
+    setReadingAttachments(true);
+    setGenerationCountMenuOpen(false);
     try {
       const loaded = await Promise.all(limitedFiles.map(file => new Promise<EditAttachment>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve({ id: `upload-${Date.now()}-${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, source: 'uploaded', previewUrl: String(reader.result), dataUrl: String(reader.result) });
-        reader.onerror = () => reject(reader.error || new Error(t('attachmentReadFailed')));
+        reader.onerror = reader.onabort = () => reject(reader.error || new Error(t('attachmentReadFailed')));
         reader.readAsDataURL(file);
       })));
       setEditAttachments(current => [...current, ...loaded].slice(0, selectedProviderMaxInputImages));
@@ -1463,6 +1625,8 @@ export default function GenerationPanel({
     } catch {
       setMessage(t('attachmentReadFailed'));
     } finally {
+      readingAttachmentsRef.current = false;
+      setReadingAttachments(false);
       if (attachmentInputRef.current) attachmentInputRef.current.value = '';
     }
   };
@@ -1482,6 +1646,7 @@ export default function GenerationPanel({
   };
 
   const addLibraryAttachment = (image: ImageRecord, title: string) => {
+    if (readingAttachmentsRef.current || busy || closeStartedRef.current) return;
     setEditAttachments(current => {
       if (current.length >= selectedProviderMaxInputImages || current.some(attachment => attachment.imageId === image.id)) return current;
       return [...current, libraryAttachment(image, title)];
@@ -1547,7 +1712,9 @@ export default function GenerationPanel({
   };
 
   const addResultAsAttachment = (job: GenerationJobRecord, pauseBatchReview = false) => {
-    if (!job.result_path || editAttachments.length >= selectedProviderMaxInputImages) return;
+    if (readingAttachmentsRef.current || busy || closeStartedRef.current) return;
+    if (!job.result_path || editAttachments.length >= selectedProviderMaxInputImages ||
+        editAttachments.some(attachment => attachment.resultPath === job.result_path)) return;
     const reviewSession = pauseBatchReview ? ensureBatchReviewSession(job) : undefined;
     setEditAttachments(current => {
       if (current.some(attachment => attachment.resultPath === job.result_path)) return current;
@@ -1589,7 +1756,7 @@ export default function GenerationPanel({
 
   const acceptAsNew = async () => {
     if (reviewJob && resumeOwnedEdit(reviewJob)) return;
-    if (!reviewJob || !metadataDraft || busy || acceptAsNewInFlightRef.current) return;
+    if (!reviewJob || !metadataDraft || busy || savePanelClosingRef.current || acceptAsNewInFlightRef.current) return;
     acceptAsNewInFlightRef.current = true;
     const reviewSession = ensureBatchReviewSession(reviewJob);
     const metadataPayload = {
@@ -1623,7 +1790,10 @@ export default function GenerationPanel({
         queueAccepted(result.item, t('newVariantCreated'), acceptedJob.id);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : t('saveFailed'));
+      if (error instanceof Error && 'conflict' in error && error.conflict === 'generation-save-target-lost') {
+        setSaveTargetLost(true);
+      }
+      setMessage(generationSaveError(error, t, t('saveFailed')));
     } finally {
       acceptAsNewInFlightRef.current = false;
       setBusy(false);
@@ -1657,9 +1827,13 @@ export default function GenerationPanel({
     }
   };
 
+  const isDraftReference = (job: GenerationJobRecord) => Boolean(job.result_path && (
+    parkedResultPaths.includes(job.result_path) || editAttachments.some(attachment => attachment.resultPath === job.result_path)
+  ));
+
   const discardJob = async (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
-    if (hasProtectedEditSession(job)) return;
+    if (hasProtectedEditSession(job) || isDraftReference(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setMessage('');
@@ -1679,7 +1853,7 @@ export default function GenerationPanel({
         if (historyReviewJobId === discardedJob.id) setHistoryReviewJobId(undefined);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : t('queueDiscardFailed'));
+      setMessage(generationSaveError(error, t, t('queueDiscardFailed')));
     } finally {
       setBusy(false);
     }
@@ -1688,7 +1862,7 @@ export default function GenerationPanel({
   const discardAndRetryJob = async (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
     if (busy) return;
-    if (hasProtectedEditSession(job)) return;
+    if (hasProtectedEditSession(job) || isDraftReference(job)) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setActiveJobId(job.id);
@@ -1722,7 +1896,7 @@ export default function GenerationPanel({
       }
       setMessage(t('queueRetry'));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : t('queueRetryFailedError'));
+      setMessage(generationSaveError(error, t, t('queueRetryFailedError')));
       await refreshJobs().catch(() => undefined);
     } finally {
       setBusy(false);
@@ -1838,16 +2012,39 @@ export default function GenerationPanel({
   };
 
   const useJobAsDraft = (job: GenerationJobRecord) => {
-    if (hasUnsubmittedDraft() && !window.confirm(t('replaceGenerationDraft'))) return;
+    // A refinement contains the pre-cutout original. It must never become
+    // an ordinary cloud generation draft through the history shortcuts.
+    if (isRefinement(job)) return;
+    if (readingAttachmentsRef.current || readingAttachments || closeStartedRef.current) return;
+    if ((isApiJob(job) || isDirectCutout(job) || isCanvasJob(job)) && job.parameters?.image_edit) {
+      if (resumeOwnedEdit(job)) return;
+      if (!recoverApiEdit(job)) { setMessage(t('draftReferencesMissing')); return; }
+      const id = 'reopen-' + job.id;
+      setEditResults(current => current.some(result => result.id === id) ? current : [...current, { id, job, reopen: true }]);
+      setEditingResult({ sourceId: id });
+      setShowHistoryDrawer(false);
+      return;
+    }
+    const wouldReplaceDraft = hasUnsubmittedDraft() || (!composerStartedRef.current && hasParkedDraft);
+    if (wouldReplaceDraft && !window.confirm(t('replaceGenerationDraft'))) return;
+    composerStartedRef.current = true;
     const reviewSession = ensureBatchReviewSession(job);
     const attachments = jobAttachments(job);
     const restorableAttachments = restorableJobAttachments(job);
+    if (isApiJob(job) && attachments.length !== restorableAttachments.length) {
+      setMessage(t('draftReferencesMissing'));
+      return;
+    }
     setPromptText(jobPrompt(job));
+    setPromptLanguage(job.prompt_language || 'en');
     setTemplateValues({});
     setAspectRatio(jobAspectRatio(job));
     if (job.provider === 'xai_grok_oauth') {
       setGrokQuality(jobQuality(job) === 'low' ? 'low' : 'medium');
       setGrokResolution(jobResolution(job));
+    } else if (isApiJob(job)) {
+      setApiQuality(apiLevel(job.parameters?.quality));
+      setApiImageModel(apiModel(job.model));
     } else {
       setQuality(jobQuality(job));
     }
@@ -1868,6 +2065,8 @@ export default function GenerationPanel({
     setMessage(copied ? t('copySuccess') : t('copyFailed'));
   };
 
+  const comparisonImage = initialDraft?.previewImage;
+  const [failedPreview, setFailedPreview] = useState<string>();
   const renderReferenceTray = (attachments: EditAttachment[], readOnly = false, limit = selectedProviderMaxInputImages) => {
     if (readOnly && attachments.length === 0) return null;
     return (
@@ -1878,18 +2077,30 @@ export default function GenerationPanel({
       </div>
       <div className="generation-reference-row">
         <div className="generation-reference-items">
+          {!readOnly && !attachments.length && comparisonImage && (
+            <button type="button" className="attach-source" disabled={busy || readingAttachments}
+              onClick={() => addLibraryAttachment(comparisonImage, item?.title || '')}>
+              <Plus size={15} />{t('addSourceImage')}
+            </button>
+          )}
           {attachments.map((attachment, index) => (
           <div className="generation-reference-card" key={attachment.id} title={attachment.name}>
             <span className="generation-reference-number">{index + 1}</span>
             {attachment.previewUrl ? <img src={attachment.previewUrl} alt="" loading="lazy" /> : <span className="generation-reference-placeholder"><Images size={15} /></span>}
+            {attachment.previewUrl && (
+              <button type="button" className="generation-reference-preview" aria-label={t('showImage') + ' · ' + attachment.name}
+                aria-haspopup="dialog" onClick={() => {
+                  setInspection({ title: attachment.name, image: attachment.previewUrl });
+                }} />
+            )}
             <span className="generation-reference-copy">
               <b>{attachment.source === 'library' ? t('generationLibrary') : attachment.source === 'generated_result' ? t('generationGenerated') : t('generationUpload')}</b>
               <em>{attachment.name}</em>
             </span>
             {!readOnly && (
               <span className="generation-reference-actions">
-                <button type="button" onClick={() => moveAttachment(index, -1)} disabled={index === 0} aria-label={`${t('moveReferenceLeft')}: ${attachment.name}`}><ChevronLeft size={13} /></button>
-                <button type="button" onClick={() => moveAttachment(index, 1)} disabled={index === attachments.length - 1} aria-label={`${t('moveReferenceRight')}: ${attachment.name}`}><ChevronRight size={13} /></button>
+                {attachments.length > 1 && <><button type="button" onClick={() => moveAttachment(index, -1)} disabled={index === 0} aria-label={`${t('moveReferenceLeft')}: ${attachment.name}`}><ChevronLeft size={13} /></button>
+                <button type="button" onClick={() => moveAttachment(index, 1)} disabled={index === attachments.length - 1} aria-label={`${t('moveReferenceRight')}: ${attachment.name}`}><ChevronRight size={13} /></button></>}
                 <button type="button" onClick={() => removeAttachment(attachment.id)} aria-label={`${t('removeReference')}: ${attachment.name}`}><X size={13} /></button>
               </span>
             )}
@@ -1898,10 +2109,10 @@ export default function GenerationPanel({
         </div>
         {!readOnly && attachments.length < limit && (
           <div ref={referenceAddWrapRef} className="generation-reference-add-wrap">
-            <button ref={referenceAddTriggerRef} type="button" className="generation-reference-add" onClick={() => setReferenceMenuOpen(current => !current)} aria-label={t('addGenerationReference')} aria-haspopup="menu" aria-expanded={referenceMenuOpen}><Plus size={16} /> {t('add')}</button>
+            <button ref={referenceAddTriggerRef} type="button" className="generation-reference-add" disabled={busy || readingAttachments} onClick={() => setReferenceMenuOpen(current => !current)} aria-label={t('addGenerationReference')} aria-haspopup="menu" aria-expanded={referenceMenuOpen}><Plus size={16} /> {t('add')}</button>
             {referenceMenuOpen && (
               <div className="generation-reference-source-menu" role="menu" onKeyDown={handleReferenceSourceMenuKeyDown}>
-                <button type="button" role="menuitem" onClick={() => { closeReferenceMenu(); attachmentInputRef.current?.click(); }}><Upload size={15} /> {t('uploadImage')}</button>
+                <button type="button" role="menuitem" disabled={readingAttachments} onClick={() => { closeReferenceMenu(); attachmentInputRef.current?.click(); }}><Upload size={15} /> {t('uploadImage')}</button>
                 <button type="button" role="menuitem" onClick={() => openLibraryPicker().catch(() => undefined)}><Images size={15} /> {t('chooseFromLibrary')}</button>
                 <button type="button" role="menuitem" onClick={() => openRecentPicker().catch(() => undefined)}><Clock3 size={15} /> {t('chooseRecentResult')}</button>
               </div>
@@ -1913,7 +2124,7 @@ export default function GenerationPanel({
     );
   };
 
-  const renderEditAction = (job: GenerationJobRecord) => <button className="stage-action stage-action-label" onClick={() => { if (resumeOwnedEdit(job)) return; setEditResults(current => current.some(result => result.id === job.id) ? current : [...current, job]); setEditingResultId(job.id); }} disabled={busy || !job.result_path}>
+  const renderEditAction = (job: GenerationJobRecord) => <button className="stage-action stage-action-label" onClick={() => { if (resumeOwnedEdit(job)) return; setEditResults(current => current.some(result => result.id === job.id) ? current : [...current, { id: job.id, job }]); setEditingResult({ sourceId: job.id }); }} disabled={busy || !job.result_path}>
     <Pencil size={16} aria-hidden="true" /> {editSessionStatus.current[job.id]?.hasVersions || editSessionStatus.current[job.id]?.pendingDraft || editSessionStatus.current[job.id]?.running ? editCopy.continue : editCopy.edit}
   </button>;
 
@@ -1926,7 +2137,9 @@ export default function GenerationPanel({
       <details className="generation-secondary-actions">
         <summary tabIndex={0}>{t('moreActions')}</summary>
         <div className="generation-secondary-action-list">
-      <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || editAttachments.length >= selectedProviderMaxInputImages || !job.result_path}>
+      <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || readingAttachments ||
+        editAttachments.length >= selectedProviderMaxInputImages || !job.result_path ||
+        editAttachments.some(attachment => attachment.resultPath === job.result_path)}>
         <Plus size={16} aria-hidden="true" /> {editCopy.reference}
       </button>
       {groupedBatchTarget && (
@@ -1939,11 +2152,12 @@ export default function GenerationPanel({
           <Paperclip size={16} aria-hidden="true" /> {t('attachToCurrentItem')}
         </button>
       )}
-      <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy || hasProtectedEditSession(job)}>
+      {isDraftReference(job) && <span className="muted draft-reference-hint" role="status">{t('draftReferenceLocked')}</span>}
+      {!isApiJob(job) && !isDirectCutout(job) && !isRefinement(job) && <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy || hasProtectedEditSession(job) || isDraftReference(job)}>
         <RotateCcw size={16} aria-hidden="true" /> {t('discardAndRegenerate')}
-      </button>
+      </button>}
       {canDiscardTransientResult(job) && (
-        <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy || hasProtectedEditSession(job)}>
+        <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy || hasProtectedEditSession(job) || isDraftReference(job)}>
           <Trash2 size={16} aria-hidden="true" /> {t('discard')}
         </button>
       )}
@@ -2020,7 +2234,38 @@ export default function GenerationPanel({
 
   const renderStage = () => {
     if (!selectedStageJob) {
-      return <div className="generation-stage generation-stage-ready"><div className="generation-empty-preview"><Images size={28} aria-hidden="true" /><strong>{t('generationPreviewTitle')}</strong><p>{t('generationPreviewHelp')}</p></div></div>;
+      const first = editAttachments[0];
+      const preview = first || (comparisonImage && libraryAttachment(comparisonImage, item?.title || ''));
+      if (preview?.previewUrl) {
+        return (
+          <div className="generation-stage reference-stage">
+            <div className="reference-stage-image">
+              {failedPreview === preview.previewUrl
+                ? <p>{t('galleryPreviewUnavailable')}</p>
+                : <img src={preview.previewUrl} alt={preview.name} onError={() => setFailedPreview(preview.previewUrl)} />}
+            </div>
+            <div className="reference-stage-caption">
+              <span><strong>{preview.name}</strong>
+                <small>{first ? t('generationAttached') : t('compareOnly')}</small></span>
+              {first
+                ? <button className="secondary" type="button" disabled={busy} onClick={() => removeAttachment(first.id)}>{t('removeReference')}</button>
+                : comparisonImage && <button type="button" className="secondary" disabled={busy || readingAttachments}
+                    onClick={() => addLibraryAttachment(comparisonImage, item?.title || '')}><Plus size={15} />{t('addSourceImage')}</button>}
+            </div>
+          </div>
+        );
+      }
+      const blocked = !providersLoading && !selectedProviderCanGenerate;
+      return (
+        <div className="generation-stage generation-stage-ready">
+          <div className="generation-empty-preview">
+            <Images size={28} aria-hidden="true" />
+            <strong>{t(blocked ? 'generationUnavailable' : 'generationPreviewTitle')}</strong>
+            <p>{blocked ? selectedProviderMessage : promptText.trim() ? t('previewPending') : t('generationPreviewHelp')}</p>
+            {!blocked && <small>{t('generationCanLeave')}</small>}
+          </div>
+        </div>
+      );
     }
     const reviewSlot = batchReviewSession?.slots.find(slot => slot.currentJobId === selectedStageJob.id || slot.originalJobId === selectedStageJob.id);
     const reviewOutcome = reviewSlot?.resolution
@@ -2037,8 +2282,11 @@ export default function GenerationPanel({
             : reviewOutcome === 'failed' || reviewOutcome === 'cancelled'
               ? t('reviewFailedOrCancelled')
               : undefined;
-    const reviewTargetId = reviewSlot?.targetItemId || acceptedTargets[selectedStageJob.id]?.id;
-    const reviewTargetTitle = reviewSlot?.targetItemTitle || acceptedTargets[selectedStageJob.id]?.title;
+    const reviewTarget = selectedStageJob.accepted_destination === undefined
+      ? (reviewSlot?.targetItemId ? { id: reviewSlot.targetItemId, title: reviewSlot.targetItemTitle } : acceptedTargets[selectedStageJob.id])
+      : selectedStageJob.accepted_destination;
+    const reviewTargetId = reviewTarget?.id;
+    const reviewTargetTitle = reviewTarget?.title;
     if (selectedStageJob.status === 'queued' || selectedStageJob.status === 'running') {
       return (
         <div className="generation-stage generation-stage-generating">
@@ -2046,11 +2294,11 @@ export default function GenerationPanel({
           <strong>{pendingRetryJobIds.includes(selectedStageJob.id) ? t('reviewRetrying') : t('generating')}</strong>
           <div className="generation-stage-actions generation-cancel-actions" aria-label={t('cancel')}>
             <p className="generation-cancel-note">
-              {selectedStageJob.status === 'queued' ? t('queueQueuedCancelNote') : t('queueRunningCancelNote')}
+              {selectedStageJob.status === 'queued' ? t('queueQueuedCancelNote') : t(isApiJob(selectedStageJob) ? 'imageApiPending' : 'queueRunningCancelNote')}
             </p>
-            <button className="stage-action danger" type="button" onClick={() => cancelJob(selectedStageJob)} disabled={busy} aria-label={t('cancel')}>
+            {(!isApiJob(selectedStageJob) || selectedStageJob.status === 'queued') && <button className="stage-action danger" type="button" onClick={() => cancelJob(selectedStageJob)} disabled={busy} aria-label={t('cancel')}>
               {t('cancel')}
-            </button>
+            </button>}
           </div>
           {isStaleRunningJob(selectedStageJob) && (
             <div className="generation-stage-actions" aria-label={t('failedGenerationActions')}>
@@ -2065,13 +2313,13 @@ export default function GenerationPanel({
     }
     if (selectedStageJob.status === 'failed') {
       const retryId = retriedByJobId(selectedStageJob);
-       const failure = generationFailure(selectedStageJob, t);
+      const failure = generationFailure(selectedStageJob, t);
       const retryButton = canRetryFailedJob(selectedStageJob) ? (
         <button className={`stage-action${failure.kind === 'policy_violation' || failure.kind === 'auth_required' ? '' : ' primary'}`} onClick={() => retryFailedJob(selectedStageJob)} disabled={busy}>
           {t('retry')}
         </button>
       ) : null;
-      const editPromptButton = (
+      const editPromptButton = !isRefinement(selectedStageJob) && (
         <button className={`stage-action${failure.kind === 'policy_violation' ? ' primary' : ''}`} onClick={() => useJobAsDraft(selectedStageJob)} disabled={busy}>
           {t('editPrompt')}
         </button>
@@ -2098,14 +2346,21 @@ export default function GenerationPanel({
               </button>
             ) : (
               <>
-                {failure.kind === 'policy_violation' && editPromptButton}
+                {(isApiJob(selectedStageJob) || isDirectCutout(selectedStageJob) || isCanvasJob(selectedStageJob)) && <>
+                  {['api_auth', 'api_expired'].includes(failure.kind) &&
+                    <button className="stage-action" onClick={imageApi.configure}>{t('imageApiSetup')}</button>}
+                  <button className="stage-action primary" onClick={() => useJobAsDraft(selectedStageJob)} disabled={busy}>
+                    {t(selectedStageJob.parameters?.image_edit ? 'imageApiReviewEdit' : 'apiReviewBeforeSend')}
+                  </button>
+                </>}
+                {!isApiJob(selectedStageJob) && !isDirectCutout(selectedStageJob) && !isCanvasJob(selectedStageJob) && failure.kind === 'policy_violation' && editPromptButton}
                 {failure.kind === 'auth_required' && (
                   <button className="stage-action primary" onClick={onOpenProviders} disabled={busy}>
                     {t('openProviders')}
                   </button>
                 )}
                 {retryButton}
-                {failure.kind === 'unknown' && editPromptButton}
+                {!isApiJob(selectedStageJob) && !isDirectCutout(selectedStageJob) && !isCanvasJob(selectedStageJob) && failure.kind === 'unknown' && editPromptButton}
               </>
             )}
           </div>
@@ -2133,6 +2388,7 @@ export default function GenerationPanel({
             )}
             <button ref={fullscreenCloseRef} className="modal-icon-button generation-fullscreen-close" type="button" onClick={closeStageFullscreen} aria-label={t('closeFullscreen')}><X size={20} strokeWidth={2.25} /></button>
           </div>
+          <ResultQuality job={selectedStageJob} t={t} />
           {canUseResultActions(selectedStageJob) && renderStageActions(selectedStageJob)}
           {selectedStageJob.status === 'accepted' && editResults.some(result => result.id === selectedStageJob.id) && <div className="generation-stage-actions">{renderEditAction(selectedStageJob)}</div>}
         </div>
@@ -2153,7 +2409,7 @@ export default function GenerationPanel({
   };
 
   return (
-    <><div ref={backdropRef} style={editingResultId ? { display: 'none' } : undefined} inert={Boolean(editingResultId)} aria-hidden={Boolean(editingResultId) || undefined} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={() => handleClose()}>
+    <><div style={editingResultId ? { display: 'none' } : undefined} inert={Boolean(editingResultId)} aria-hidden={Boolean(editingResultId) || undefined} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()}>
       <section
         ref={generationDialogRef}
         className="generation-panel modal polished-modal"
@@ -2174,17 +2430,33 @@ export default function GenerationPanel({
               </div>
             )}
           </div>
-          <button data-modal-initial-focus className="modal-icon-button generation-workspace-close" onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()} disabled={busy || isClosing || isSavePanelClosing} aria-label={t('close')}>
+          <button data-modal-initial-focus className="modal-icon-button generation-workspace-close" onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()} disabled={busy || isClosing || isSavePanelClosing || readingAttachments} aria-label={t('close')}>
             <X size={20} strokeWidth={2.25} />
           </button>
         </header>
-        {!reviewJob || !metadataDraft ? <div className="generation-layout" inert={showHistoryDrawer} aria-hidden={showHistoryDrawer || undefined}>
+        {awaitingHistory && !reviewJob ? (
+          <section className={historyMissing || statusRefreshFailed ? 'generation-history-missing' : 'generation-history-loading'} role="status">
+            <p>{t(historyMissing || statusRefreshFailed ? 'generationHistoryMissing' : 'loading')}</p>
+            {historyMissing && !statusRefreshFailed && (
+              <button type="button" className="secondary" onClick={() => {
+                setHistoryMissing(false);
+                void refreshStatus(false);
+              }}>{t('generationRefreshStatus')}</button>
+            )}
+          </section>
+        ) : !reviewJob || !metadataDraft ? <div className="generation-layout" inert={showHistoryDrawer} aria-hidden={showHistoryDrawer || undefined}>
           <section className="generation-compose-card generation-composer-card">
             {!isHistoryReview ? (
               <>
                 <div className="generation-prompt-area">
-                  <label className="generation-prompt-label" htmlFor="generation-prompt-input">{t('cardPrompt')}</label>
-                      <textarea id="generation-prompt-input" ref={promptInputRef} value={promptText} onChange={event => setPromptText(event.currentTarget.value)} placeholder={t('promptPlaceholder')} aria-label={t('generationPrompt')} />
+                  <div className="generation-prompt-head">
+                    <label className="generation-prompt-label" htmlFor="generation-prompt-input">{t('gallerySingle')}</label>
+                    <button className="generation-expand-prompt" type="button" aria-haspopup="dialog"
+                      onClick={() => setInspection({ title: t('generationPrompt'), editable: true })}>
+                      <Maximize2 size={15} aria-hidden="true" /> {t('expandDraft')}
+                    </button>
+                  </div>
+                  <textarea id="generation-prompt-input" ref={promptInputRef} value={promptText} onChange={event => setPromptText(event.currentTarget.value)} placeholder={t('promptPlaceholder')} aria-label={t('generationPrompt')} />
                   {renderReferenceTray(editAttachments)}
                 </div>
                 {renderBatchReviewResume()}
@@ -2217,19 +2489,29 @@ export default function GenerationPanel({
                   </div>
                 )}
                 <div className={`generation-compact-controls${providersLoading || selectedProviderCanGenerateDraft ? '' : ' has-provider-attention'}`} onKeyDown={handleControlMenuKeyDown}>
+                  <span className="sr-only" id="generation-provider-blocker" role="status" aria-live="polite">{providerBlocker}</span>
+                  {providerBlocker && <div className="generation-provider-status">
+                    <span className="generation-provider-readiness needs-attention" aria-hidden="true">{providerBlocker}</span>
+                    {!selectedProviderCanGenerate && (
+                      <button type="button" className="generation-provider-connect" onClick={paid ? imageApi.configure : onOpenProviders}>
+                        {t(paid ? 'imageApiSetup' : 'openProviders')}
+                      </button>
+                    )}
+                  </div>}
                   <div className="generation-control-wrap generation-provider-control">
                     <button
                       ref={element => { controlTriggerRefs.current.provider = element; }}
                       className="generation-control-trigger generation-provider-trigger"
                       type="button"
-                      disabled={providersLoading}
+                      disabled={providersLoading || readingAttachments}
                       onClick={() => setOpenControl(openControl === 'provider' ? null : 'provider')}
                       aria-label={`${t('providers')}: ${providersLoading ? t('loading') : selectedProvider?.display_name || compactProviderLabel(selectedProvider)}`}
                       aria-haspopup="menu"
                       aria-expanded={openControl === 'provider'}
+                      aria-describedby={blockerId}
                       title={selectedProvider?.display_name}
                     >
-                      <span className="generation-control-label">{t('providers')}</span>
+                      <span className="generation-control-label">{paid ? apiModelLabel(apiImageModel) : t('providers')}</span>
                       <span className="generation-control-value">{providersLoading ? t('loading') : compactProviderLabel(selectedProvider)}</span>
                     </button>
                     {openControl === 'provider' && (
@@ -2246,16 +2528,27 @@ export default function GenerationPanel({
                               onClick={() => {
                                 setProvider(option.provider);
                                 closeGenerationControl('provider');
+                                if (option.provider === IMAGE_API && !imageApi.ready) imageApi.configure();
                               }}
                             >
                               <span className="generation-model-option-copy">
                                 <strong>{compactProviderLabel(option)}</strong>
-                                <small title={providerReadinessLabel(option, t)}>{compactProviderStateLabel(option, t)}</small>
+                                <small title={providerReadinessLabel(option, t)}>{option.provider === IMAGE_API ? t('imageApiBills') : compactProviderStateLabel(option, t)}</small>
                               </span>
                               {selected && <Check className="generation-control-option-check" size={15} aria-hidden="true" />}
                             </button>
                           );
                         })}
+                        {paid && <div className="generation-control-option-group" role="group" aria-label={t('queueModel')}>
+                          <span className="generation-control-group-label">GPT Image 2.6</span>
+                          {IMAGE_API_MODELS.map(model => <button key={model} type="button" role="menuitemradio"
+                            aria-checked={apiImageModel === model} className={apiImageModel === model ? 'is-selected' : ''}
+                            onClick={() => { setApiImageModel(model); closeGenerationControl('provider'); }}>
+                            {apiModelLabel(model)}
+                            {apiImageModel === model && <Check size={15} aria-hidden="true" />}
+                          </button>)}
+                          <p className="generation-provider-popover-help">{t('imageApiModelHelp')}</p>
+                        </div>}
                         {provider === 'xai_grok_oauth' && (
                           <p className="generation-provider-popover-help">
                             <Info size={14} aria-hidden="true" />
@@ -2284,13 +2577,18 @@ export default function GenerationPanel({
                       </div>
                     )}
                   </div>
-                  <div className="generation-control-wrap">
-                     <button ref={element => { controlTriggerRefs.current.quality = element; }} className="generation-control-trigger generation-quality-trigger" type="button" onClick={() => setOpenControl(openControl === 'quality' ? null : 'quality')} aria-label={selectedOutputAriaLabel} title={selectedOutputAriaLabel}>
-                      <span className="generation-control-label">{t('queueQuality')}</span>
+                  {provider !== 'manual_upload' && <div className="generation-control-wrap">
+                    <button ref={element => { controlTriggerRefs.current.quality = element; }} className="generation-control-trigger generation-quality-trigger" type="button" onClick={() => setOpenControl(openControl === 'quality' ? null : 'quality')} aria-label={selectedOutputAriaLabel} aria-haspopup="menu" aria-expanded={openControl === 'quality'} title={t(paid ? 'imageApiQualityHelp' : provider === 'openai_codex_oauth_native' ? 'codexPreferenceHelp' : 'qualityExplanation')}>
+                      <span className="generation-control-label">
+                        {provider === 'openai_codex_oauth_native'
+                          ? <><SlidersHorizontal size={12} aria-hidden="true" /> {t('codexAdvanced')}</> : t('queueQuality')}
+                      </span>
                       <span className="generation-control-value">{selectedOutputLabel}</span>
                     </button>
                     {openControl === 'quality' && (
                       <div className={`generation-control-popover${provider === 'xai_grok_oauth' ? ' generation-output-popover' : ''}`} role="menu">
+                        {provider === 'openai_codex_oauth_native' &&
+                          <span className="generation-control-group-label">{t('codexPreference')}</span>}
                         {provider === 'xai_grok_oauth' ? (
                           <>
                             <div className="generation-control-option-group" role="group" aria-label={t('queueQuality')}>
@@ -2318,18 +2616,25 @@ export default function GenerationPanel({
                               })}
                             </div>
                           </>
-                        ) : QUALITY_OPTIONS.map(option => {
-                            const selected = quality === option.value;
+                        ) : (paid ? API_LEVELS.map(value => ({ value })) : QUALITY_OPTIONS).map(option => {
+                            const selected = (paid ? apiQuality : quality) === option.value;
                             return (
-                              <button key={option.value} type="button" role="menuitemradio" aria-checked={selected} className={selected ? 'is-selected' : ''} onClick={() => { setQuality(option.value); saveGenerationQuality(option.value); closeGenerationControl('quality'); }}>
+                              <button key={option.value} type="button" role="menuitemradio" aria-checked={selected} className={selected ? 'is-selected' : ''} onClick={() => {
+                                if (paid) setApiQuality(option.value);
+                                else { setQuality(option.value); saveGenerationQuality(option.value); }
+                                closeGenerationControl('quality');
+                              }}>
                                 <span className="generation-control-option-label">{optionLabel(QUALITY_OPTIONS, option.value, t)}</span>
                                 {selected && <Check className="generation-control-option-check" size={15} aria-hidden="true" />}
                               </button>
                             );
                           })}
+                        {provider !== 'xai_grok_oauth' && <p className="generation-provider-popover-help">
+                          {t(paid ? 'imageApiQualityHelp' : 'codexPreferenceHelp')}
+                        </p>}
                       </div>
                     )}
-                  </div>
+                  </div>}
                   {provider === 'xai_grok_oauth' && (
                     <div className="generation-control-wrap generation-model-control">
                       <button className="generation-control-trigger generation-model-trigger generation-has-long-value" type="button" disabled aria-label={`${t('queueModel')}: ${selectedModelLabel}`} title={selectedModelLabel}>
@@ -2338,17 +2643,7 @@ export default function GenerationPanel({
                       </button>
                     </div>
                   )}
-                  <input ref={attachmentInputRef} className="generation-attachment-input" type="file" accept="image/*" multiple onChange={event => addUploadedAttachments(event.currentTarget.files)} />
-                  {!providersLoading && !selectedProviderCanGenerateDraft && <div className="generation-provider-status">
-                    <span className={`generation-provider-readiness ${selectedProviderCanGenerateDraft ? 'is-ready' : 'needs-attention'}`} title={selectedProviderSupportsDraft ? selectedProviderMessage : compactProviderMessage} aria-label={selectedProviderSupportsDraft ? selectedProviderMessage : compactProviderMessage}>
-                      {compactProviderMessage}
-                    </span>
-                    {!selectedProviderCanGenerate && (
-                      <button type="button" className="generation-provider-connect" onClick={onOpenProviders}>
-                        {t('openProviders')}
-                      </button>
-                    )}
-                  </div>}
+                  <input ref={attachmentInputRef} className="generation-attachment-input" type="file" accept="image/*" multiple disabled={readingAttachments} onChange={event => addUploadedAttachments(event.currentTarget.files)} />
                   <div
                     ref={generationCountMenuRef}
                     className="generation-generate-split"
@@ -2359,14 +2654,16 @@ export default function GenerationPanel({
                   >
                     <button
                       className="primary generation-primary-action"
+                      aria-describedby={blockerId}
                       type="button"
                       onClick={() => createJob(1)}
-                      disabled={busy || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
+                      disabled={busy || readingAttachments || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
                        aria-label={`${t('generate')} 1`}
-                     >{t('generate')}</button>
+                     >{t(busy ? 'sendingJob' : readingAttachments ? 'readingReference' : providersLoading ? 'loading' : 'generate')}</button>
                     <button
                         ref={generationCountTriggerRef}
                         className="primary generation-count-trigger"
+                        aria-describedby={blockerId}
                         type="button"
                          aria-label={t('chooseGenerationCount')}
                         aria-haspopup="menu"
@@ -2388,7 +2685,7 @@ export default function GenerationPanel({
                           generationCountFocusOnOpenRef.current = true;
                           setGenerationCountMenuOpen(true);
                         }}
-                        disabled={busy || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
+                        disabled={busy || readingAttachments || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
                       ><span>{t('multipleImages')}</span><ChevronDown size={17} aria-hidden="true" /></button>
                     {generationCountMenuOpen && (
                        <div id="generation-count-menu" className="generation-count-menu" role="menu" aria-label={t('generateVariations')}>
@@ -2418,9 +2715,9 @@ export default function GenerationPanel({
                     </div>
                      <progress max={activeGenerationSet.total} value={activeGenerationSet.completed} aria-label={t('finished').replace('${completed}', String(activeGenerationSet.completed)).replace('${total}', String(activeGenerationSet.total))} />
                      <p>{localizedGenerationSetProgressText(activeGenerationSet, t)}</p>
-                    {activeGenerationSet.remaining > 0 && (
+                    {cancellableImages(activeGenerationSet) > 0 && (
                       <button type="button" className="generation-cancel-remaining" onClick={cancelRemainingGenerationSet} disabled={cancelSetBusy}>
-                        {t('cancelRemaining').replace('${remaining}', String(activeGenerationSet.remaining))}
+                        {t('cancelRemaining').replace('${remaining}', String(cancellableImages(activeGenerationSet)))}
                       </button>
                     )}
                   </section>
@@ -2428,13 +2725,21 @@ export default function GenerationPanel({
               </>
             ) : historyReviewJob && (
               <div className={`generation-history-prompt-preview${jobAttachments(historyReviewJob).length ? ' has-references' : ''}`}>
-                 <textarea readOnly value={jobPrompt(historyReviewJob)} aria-label={t('selectedHistoryPrompt')} />
+                <div className="generation-history-label">
+                  <label htmlFor="generation-history-text">{t('gallerySingle')}</label>
+                  <button type="button" className="generation-expand-prompt" aria-haspopup="dialog" onClick={() => {
+                    setInspection({ title: t('selectedHistoryPrompt'), prompt: jobPrompt(historyReviewJob) });
+                  }}>
+                    <Maximize2 size={15} /> {t('expandPrompt')}
+                  </button>
+                </div>
+                <textarea id="generation-history-text" readOnly value={jobPrompt(historyReviewJob)} aria-label={t('selectedHistoryPrompt')} />
                 {renderReferenceTray(jobAttachments(historyReviewJob), true, jobInputLimit(historyReviewJob))}
                 <div className="generation-history-prompt-actions">
                    <button className="secondary generation-history-back" onClick={() => setHistoryReviewJobId(undefined)}><ArrowLeft size={15} /> {t('backToDraft')}</button>
                    <span className="generation-history-prompt-primary-actions">
                      <button className="secondary" onClick={() => copyJobPrompt(historyReviewJob)}><Clipboard size={15} /> {t('copyPrompt')}</button>
-                     <button className="secondary" onClick={() => useJobAsDraft(historyReviewJob)}>{t('useAsDraft')}</button>
+                     {!isRefinement(historyReviewJob) && <button className="secondary" onClick={() => useJobAsDraft(historyReviewJob)}>{t((isApiJob(historyReviewJob) || isDirectCutout(historyReviewJob) || isCanvasJob(historyReviewJob)) && historyReviewJob.parameters?.image_edit ? 'imageApiReviewEdit' : 'useAsDraft')}</button>}
                    </span>
                 </div>
               </div>
@@ -2486,7 +2791,7 @@ export default function GenerationPanel({
                     {libraryItem.images.map(image => {
                       const selected = editAttachments.some(attachment => attachment.imageId === image.id);
                       return (
-                        <button type="button" className={`generation-reference-picker-card${selected ? ' is-selected' : ''}`} key={image.id} onClick={() => addLibraryAttachment(image, libraryItem.title)} disabled={selected || editAttachments.length >= selectedProviderMaxInputImages}>
+                        <button type="button" className={`generation-reference-picker-card${selected ? ' is-selected' : ''}`} key={image.id} onClick={() => addLibraryAttachment(image, libraryItem.title)} disabled={busy || readingAttachments || selected || editAttachments.length >= selectedProviderMaxInputImages}>
                           <img src={mediaUrl(image.preview_path || image.thumb_path || image.original_path)} alt="" loading="lazy" />
                           <span><b>{image.role === 'reference_image' ? t('reference') : t('result')}</b><em>{selected ? t('selected') : t('addReference')}</em></span>
                         </button>
@@ -2500,7 +2805,7 @@ export default function GenerationPanel({
                   {recentJobs.map(job => {
                     const selected = editAttachments.some(attachment => attachment.resultPath === job.result_path);
                     return (
-                      <button type="button" className={`generation-reference-picker-card${selected ? ' is-selected' : ''}`} key={job.id} onClick={() => addResultAsAttachment(job)} disabled={selected || editAttachments.length >= selectedProviderMaxInputImages}>
+                      <button type="button" className={`generation-reference-picker-card${selected ? ' is-selected' : ''}`} key={job.id} onClick={() => addResultAsAttachment(job)} disabled={busy || readingAttachments || selected || editAttachments.length >= selectedProviderMaxInputImages}>
                         {job.result_path && <img src={jobResultUrl(job)} alt="" loading="lazy" />}
                         <span><b>{jobPrompt(job) || t('generatedResult')}</b><em>{selected ? t('selected') : t('generatedResult')}</em></span>
                       </button>
@@ -2529,13 +2834,13 @@ export default function GenerationPanel({
             </div>
             {visibleJobs.length === 0 && <p className="muted">{t('noGenerationJobs')}</p>}
             {visibleJobs.map((job, index) => (
-              <button key={job.id} className={`generation-history-item status-${job.status}`} onClick={() => previewHistoryJob(job)} aria-label={`${t('result')} ${index + 1}: ${jobPrompt(job).slice(0, 100)}, ${statusLabel(job.status, t, isUsedAsGenerationReference(job))}, ${jobAspectRatio(job)}, ${jobQuality(job)}${job.provider === 'xai_grok_oauth' ? `, ${jobResolution(job)}` : ''}, ${jobModel(job)}`}>
+              <button key={job.id} className={`generation-history-item status-${job.status}`} onClick={() => previewHistoryJob(job)} aria-label={`${t('result')} ${index + 1}: ${jobPrompt(job).slice(0, 100)}, ${statusLabel(job.status, t, isUsedAsGenerationReference(job))}, ${jobAspectRatio(job)}, ${generationQualityInfo(job, t).detail}${job.provider === 'xai_grok_oauth' ? `, ${jobResolution(job)}` : ''}, ${jobModel(job)}`}>
                 <span className="generation-history-media">
                   {jobResultUrl(job) ? <img src={jobResultUrl(job)} alt="" /> : <span className="generation-history-placeholder">{statusLabel(job.status, t, isUsedAsGenerationReference(job))}</span>}
                 </span>
                 <span className="generation-history-status-grid" aria-hidden="true">
                   <span className="generation-history-cell"><b>{t('queueAspectRatio')}</b><em>{optionLabel(ASPECT_RATIO_OPTIONS, jobAspectRatio(job), t)}</em></span>
-                  <span className="generation-history-cell"><b>{t('queueQuality')}</b><em>{optionLabel(QUALITY_OPTIONS, jobQuality(job), t)}</em></span>
+                  <HistoryQuality job={job} t={t} />
                   {job.provider === 'xai_grok_oauth' && <span className="generation-history-cell"><b>{t('generationResolution')}</b><em>{optionLabel(GROK_RESOLUTION_OPTIONS, jobResolution(job), t)}</em></span>}
                   <span className="generation-history-cell"><b>{t('queueModel')}</b><em>{jobModel(job)}</em></span>
                   <span className="generation-history-cell"><b>{t('queueStatus')}</b><em>{statusLabel(job.status, t, isUsedAsGenerationReference(job))}</em></span>
@@ -2552,6 +2857,7 @@ export default function GenerationPanel({
              tabIndex={-1}
              className={`generation-save-view${isSavePanelClosing ? ' is-closing' : ''}`}
              role="dialog"
+             inert={isSavePanelClosing}
              aria-modal="true"
              aria-label={t('saveGeneratedImageAsNew')}
              aria-busy={busy}
@@ -2565,7 +2871,7 @@ export default function GenerationPanel({
             <div className="save-new-metadata-grid">
               {jobResultUrl(reviewJob) && <img src={jobResultUrl(reviewJob)} alt={t('saveGeneratedResultPreview')} />}
               <fieldset className="save-new-fields" disabled={busy}>
-                <SuggestedTitleField value={metadataDraft.title || ''} promptText={metadataDraft.prompts?.[0]?.text || ''} provider={isTitleSuggestionProvider(reviewJob.provider) ? reviewJob.provider : defaultAiProvider} t={t} onChange={title => updateMetadataDraft({ title })} autoFocus />
+                <SuggestedTitleField showProvider={isApiJob(reviewJob)} value={metadataDraft.title || ''} promptText={metadataDraft.prompts?.[0]?.text || ''} provider={isTitleSuggestionProvider(reviewJob.provider) ? reviewJob.provider : defaultAiProvider} t={t} onChange={title => updateMetadataDraft({ title })} autoFocus />
                 <details className="save-new-more-details">
                   <summary tabIndex={0}>{t('moreDetails')}</summary>
                 {renderReferenceTray(jobAttachments(reviewJob), true, jobInputLimit(reviewJob))}
@@ -2598,12 +2904,61 @@ export default function GenerationPanel({
             {message && <p className="provider-message generation-save-message" role="alert">{message}</p>}
             <footer className="generation-save-actions">
               <button className="secondary" onClick={closeSaveAsNewReview} disabled={busy}>{t('cancel')}</button>
-              <button className="primary" onClick={acceptAsNew} disabled={busy}>{busy ? t('saving') : batchReviewSession && generationReviewNext(jobs, batchReviewSession, reviewJob.id) ? t('saveAndContinue') : t('confirmSave')}</button>
+              {saveTargetLost && jobResultUrl(reviewJob) ? (
+                <a className="primary" href={jobResultUrl(reviewJob)} download={downloadFileName('generation-result', reviewJob.result_path)}>
+                  <Download size={16} aria-hidden="true" /> {t('download')}
+                </a>
+              ) : (
+                <button className="primary" onClick={acceptAsNew} disabled={busy || isSavePanelClosing}>{busy ? t('saving') : batchReviewSession && generationReviewNext(jobs, batchReviewSession, reviewJob.id) ? t('saveAndContinue') : t('confirmSave')}</button>
+              )}
             </footer>
           </section>
         )}
+        <dialog
+          ref={inspectorRef}
+          className="generation-inspector"
+          aria-labelledby="generation-inspector-title"
+          onClose={() => setInspection(undefined)}
+          onKeyDown={event => event.stopPropagation()}
+          onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+        >
+          <header>
+            <h3 id="generation-inspector-title">{inspection?.title}</h3>
+            {inspection && 'editable' in inspection ? (
+              <button type="button" className="finish-prompt" onClick={() => inspectorRef.current?.close()}>
+                <Check size={17} aria-hidden="true" /> {t('finishPrompt')}
+              </button>
+            ) : (
+              <button className="modal-icon-button" type="button" onClick={() => inspectorRef.current?.close()} aria-label={t('close')}>
+                <X size={20} />
+              </button>
+            )}
+          </header>
+          {inspection && ('image' in inspection
+            ? <img src={inspection.image} alt={inspection.title} />
+            : 'editable' in inspection
+            ? <textarea aria-label={t('generationPrompt')} value={promptText} onChange={event => setPromptText(event.currentTarget.value)}
+                placeholder={t('promptPlaceholder')} onBlur={event => {
+                  const original = promptInputRef.current;
+                  if (!original) return;
+                  original.setSelectionRange(event.currentTarget.selectionStart, event.currentTarget.selectionEnd);
+                  original.scrollTop = event.currentTarget.scrollTop;
+                }} />
+            : <p tabIndex={0}>{inspection.prompt}</p>)}
+        </dialog>
         {message && !(reviewJob && metadataDraft) && <p className="provider-message generation-toast" role="status">{message}</p>}
       </section>
-    </div>{editResults.map(sourceJob => <ImageEditPanel key={sourceJob.id} item={item} sourceJob={sourceJob} language={uiLanguage} active={editingResultId === sourceJob.id} onClose={() => setEditingResultId(undefined)} onHistory={() => { setEditingResultId(undefined); setShowHistoryDrawer(true); void refreshJobs().catch(() => undefined); onQueueChanged?.(); }} onSaved={() => { onQueueChanged?.(); onAcceptedRef.current(undefined, t('newVariantCreated')); }} onSessionChange={status => { editSessionStatus.current[sourceJob.id] = status; }} />)}</>
+    </div>
+    {imageApi.dialog}
+    {editResults.map(({ id, job, reopen }) => (
+      <ImageEditPanel key={id} item={item} sourceJob={job} reopen={reopen} language={uiLanguage}
+        active={editingResultId === id}
+        requestedVersionId={editingResultId === id ? editingResult?.versionId : undefined}
+        onClose={() => setEditingResult(undefined)}
+        onHistory={() => { setEditingResult(undefined); openHistoryDrawer(); onQueueChanged?.(); }}
+        onSaved={() => { onQueueChanged?.(); onAcceptedRef.current(undefined, t('newVariantCreated')); }}
+        onSessionChange={status => { editSessionStatus.current[id] = status; }}
+      />
+    ))}</>
   );
 }

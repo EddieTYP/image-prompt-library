@@ -1,0 +1,10 @@
+{
+  "demo": {
+    "sha256": "dde9c93fd7cf8c36916f7fbbd33968265ddc773cdbe8cb765397e552aea40a1f",
+    "evidence": "https://github.com/EddieTYP/image-prompt-library/blob/main/docs/releases/v0.13.0-distribution.md#demo"
+  },
+  "installer": {
+    "sha256": "087baa990db785049626a47983a3f1f754a1147d808002f5e1e6426da1295138",
+    "evidence": "https://github.com/EddieTYP/image-prompt-library/blob/main/docs/releases/v0.13.0-distribution.md#installer"
+  }
+}

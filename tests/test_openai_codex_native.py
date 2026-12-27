@@ -46,6 +46,8 @@ def create_source_item(c):
 
 
 def test_codex_native_token_store_is_app_owned_redacted_and_permissioned(tmp_path, monkeypatch):
+    library = tmp_path / "library"
+    monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_PATH", str(library))
     auth_path = tmp_path / "app-auth" / "auth.json"
     monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_AUTH_PATH", str(auth_path))
 
@@ -53,7 +55,7 @@ def test_codex_native_token_store_is_app_owned_redacted_and_permissioned(tmp_pat
 
     store = CodexNativeAuthStore()
     assert store.path == auth_path
-    assert "library" not in str(store.path)
+    assert not store.path.resolve().is_relative_to(library.resolve())
     assert store.status()["available"] is False
 
     store.save_tokens({"access_token": fake_jwt(), "refresh_token": "refresh-secret"})
@@ -1509,9 +1511,9 @@ def test_codex_native_http_429_retry_after_zero_is_recorded_once(tmp_path, monke
         ).fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("with_images", [False, True])
+@pytest.mark.parametrize("with_images, transparent", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("timeout", [None, 45.0])
-def test_codex_images_request_and_reported_metadata(tmp_path, monkeypatch, with_images, timeout):
+def test_codex_images_request_and_reported_metadata(tmp_path, monkeypatch, with_images, transparent, timeout):
     import httpx
     from backend.services import openai_codex_native as native
 
@@ -1522,8 +1524,8 @@ def test_codex_images_request_and_reported_metadata(tmp_path, monkeypatch, with_
     def handler(request):
         requests.append(request)
         return httpx.Response(200, json={
-            "data": [{"b64_json": encoded, "generation_id": "gen-test"}],
-            "quality": "low", "size": "16x16", "model": "server-label",
+            "data": [{"b64_json": encoded, "generation_id": "gen-test", **({"quality": "low"} if with_images else {})}],
+            "quality": "high" if with_images else "low", "size": "16x16", "model": "server-label",
             "access_token": "must-not-persist", "raw_extra": {"secret": "hidden"},
         })
     real_client = httpx.Client
@@ -1531,7 +1533,8 @@ def test_codex_images_request_and_reported_metadata(tmp_path, monkeypatch, with_
     inputs = [{"image_url": "data:image/png;base64," + encoded}, {"image_url": "data:image/png;base64," + encoded}] if with_images else None
     provider = native.OpenAICodexNativeProvider(auth_store=auth, **({"timeout": timeout} if timeout is not None else {}))
     result, metadata = provider._collect_image(
-        "Test prompt", size=None, quality="high", image_model="gpt-image-2", input_images=inputs)
+        "Test prompt", size=None, quality="high", image_model="gpt-image-2", input_images=inputs,
+        **({"transparent": True} if transparent else {}))
     assert result == encoded
     assert metadata == {"reported_quality": "low", "reported_size": "16x16", "reported_model": "server-label"}
     assert len(requests) == 1
@@ -1544,7 +1547,8 @@ def test_codex_images_request_and_reported_metadata(tmp_path, monkeypatch, with_
     payload = json.loads(request.content)
     assert payload == {
         "prompt": "Test prompt", "model": "gpt-image-2", "quality": "high",
-        "size": "auto", "background": "opaque", "n": 1,
+        "size": "auto", "background": "transparent" if transparent else "opaque", "n": 1,
+        **({"output_format": "png"} if transparent else {}),
         **({"images": inputs} if with_images else {}),
     }
     assert request.headers["x-codex-image-turn-id"]

@@ -3,8 +3,15 @@ set -euo pipefail
 
 LANGUAGE="${1:-}"
 PACKAGE="${2:-gpt-image-2-skill}"
-if [[ -z "$LANGUAGE" ]]; then
-  echo "Usage: $0 <en|zh_hans|zh_hant> [gpt-image-2-skill|awesome-gpt-image-2]" >&2
+UPDATE_ONLY=false
+if [[ "$PACKAGE" == "--update" && $# == 2 ]]; then
+  PACKAGE="gpt-image-2-skill"
+  UPDATE_ONLY=true
+elif [[ "${3:-}" == "--update" ]]; then
+  UPDATE_ONLY=true
+fi
+if [[ -z "$LANGUAGE" || $# -gt 3 || ( $# == 3 && "$UPDATE_ONLY" != true ) ]]; then
+  echo "Usage: $0 <en|zh_hans|zh_hant> [gpt-image-2-skill|awesome-gpt-image-2] [--update]" >&2
   exit 2
 fi
 case "$LANGUAGE" in
@@ -15,10 +22,6 @@ case "$PACKAGE" in
   gpt-image-2-skill|awesome-gpt-image-2) ;;
   *) echo "Unsupported sample package: $PACKAGE" >&2; exit 2 ;;
 esac
-if [[ "$PACKAGE" == "awesome-gpt-image-2" && "$LANGUAGE" != "zh_hant" ]]; then
-  echo "awesome-gpt-image-2 sample package currently ships zh_hant manifests only" >&2
-  exit 2
-fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -29,14 +32,22 @@ if [[ -z "${IMAGE_PROMPT_LIBRARY_PATH:-}" && -f "$REPO_ROOT/VERSION" ]]; then
   image_prompt_library_load_env_file "$ENV_FILE"
 fi
 LIBRARY_PATH="${IMAGE_PROMPT_LIBRARY_PATH:-$REPO_ROOT/library}"
+WORK_DIR="${SAMPLE_DATA_WORK_DIR:-$REPO_ROOT/.local-work/sample-data-installer/$PACKAGE}"
+MANIFEST_DIR="$REPO_ROOT/.local-work/sample-data-installer/manifests"
+if [[ -n "${SAMPLE_DATA_MANIFEST_DIR:-}" ]]; then
+  MANIFEST_DIR="$SAMPLE_DATA_MANIFEST_DIR"
+elif [[ -d "$WORK_DIR/manifests" ]]; then
+  MANIFEST_DIR="$WORK_DIR/manifests"
+elif [[ ! -f "$REPO_ROOT/backend/services/sample_packs.py" ]]; then
+  MANIFEST_DIR="$REPO_ROOT/sample-data/manifests"
+fi
 if [[ -n "${SAMPLE_DATA_MANIFEST:-}" ]]; then
   MANIFEST_PATH="$SAMPLE_DATA_MANIFEST"
 elif [[ "$PACKAGE" == "awesome-gpt-image-2" ]]; then
-  MANIFEST_PATH="$REPO_ROOT/sample-data/manifests/awesome-gpt-image-2/$LANGUAGE.json"
+  MANIFEST_PATH="$MANIFEST_DIR/awesome-gpt-image-2/$LANGUAGE.json"
 else
-  MANIFEST_PATH="$REPO_ROOT/sample-data/manifests/$LANGUAGE.json"
+  MANIFEST_PATH="$MANIFEST_DIR/$LANGUAGE.json"
 fi
-WORK_DIR="${SAMPLE_DATA_WORK_DIR:-$REPO_ROOT/.local-work/sample-data-installer/$PACKAGE}"
 ASSET_DIR="${SAMPLE_DATA_IMAGE_DIR:-}"
 IMAGE_ZIP="${SAMPLE_DATA_IMAGE_ZIP:-}"
 if [[ "$PACKAGE" == "awesome-gpt-image-2" ]]; then
@@ -55,6 +66,33 @@ EXPECTED_SHA256="${SAMPLE_DATA_IMAGE_ZIP_SHA256:-$DEFAULT_SHA256}"
 PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
 if [[ ! -x "$PYTHON_BIN" ]]; then
   PYTHON_BIN="${PYTHON:-python3}"
+fi
+
+# Older offline instructions specified both the official ZIP and its digest.
+# Treat that as the same managed pack, even when the digest is uppercase.
+CUSTOM_SHA="${SAMPLE_DATA_IMAGE_ZIP_SHA256:-}"
+if [[ -n "$IMAGE_ZIP" ]] && (shopt -s nocasematch; [[ "$CUSTOM_SHA" == "$DEFAULT_SHA256" ]]); then
+  CUSTOM_SHA=""
+fi
+# The built-in installer reads verified members in place. Retain the legacy
+# interface for custom manifest/asset overrides.
+if [[ ! -f "$REPO_ROOT/backend/services/sample_packs.py" ]]; then
+  # Older rollback targets may use the current launcher with the old backend.
+  if [[ "$UPDATE_ONLY" == true || -n "${SAMPLE_DATA_UPDATE_ZIP:-}" ]]; then
+    echo "Sample pack updates require a newer application version." >&2
+    exit 2
+  fi
+elif [[ "$UPDATE_ONLY" == true || -n "${SAMPLE_DATA_UPDATE_ZIP:-}" ||
+      -z "${SAMPLE_DATA_MANIFEST:-}$ASSET_DIR$CUSTOM_SHA${SAMPLE_DATA_RELEASE_BASE_URL:-}${SAMPLE_DATA_RELEASE_ASSET_NAME:-}" ]]; then
+  options=(--language "$LANGUAGE" --package "$PACKAGE" --library "$LIBRARY_PATH" --cache "$WORK_DIR" --source-dir "$PWD")
+  if [[ "$UPDATE_ONLY" == true ]]; then options+=(--update); fi
+  cd "$REPO_ROOT"
+  exec "$PYTHON_BIN" -m backend.services.sample_packs "${options[@]}"
+fi
+
+if [[ "$PACKAGE" == "awesome-gpt-image-2" && "$LANGUAGE" != "zh_hant" && -z "${SAMPLE_DATA_MANIFEST:-}" ]]; then
+  echo "The standalone v1 archive for awesome-gpt-image-2 requires zh_hant." >&2
+  exit 2
 fi
 
 sha256_file() {
@@ -112,15 +150,12 @@ PY
 }
 
 if [[ ! -f "$MANIFEST_PATH" ]]; then
-  echo "Sample manifest not found: $MANIFEST_PATH" >&2
+  echo "Sample manifest not found: $MANIFEST_PATH. Set SAMPLE_DATA_MANIFEST to the local JSON file." >&2
   exit 1
 fi
 
 mkdir -p "$WORK_DIR"
 if [[ -z "$ASSET_DIR" ]]; then
-  ASSET_DIR="$WORK_DIR/images"
-  rm -rf "$ASSET_DIR"
-  mkdir -p "$ASSET_DIR"
   if [[ -n "$IMAGE_ZIP" ]]; then
     if [[ ! -f "$IMAGE_ZIP" ]]; then
       echo "Sample image ZIP not found: $IMAGE_ZIP" >&2
@@ -129,16 +164,33 @@ if [[ -z "$ASSET_DIR" ]]; then
     if [[ -n "${SAMPLE_DATA_IMAGE_ZIP_SHA256:-}" ]]; then
       verify_zip_checksum "$IMAGE_ZIP" "$EXPECTED_SHA256"
     fi
-    extract_zip "$IMAGE_ZIP" "$ASSET_DIR"
   else
     IMAGE_ZIP="$WORK_DIR/$RELEASE_ASSET_NAME"
-    echo "Downloading sample images from $RELEASE_BASE_URL/$RELEASE_ASSET_NAME"
-    curl -fL "$RELEASE_BASE_URL/$RELEASE_ASSET_NAME" -o "$IMAGE_ZIP"
+    if [[ -n "${SAMPLE_DATA_MANIFEST:-}${SAMPLE_DATA_MANIFEST_DIR:-}${SAMPLE_DATA_WORK_DIR:-}" &&
+          -z "${SAMPLE_DATA_RELEASE_BASE_URL:-}${SAMPLE_DATA_RELEASE_ASSET_NAME:-}" ]]; then
+      if [[ ! -f "$IMAGE_ZIP" ]]; then
+        echo "Missing local images. Set SAMPLE_DATA_IMAGE_ZIP or SAMPLE_DATA_IMAGE_DIR." >&2
+        exit 1
+      fi
+    else
+      echo "Downloading sample images from $RELEASE_BASE_URL/$RELEASE_ASSET_NAME"
+      curl -fL "$RELEASE_BASE_URL/$RELEASE_ASSET_NAME" -o "$IMAGE_ZIP"
+    fi
     verify_zip_checksum "$IMAGE_ZIP" "$EXPECTED_SHA256"
-    extract_zip "$IMAGE_ZIP" "$ASSET_DIR"
   fi
+  ASSET_DIR="$("$PYTHON_BIN" -c 'import sys,tempfile; print(tempfile.mkdtemp(prefix="images.",dir=sys.argv[1]))' "$WORK_DIR")"
+  extract_zip "$IMAGE_ZIP" "$ASSET_DIR"
 fi
 
+# Resolve the caller's local inputs before entering the application directory.
+caller_path() {
+  case "$1" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+MANIFEST_PATH="$(caller_path "$MANIFEST_PATH")"
+ASSET_DIR="$(caller_path "$ASSET_DIR")"
 RESULT_JSON="$(cd "$REPO_ROOT" && "$PYTHON_BIN" -m backend.services.import_sample_bundle \
   --manifest "$MANIFEST_PATH" \
   --assets "$ASSET_DIR" \

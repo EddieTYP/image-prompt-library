@@ -24,10 +24,19 @@ test('copy resolution exposes the actual fallback language without changing copi
   assert.equal(resolveCopyPrompt([], 'en'), undefined);
   assert.equal(resolvePromptText([], 'en', 'Title'), 'Title');
 });
-const { downloadFileName, imageDisplayPath, imageThumbnailPath, selectPrimaryImage } = await importTypescript('../frontend/src/utils/images.ts');
+const { clipOutline, downloadFileName, editOverlaySize, imageDisplayPath, imageThumbnailPath, selectPrimaryImage } = await importTypescript('../frontend/src/utils/images.ts');
+
+test('editing overlay follows displayed pixels without upscaling or allocating for hidden images', () => {
+  assert.deepEqual(editOverlaySize(4000, 4000, 340.95, 1), [341, 341]);
+  assert.deepEqual(editOverlaySize(4000, 3000, 350, 3), [1050, 788]);
+  assert.deepEqual(editOverlaySize(1, 8192, .05, 1), [1, 410]);
+  assert.deepEqual(editOverlaySize(320, 240, 320, 2), [320, 240]);
+  assert.deepEqual(editOverlaySize(320, 240, 0, 2), [0, 0]);
+  assert.deepEqual(editOverlaySize(0, 0, 320, 1), [0, 0]);
+});
 const { generationFailure } = await importTypescript('../frontend/src/utils/generationFailures.ts');
-const { acceptGenerationSetJob, generationSetProgressText, providerPauseSeconds } = await importTypescript('../frontend/src/utils/generationSets.ts');
-const { APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, normalizeAppearance } = await importTypescript('../frontend/src/utils/appearance.ts');
+const { acceptGenerationSetJob, generationSaveError, generationSetProgressText, providerPauseSeconds } = await importTypescript('../frontend/src/utils/generationSets.ts');
+const { readUiPreference, writeUiPreference } = await importTypescript('../frontend/src/utils/uiPreferences.ts');
 const { DEFAULT_AI_PROVIDER_STORAGE_KEY, resolveDefaultAiProvider } = await importTypescript('../frontend/src/utils/defaultAiProvider.ts');
 const {
   createGenerationReviewSession,
@@ -45,8 +54,75 @@ const {
   retainPendingRetryJobIds,
 } = await importTypescript('../frontend/src/utils/generationSiblings.ts');
 const { makeTranslator } = await importTypescript('../frontend/src/utils/i18n.ts');
-const { submitGenerationRequest } = await importTypescript('../frontend/src/utils/generationSubmission.ts');
-const { loadGenerationQuality, saveGenerationQuality, normalizeGenerationQuality, GENERATION_QUALITY_STORAGE_KEY } = await importTypescript('../frontend/src/utils/generationQuality.ts');
+const { submitGenerationRequest, prepareGenerationRequest } = await importTypescript('../frontend/src/utils/generationSubmission.ts');
+const { generationQualityInfo, loadGenerationQuality, saveGenerationQuality, normalizeGenerationQuality, GENERATION_QUALITY_STORAGE_KEY } = await importTypescript('../frontend/src/utils/generationQuality.ts');
+
+test('interrupted save messages explain the available action in each language', () => {
+  for (const [language, download, resume] of [['en', 'download', 'same save'], ['zh_hant', '下載', '再儲存'], ['zh_hans', '下载', '再保存']]) {
+    const t = makeTranslator(language);
+    const explain = conflict => generationSaveError(Object.assign(new Error('server detail'), {conflict}), t, 'fallback');
+    assert.ok(explain('generation-save-target-lost').includes(download));
+    assert.ok(explain('generation-save-interrupted').includes(resume));
+    assert.equal(explain('generation-save-changed'), t('generationSaveChanged'));
+    assert.equal(explain('other'), 'server detail');
+  }
+});
+
+test('result quality separates requested settings, provider reports and decoded pixels', () => {
+  const t = makeTranslator('en');
+  const result = { status: 'succeeded', parameters: { quality: 'high' }, result_width: 320, result_height: 240 };
+  const info = (metadata, job = result) => generationQualityInfo({ ...job, metadata }, t);
+  const mismatch = info({ quality: 'high', reported_quality: 'low', reported_size: '1024x1024' });
+  assert.equal(mismatch.detail, 'Requested High · Reported Low · 320 × 240 px');
+  assert.equal(mismatch.mismatch, true);
+  assert.equal(mismatch.short, 'High → Low');
+  assert.equal(info({ quality: 'high' }).detail, 'Requested High · No report · 320 × 240 px');
+  assert.equal(info({ quality: 'high' }).short, 'High → No report');
+  assert.equal(info({ quality: 'high' }).mismatch, false);
+  assert.equal(generationQualityInfo(result, makeTranslator('zh_hant')).short, '高 → 未回報');
+  assert.equal(generationQualityInfo(result, makeTranslator('zh_hans')).short, '高 → 未返回');
+  assert.equal(info({ reported_quality: 'high' }).mismatch, false);
+  assert.equal(info({ generation_route: 'local' }).detail, 'Local processing · 320 × 240 px');
+  assert.equal(info({}, { provider: 'openai_codex_oauth_native', status: 'running', parameters: { image_edit: { mode: 'resize' }, quality: 'auto' } }).short, 'Local processing');
+  assert.equal(info({ reported_quality: 'high' }, { ...result, provider: 'manual_upload' }).detail, 'Uploaded image · 320 × 240 px');
+  assert.equal(info({ reported_quality: 'unexpected value' }).detail, info({}).detail);
+  assert.equal(info({ reported_quality: 'low' }, { ...result, parameters: { quality: 'auto' } }).mismatch, false);
+  assert.equal(info({ reported_quality: 'medium' }, { ...result, parameters: { quality: 'standard' } }).short, 'Medium → Medium');
+  for (const provider of ['openai_codex_oauth_native', 'xai_grok_oauth']) {
+    const standard = { ...result, provider, metadata: { quality: 'medium', reported_quality: 'standard' } };
+    assert.equal(generationQualityInfo(standard, t).short, 'Medium → Standard');
+    assert.equal(generationQualityInfo(standard, t).mismatch, false);
+    assert.equal(generationQualityInfo(standard, makeTranslator('zh_hant')).short, '中 → 標準');
+    assert.equal(generationQualityInfo(standard, makeTranslator('zh_hans')).short, '中 → 标准');
+  }
+  assert.equal(info({ reported_quality: 'auto' }).short, 'High → Auto');
+  assert.equal(info({ reported_quality: 'auto' }).mismatch, false);
+  assert.equal(info({}, { status: 'queued', parameters: { quality: 'low' } }).detail, 'Requested Low');
+  assert.equal(info({}, { status: 'accepted' }).short, '—');
+  for (const language of ['zh_hant', 'zh_hans']) {
+    const detail = generationQualityInfo({ ...result, metadata: { reported_quality: 'low' } }, makeTranslator(language)).detail;
+    assert.match(detail, /高.*低.*320 × 240 px/);
+  }
+});
+
+test('batch review restores new-item and attached destinations and clears deleted targets', () => {
+  const jobs = [1, 2, 3].map(index => ({
+    id: String(index), generation_group_id: 'batch', generation_group_index: index,
+    generation_group_size: 3, created_at: String(index), status: index === 3 ? 'succeeded' : 'accepted',
+  }));
+  jobs[0].accepted_destination = { id: 'target', title: 'Variant', created_as_new: true };
+  jobs[1].accepted_destination = { id: 'target', title: 'Variant', created_as_new: false };
+  const review = createGenerationReviewSession(jobs, jobs[2]);
+  assert.equal(review.slots[0].resolution, 'saved');
+  assert.equal(review.slots[0].targetItemId, 'target');
+  assert.equal(review.slots[1].resolution, 'attached');
+  const latest = jobs.map(job => ({ ...job, accepted_destination: null }));
+  const updated = reconcileGenerationReviewSession(review, latest);
+  assert.equal(updated.slots[0].resolution, 'saved');
+  assert.equal(updated.slots[0].targetItemId, undefined);
+  assert.equal(updated.slots[1].resolution, 'attached');
+  assert.equal(updated.slots[1].targetItemId, undefined);
+});
 
 test('generation quality survives reopening and safely handles unavailable storage', () => {
   const previousWindow = globalThis.window;
@@ -54,7 +130,7 @@ test('generation quality survives reopening and safely handles unavailable stora
     const data = new Map();
     globalThis.window = { localStorage: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) } };
     assert.equal(loadGenerationQuality(), 'high');
-    for (const quality of ['low', 'medium', 'high']) {
+    for (const quality of ['auto', 'low', 'medium', 'high']) {
       saveGenerationQuality(quality);
       assert.equal(loadGenerationQuality(), quality);
       assert.equal(data.get(GENERATION_QUALITY_STORAGE_KEY), quality);
@@ -69,12 +145,13 @@ test('generation quality survives reopening and safely handles unavailable stora
   }
 });
 
-test('detail generation passes selected language and image only for image editing', async () => {
+test('generation retains the selected language, with client-only comparison unless the user attaches the image', async () => {
   const source = (await readFile(new URL('../frontend/src/components/ItemDetailModal.tsx', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
-  const handler = source.slice(source.indexOf('  const generateFromSelection ='), source.indexOf('  const toggleFavorite ='));
+  const handler = source.slice(source.indexOf('  const canOpenGeneration ='), source.indexOf('  const setPendingSave ='));
   const javascript = ts.transpileModule(`return function(withImage, prompt, resolvedPrompt, originalPrompt) {
-    const item = { id: 'card' }, selectedImage = { id: 'second-image' };
-    const editingPromptLanguage = undefined, inlineMutationBusy = false;
+    const item = { id: 'card' }, selectedImage = { id: 'second-image' }, lang = 'zh_hant';
+    const editingPromptLanguage = undefined, inlineLocked = false;
+    const canLeaveInlineEditor = () => true;
     const copyText = prompt?.text || resolvedPrompt?.text || originalPrompt?.text || '';
     let result;
     const onGenerate = (item, draft) => { result = { item, draft }; };
@@ -86,12 +163,16 @@ test('detail generation passes selected language and image only for image editin
   const chinese = { language: 'zh_hant', text: '一隻 {{顏色}} 杯' };
   const english = { language: 'en', text: 'A cup' };
   assert.deepEqual(invoke(true, chinese, chinese, english).draft, {
-    promptText: chinese.text, promptLanguage: 'zh_hant', referenceImage: { id: 'second-image' },
+    promptText: chinese.text, promptLanguage: 'zh_hant', returnLanguage: 'zh_hant', referenceImage: { id: 'second-image' }, previewImage: { id: 'second-image' },
   });
-  assert.equal(invoke(false, chinese, chinese, english).draft.referenceImage, undefined);
-  assert.equal(invoke(true, undefined, english, english).draft.promptLanguage, 'en');
+  const promptOnly = invoke(false, chinese, chinese, english).draft;
+  assert.equal(promptOnly.referenceImage, undefined);
+  assert.deepEqual(promptOnly.previewImage, { id: 'second-image' });
+  const fallback = invoke(true, undefined, english, english).draft;
+  assert.equal(fallback.promptLanguage, 'en');
+  assert.equal(fallback.returnLanguage, 'zh_hant');
   assert.match(source, /handleCopyPrompt\(selectedImage\.generation_prompt_text/);
-  assert.match(source, /onGenerationHistory\(item, selectedImage\.generation_job_id!/);
+  assert.match(source, /openGenerationHistory\(selectedImage\.generation_job_id!/);
 });
 
 test('partial generation polling failures preserve active jobs and recover without resubmission', async () => {
@@ -112,7 +193,7 @@ test('partial generation polling failures preserve active jobs and recover witho
       const mergeGenerationJobs = (a, b) => [...new Map([...a, ...b].map(job => [job.id, job])).values()];
       const replaceGenerationJobs = jobs => { jobsRef.current = jobs; };
       const updateGenerationJobs = update => { jobsRef.current = update(jobsRef.current); };
-      const setProviderQueueStates = () => {}, setActiveGenerationSet = () => {};
+      const setProviderQueueStates = () => {}, setActiveGenerationSet = () => {}, setHistoryMissing = () => {};
       const setActiveJobId = () => {}, setFocusedJobHighlightId = () => {}, setHistoryReviewJobId = () => {};
       let stale = false;
       const setStatusRefreshFailed = value => { stale = value; };
@@ -150,15 +231,27 @@ test('partial generation polling failures preserve active jobs and recover witho
     assert.deepEqual(removed.first.jobs, []);
     assert.equal(removed.first.stale, false);
   }
+  const focused = { id: 'focused', generation_group_id: 'batch', status: 'succeeded' };
+  const saved = { id: 'older-result', generation_group_id: 'batch', status: 'accepted',
+    accepted_destination: { id: 'card', title: 'Saved variant', created_as_new: true } };
+  const opened = await run({
+    generationJobs: async () => ({ jobs: [focused] }),
+    generationSet: async () => ({ generation_group_id: 'batch', jobs: [saved, focused] }),
+  }, focused.id);
+  assert.deepEqual(opened.first.jobs.find(job => job.id === saved.id), saved);
 });
 
 test('API errors retain HTTP status independently of their display message', async () => {
   const source = await readFile(new URL('../frontend/src/api/client.ts', import.meta.url), 'utf8');
   const jsonSource = source.slice(source.indexOf('async function json<T>'), source.indexOf('\nasync function demoJson'));
   const javascript = ts.transpileModule(`${jsonSource}\nreturn json;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  for (const status of [404, 503]) {
-    const json = new Function('fetch', 'API', 'responseError', javascript)(async () => ({ ok: false, status }), '', async () => 'same message');
-    await assert.rejects(json('/api/generation-jobs/active'), error => error.status === status && error.message === 'same message');
+  for (const status of [404, 409, 503]) {
+    const conflict = status === 409 ? 'generation-save-changed' : null;
+    const headers = conflict ? { 'X-Library-Conflict': conflict } : {};
+    const json = new Function('fetch', 'API', 'responseError', javascript)(
+      async () => new Response('same message', { status, headers }), '', async () => 'same message');
+    await assert.rejects(json('/api/generation-jobs/active'), error =>
+      error.status === status && error.conflict === conflict && error.message === 'same message');
   }
 });
 
@@ -171,6 +264,23 @@ test('unacknowledged generation submissions retain IDs without persisting privat
     removeItem: key => storage.delete(key),
   } });
   try {
+    // Keep the previous release's lookup keys, including UTF-8, leading
+    // zeroes and inputs large enough to exercise high-word carries.
+    for (const size of [0, 1, 6, 37, 200, 65536, 1048576]) {
+      const endpoint = '/api/generation-jobs/openai-images';
+      const payload = { prompt: '霧中的海岸 🚢 · café', reference: 'x'.repeat(size) };
+      const bytes = new TextEncoder().encode(JSON.stringify([endpoint, payload]));
+      let hash = 0xcbf29ce484222325n;
+      for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      const key = `generation-submission-v1:${bytes.length}:${hash.toString(16)}`;
+      storage.set(key, 'previous-attempt');
+      await submitGenerationRequest(endpoint, payload, async (id, recovering) => {
+        assert.equal(id, 'previous-attempt');
+        assert.equal(recovering, true);
+        return { id: 'stored-image' };
+      });
+      assert.equal(storage.size, 0);
+    }
     for (const endpoint of ['/api/generation-jobs', '/api/generation-jobs/sets']) {
       const payload = { prompt: 'private prompt', image: 'private image bytes' };
       let originalId;
@@ -198,6 +308,30 @@ test('unacknowledged generation submissions retain IDs without persisting privat
         return originalResult;
       });
     }
+    // A duplicate in-flight check can acknowledge an earlier submission
+    // after the next deliberate request has already lost its own response.
+    const endpoint = '/api/generation-jobs/openai-images';
+    let acknowledge;
+    const late = submitGenerationRequest(endpoint, {}, () => new Promise(resolve => { acknowledge = resolve; }));
+    await submitGenerationRequest(endpoint, {}, async (_id, recovering) => {
+      assert.equal(recovering, true);
+      return { id: 'first' };
+    });
+    let next;
+    await assert.rejects(submitGenerationRequest(endpoint, {}, async id => {
+      next = id;
+      throw new TypeError('lost response');
+    }));
+    acknowledge({ id: 'first' });
+    await late;
+    assert.deepEqual([...storage.values()], [next]);
+    const check = prepareGenerationRequest(endpoint, {});
+    assert.equal(check.recovering, true);
+    await submitGenerationRequest(endpoint, {}, async () => ({ id: 'second' }));
+    let called = false;
+    await assert.rejects(check.submit(async () => { called = true; }), { status: 409 });
+    assert.equal(called, false, 'a lookup cannot turn into a new submission');
+    assert.equal(storage.size, 0);
     sessionStorage.setItem = () => { throw new Error('storage unavailable'); };
     let sent = false;
     await assert.rejects(submitGenerationRequest('/api/generation-jobs', {}, async () => { sent = true; }));
@@ -264,6 +398,13 @@ test('image helpers select result images and produce safe download names', () =>
   assert.equal(imageThumbnailPath({ ...result, thumb_path: 'thumb.webp' }), 'thumb.webp');
   assert.equal(imageThumbnailPath({ ...result, thumb_path: undefined }), 'preview.webp');
   assert.equal(downloadFileName('  Poster / Study  ', 'preview.webp?size=large'), 'poster-study.webp');
+});
+
+test('multi-image downloads keep the position visible in the gallery', () => {
+  assert.equal(downloadFileName('海岸', 'original.png', 1), '海岸-01.png');
+  assert.equal(downloadFileName('海岸', 'edited.png', 2), '海岸-02.png');
+  assert.equal(downloadFileName('  / ', 'photo.webp?size=large', 123), 'image-123.webp');
+  assert.equal(downloadFileName('海岸', 'original.png'), '海岸.png');
 });
 
 test('batch review slots retain accepted target metadata and result image paths', () => {
@@ -401,16 +542,6 @@ test('provider pause countdown derives from the authoritative deadline', () => {
   assert.equal(providerPauseSeconds({ paused: false, paused_until: '2026-07-19T00:01:05Z', retry_after_seconds: 65 }, currentTime), 0);
 });
 
-test('appearance presets stay browser-local and reject unknown values', () => {
-  assert.equal(APPEARANCE_STORAGE_KEY, 'image-prompt-library.appearance.v1');
-  assert.equal(DEFAULT_APPEARANCE, 'gallery_vermilion');
-  assert.equal(normalizeAppearance('gallery_vermilion'), 'gallery_vermilion');
-  assert.equal(normalizeAppearance('pine_archive'), 'pine_archive');
-  assert.equal(normalizeAppearance('aubergine_ink'), 'aubergine_ink');
-  assert.equal(normalizeAppearance('dark'), 'gallery_vermilion');
-  assert.equal(normalizeAppearance(null), 'gallery_vermilion');
-});
-
 test('default AI provider uses the sole available provider and preserves an explicit preference', () => {
   const ready = provider => ({
     provider,
@@ -435,23 +566,15 @@ test('default AI provider uses the sole available provider and preserves an expl
   assert.equal(resolveDefaultAiProvider('xai_grok_oauth', [ready('openai_codex_oauth_native'), disconnected('xai_grok_oauth')]), 'xai_grok_oauth');
 });
 
-test('appearance names are localized without changing preset identifiers', () => {
-  const traditional = makeTranslator('zh_hant');
-  const simplified = makeTranslator('zh_hans');
-  const english = makeTranslator('en');
-
-  assert.deepEqual(
-    ['appearanceGalleryVermilion', 'appearancePineArchive', 'appearanceAubergineInk'].map(key => traditional(key)),
-    ['朱紅', '松綠', '茄紫'],
-  );
-  assert.deepEqual(
-    ['appearanceGalleryVermilion', 'appearancePineArchive', 'appearanceAubergineInk'].map(key => simplified(key)),
-    ['朱红', '松绿', '茄紫'],
-  );
-  assert.deepEqual(
-    ['appearanceGalleryVermilion', 'appearancePineArchive', 'appearanceAubergineInk'].map(key => english(key)),
-    ['Red', 'Green', 'Purple'],
-  );
+test('the display control and three skins are localized', () => {
+  for (const [language, labels] of [
+    ['zh_hant', ['外觀', '紙本', '暗房', '日光']],
+    ['zh_hans', ['外观', '纸本', '暗房', '日光']],
+    ['en', ['Display', 'Paper', 'Darkroom', 'Daylight']],
+  ]) {
+    const t = makeTranslator(language);
+    assert.deepEqual(['galleryDisplay', 'skinPaper', 'skinDarkroom', 'skinDaylight'].map(key => t(key)), labels);
+  }
 });
 
 test('generation sibling navigation sorts a batch and does not wrap', () => {
@@ -608,4 +731,312 @@ test('frontend shell declares a mobile viewport and root mount point', async () 
 
   assert.match(html, /name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/);
   assert.match(html, /<div id="root"><\/div>/);
+});
+
+const { creationBaseline, dirtyItemEdits, itemCreateFromEdits, mergeItemEdits, resolveItemEdits, saveItemEdits } = await importTypescript('../frontend/src/utils/itemEdits.ts');
+
+const editFixture = {
+  id: 'item',
+  etag: '"1"',
+  title: 'Title',
+  model: 'ChatGPT',
+  notes: 'Original note',
+  source_url: 'https://example.test/original',
+  cluster: { id: 'collection', name: 'Collection' },
+  favorite: false,
+  tags: [{ name: 'tag' }, { name: 'template' }],
+  images: [{ id: 'existing', role: 'result_image' }],
+  prompts: [
+    { language: 'en', text: 'Untouched prompt ', is_primary: true, is_original: true, provenance: { kind: 'manual' } },
+    { language: 'zh_hant', text: '原文', is_primary: false, is_original: false, provenance: { kind: 'translation', method: 'fixture' } },
+  ],
+};
+
+test('item edit payload sends explicit clears and omits identical prompts, metadata, and the derived template tag', () => {
+  const edits = dirtyItemEdits(editFixture, {
+    fields: { title: 'Next', source_url: null, cluster_name: null, notes: null, tags: ['tag'] },
+    promptTexts: { en: 'Untouched prompt', zh_hant: '原文' },
+    originalLanguage: 'en',
+    images: editFixture.images,
+  });
+  assert.deepEqual(mergeItemEdits(editFixture, editFixture, edits), {
+    payload: { title: 'Next', source_url: null, cluster_name: null, notes: null }, conflicts: [],
+  });
+});
+
+test('item save rebases a stale title on the latest prompt version and guards the retry', async () => {
+  const latest = {
+    ...editFixture, etag: '"2"',
+    prompts: [
+      { ...editFixture.prompts[0], text: 'Another tab changed this' },
+      editFixture.prompts[1],
+    ],
+  };
+  const writes = [];
+  const result = await saveItemEdits({
+    item: async () => latest,
+    updateItem: async (id, payload, etag) => {
+      writes.push({ id, payload, etag });
+      if (etag === editFixture.etag) throw Object.assign(new Error('Conflict'), { status: 412 });
+      return { ...latest, ...payload };
+    },
+  }, editFixture, { fields: { title: 'Renamed' } });
+  assert.deepEqual(writes, [
+    { id: 'item', payload: { title: 'Renamed' }, etag: '"1"' },
+    { id: 'item', payload: { title: 'Renamed' }, etag: '"2"' },
+  ]);
+  assert.equal(result.status, 'saved');
+  assert.deepEqual(result.item.prompts, latest.prompts);
+});
+
+test('reciprocal translation removals require choosing one complete version instead of deleting every prompt', async () => {
+  const current = {
+    ...editFixture, etag: '"2"', prompts: [{ ...editFixture.prompts[1], is_original: true, is_primary: true }],
+  };
+  const base = { ...editFixture, etag: undefined };
+  const result = await saveItemEdits({
+    item: async () => current, updateItem: () => assert.fail('cannot write an empty prompt list'),
+  }, base, { promptTexts: { zh_hant: '' }, fields: { notes: 'Other change' } });
+  assert.equal(result.status, 'conflict');
+  assert.deepEqual(result.conflicts.map(row => row.key), ['prompts']);
+  assert.equal(result.conflicts[0].draftAvailable, true);
+  const library = resolveItemEdits(result, new Set());
+  assert.deepEqual(mergeItemEdits(current, current, library).payload, { notes: 'Other change' });
+  const local = dirtyItemEdits(current, resolveItemEdits(result, new Set(['prompts'])));
+  const keep = mergeItemEdits(current, current, local);
+  assert.deepEqual(keep.conflicts, []);
+  assert.deepEqual(keep.payload.prompts, [editFixture.prompts[0]]);
+  assert.equal(keep.payload.notes, 'Other change');
+  const again = mergeItemEdits(current, {
+    ...current, prompts: [{ ...current.prompts[0], text: '下一版' }],
+  }, local);
+  assert.deepEqual(again.conflicts.map(row => row.key), ['prompts']);
+  assert.deepEqual(mergeItemEdits(current, current, { promptTexts: { zh_hant: '' } }).conflicts.map(row => row.draftAvailable), [false]);
+});
+
+test('fallback origin is chosen after the user resolves a translation removal', () => {
+  const current = { ...editFixture, prompts: [
+    { ...editFixture.prompts[0], text: 'Their source' }, editFixture.prompts[1],
+  ] };
+  const edits = { promptTexts: { en: '' }, fields: { notes: 'Keep note' } };
+  const result = { base: editFixture, current, edits, ...mergeItemEdits(editFixture, current, edits) };
+  assert.deepEqual(result.conflicts.map(row => row.key), ['prompt:en']);
+  assert.deepEqual(mergeItemEdits(current, current, resolveItemEdits(result, new Set())).payload, { notes: 'Keep note' });
+  const keptDraft = mergeItemEdits(current, current, resolveItemEdits(result, new Set(['prompt:en'])));
+  assert.equal(keptDraft.payload.prompts[0].is_original, true);
+  assert.equal(keptDraft.payload.prompts[0].language, 'zh_hant');
+  const custom = { ...current, prompts: [current.prompts[0], { language: 'ja', text: '夜' }] };
+  assert.equal(mergeItemEdits(custom, custom, edits).payload.prompts[0].language, 'ja');
+});
+
+test('lost create can replace a server conversion but still detects a later manual translation', () => {
+  const simplified = { language: 'zh_hans', text: '飞鸟', is_original: true, is_primary: true };
+  const converted = { language: 'zh_hant', text: '飛鳥', created_at: 'before', is_primary: true, is_original: false,
+    provenance: { kind: 'conversion', derived_from: 'zh_hans', method: 'opencc-s2t' } };
+  const sent = { title: 'Bird', prompts: [simplified] };
+  const saved = { ...editFixture, created_at: 'before', prompts: [converted, { ...simplified, is_primary: false }] };
+  const edits = { promptTexts: { zh_hant: '飛鳥剪影' } };
+  const merge = current => mergeItemEdits(creationBaseline(current, sent), current, edits);
+  assert.deepEqual(merge(saved).conflicts, []);
+  assert.equal(merge(saved).payload.prompts.find(p => p.language === 'zh_hant').text, '飛鳥剪影');
+  assert.equal(merge({ ...saved, prompts: [{ ...converted, created_at: 'later' }, simplified] }).conflicts[0].key, 'prompt:zh_hant');
+  const manual = { ...converted, text: '別的譯文', provenance: { kind: 'manual' } };
+  assert.equal(merge({ ...saved, prompts: [manual, simplified] }).conflicts[0].key, 'prompt:zh_hant');
+});
+
+test('competing prompt languages merge independently and retain untouched provenance', () => {
+  const latest = {
+    ...editFixture,
+    prompts: [
+      editFixture.prompts[0],
+      { ...editFixture.prompts[1], text: '較新版本', provenance: { kind: 'translation', method: 'new fixture' } },
+    ],
+  };
+  const result = mergeItemEdits(editFixture, latest, { promptTexts: { en: 'My new prompt' } });
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(result.payload.prompts[0].text, 'My new prompt');
+  assert.deepEqual(result.payload.prompts[1], latest.prompts[1]);
+});
+
+test('prompt text can merge with another tab changing the original language and metadata', () => {
+  const latest = {
+    ...editFixture, notes: 'Another tab changed the notes',
+    prompts: [
+      { ...editFixture.prompts[0], is_original: false, provenance: { kind: 'manual', derived_from: 'zh_hant' } },
+      { ...editFixture.prompts[1], is_original: true },
+    ],
+  };
+  const { payload, conflicts } = mergeItemEdits(editFixture, latest, { promptTexts: { en: 'My revised English' } });
+  assert.deepEqual(conflicts, []);
+  assert.deepEqual(Object.keys(payload), ['prompts']);
+  assert.equal(payload.prompts[0].text, 'My revised English');
+  assert.equal(payload.prompts[0].is_original, false);
+  assert.equal(payload.prompts[0].is_primary, true);
+  assert.deepEqual(payload.prompts[1], latest.prompts[1]);
+});
+
+test('same-field conflicts present both values and choosing the library keeps other dirty fields', async () => {
+  const latest = { ...editFixture, etag: '"2"', title: 'Library title' };
+  const edits = { fields: { title: 'My title', notes: 'My note' } };
+  const result = await saveItemEdits({
+    item: async () => latest,
+    updateItem: async (id, payload, etag) => {
+      assert.equal(etag, editFixture.etag);
+      throw Object.assign(new Error('Conflict'), { status: 412 });
+    },
+  }, editFixture, edits);
+  assert.equal(result.status, 'conflict');
+  assert.deepEqual(result.conflicts, [{ key: 'title', draft: 'My title', library: 'Library title' }]);
+  assert.deepEqual(mergeItemEdits(latest, latest, resolveItemEdits(result, new Set())).payload, { notes: 'My note' });
+  assert.deepEqual(mergeItemEdits(latest, latest, resolveItemEdits(result, new Set(['title']))).payload, edits.fields);
+  assert.deepEqual(mergeItemEdits(editFixture, { ...latest, title: 'My title' }, edits).payload, { notes: 'My note' });
+});
+
+test('image reordering preserves newer attachments and unresolved copy leaves deleted draft text recoverable', async () => {
+  const first = editFixture.images[0];
+  const second = { id: 'other', role: 'result_image' };
+  const newlyAttached = { id: 'new', role: 'reference_image' };
+  const initial = { ...editFixture, images: [first, second] };
+  const concurrent = { ...initial, images: [first, second, newlyAttached] };
+  const imageEdit = mergeItemEdits(initial, concurrent, { images: [second, first] });
+  assert.deepEqual(imageEdit, { payload: { images: [second, first, newlyAttached] }, conflicts: [] });
+
+  const edits = { fields: { title: 'Recover this' }, promptTexts: { en: 'My unsaved prompt' } };
+  const outcome = await saveItemEdits({
+    item: async () => assert.fail('The stale item no longer exists'),
+    updateItem: async () => { throw Object.assign(new Error('Deleted'), { status: 404 }); },
+  }, editFixture, edits);
+  assert.equal(outcome.status, 'deleted');
+  const recovery = itemCreateFromEdits(editFixture, edits);
+  assert.equal(recovery.title, 'Recover this');
+  assert.equal(recovery.prompts[0].text, 'My unsaved prompt');
+  assert.deepEqual(recovery.prompts[1].provenance, editFixture.prompts[1].provenance);
+});
+
+test('resolving successive conflicts keeps new attachments and never resurrects a discarded title', async () => {
+  const first = editFixture.images[0];
+  const second = { id: 'other', role: 'result_image' };
+  const added = { id: 'added-elsewhere', role: 'reference_image' };
+  const initial = { ...editFixture, images: [first, second] };
+  const latest = { ...initial, etag: '"2"', title: 'Library title', images: [first, second, added] };
+  const evenLater = {
+    ...latest, etag: '"3"', notes: 'Library note',
+    prompts: [initial.prompts[0], { ...initial.prompts[1], text: 'Library translation' }],
+  };
+  const edits = { fields: { title: 'My title', notes: 'My note' }, images: [second, first], promptTexts: { en: 'My prompt' } };
+  const changed = (next, expectedEtag) => ({
+    item: async () => next,
+    updateItem: async (id, payload, etag) => {
+      assert.equal(etag, expectedEtag);
+      throw Object.assign(new Error('Changed again'), { status: 412 });
+    },
+  });
+
+  const titleConflict = await saveItemEdits(changed(latest, initial.etag), initial, edits);
+  assert.deepEqual(titleConflict.conflicts.map(conflict => conflict.key), ['title']);
+  const rebased = resolveItemEdits(titleConflict, new Set());
+  assert.deepEqual(rebased.images, [second, first, added]);
+  const noteConflict = await saveItemEdits(changed(evenLater, latest.etag), latest, rebased);
+  assert.deepEqual(noteConflict.conflicts.map(conflict => conflict.key), ['notes']);
+  const finalEdits = resolveItemEdits(noteConflict, new Set());
+  const { payload, conflicts } = mergeItemEdits(evenLater, evenLater, finalEdits);
+  assert.deepEqual(conflicts, []);
+  assert.deepEqual(Object.keys(payload).sort(), ['images', 'prompts']);
+  assert.deepEqual(payload.images, [second, first, added]);
+  assert.equal(payload.prompts[0].text, 'My prompt');
+  assert.deepEqual(payload.prompts[1], evenLater.prompts[1]);
+});
+
+const { galleryScope, withoutTabOperators, loadDisplay, applyDisplay, DEFAULT_DISPLAY } =
+  await importTypescript('../frontend/src/utils/galleryDisplay.ts');
+const { layoutGallery } = await importTypescript('../frontend/src/utils/galleryLayout.ts');
+
+test('gallery tabs isolate automatic filters and preserve explicit search operators', () => {
+  assert.deepEqual(galleryScope('  海岸 tag:poster ', 'favorites'), { active: 'favorites', query: '海岸 tag:poster fav:true' });
+  assert.deepEqual(galleryScope('archived:false 世界', 'archived'), { active: 'library', query: 'archived:false 世界' });
+  assert.deepEqual(galleryScope('favorite:true', 'archived'), { active: 'archived', query: 'favorite:true archived:true' });
+  assert.deepEqual(galleryScope('fav:false heart', 'favorites'), { active: 'library', query: 'fav:false heart' });
+  assert.deepEqual(galleryScope('色彩 archived:true', 'library'), { active: 'archived', query: '色彩 archived:true' });
+  assert.equal(withoutTabOperators('tag:x archived:true fav:true sort:title 山'), 'tag:x sort:title 山');
+  assert.equal(withoutTabOperators('favorite:false, ARCHIVED:true'), '');
+  assert.equal(withoutTabOperators('myfav:true blue'), 'myfav:true blue');
+});
+
+test('display preferences are local and tolerate blocked storage and obsolete values', () => {
+  const original = { document: globalThis.document, window: globalThis.window };
+  try {
+    globalThis.document = { documentElement: { dataset: {} } };
+    globalThis.window = { get localStorage() { throw new Error('disabled'); } };
+    assert.deepEqual(loadDisplay(), DEFAULT_DISPLAY);
+    for (const value of ['{', 'null', 'true', '{"skin":"unknown","density":0,"arrangement":"big","captions":null}']) {
+      globalThis.window = { localStorage: { getItem: () => value } };
+      assert.deepEqual(loadDisplay(), DEFAULT_DISPLAY);
+    }
+    for (const skin of ['paper', 'daylight', 'darkroom']) {
+      const saved = { skin, arrangement: 'waterfall', density: 'compact', captions: 'details' };
+      globalThis.window = { localStorage: { getItem: () => JSON.stringify(saved) } };
+      assert.deepEqual(loadDisplay(), saved);
+      applyDisplay(loadDisplay());
+      assert.deepEqual(document.documentElement.dataset, { ...saved, layout: skin === 'paper' ? 'paper' : 'studio' });
+    }
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
+test('gallery geometry keeps every tile and caption within bounds across all arrangements', () => {
+  const ratios = [2/3, 1.5, 3/4, 3/4, 2/3, 16/9, 3/4, 2/3, 2/3, 1.5, 2/3, 2/3, 16/9, 1, 1, 9, .1, 0, -1, NaN, Infinity];
+  const epsilon = .001;
+  for (const width of [288, 358, 698, 960, 1380, 2020]) {
+    for (const paper of [true, false]) for (const arrangement of ['rows', 'square', 'waterfall']) {
+      for (const density of ['comfortable', 'compact']) for (const captions of ['images', 'title', 'details']) {
+        const options = { mobile: width < 700, paper, arrangement, density, captions };
+        const { positions, height, captionHeight } = layoutGallery(width, ratios, options);
+        assert.equal(positions.length, ratios.length);
+        assert.equal(captionHeight === 0, captions === 'images');
+        for (const [i, a] of positions.entries()) {
+          assert.ok(a.width > 0 && a.height > 0 && a.left >= 0 && a.top >= 0 && a.left + a.width <= width + epsilon);
+          assert.ok(a.top + a.height + captionHeight <= height + epsilon);
+          if (i) assert.ok(a.top >= positions[i - 1].top);
+          if (arrangement === 'square') assert.equal(a.width, a.height);
+          else if (i < 15) assert.ok(Math.abs(a.width / a.height - ratios[i]) < epsilon);
+          for (const b of positions.slice(0, i)) {
+            assert.ok(a.left + a.width <= b.left + epsilon || b.left + b.width <= a.left + epsilon
+              || a.top + a.height + captionHeight <= b.top + epsilon || b.top + b.height + captionHeight <= a.top + epsilon);
+          }
+        }
+        assert.ok(Math.abs(Math.max(...positions.map(p => p.top + p.height + captionHeight)) - height) < epsilon);
+      }
+    }
+  }
+  const options = { mobile: false, paper: true, arrangement: 'rows', density: 'comfortable', captions: 'images' };
+  assert.equal(layoutGallery(1000, [], options).height, 0);
+  assert.equal(layoutGallery(0, ratios, options).positions.length, 0);
+  assert.ok(layoutGallery(1000, [2/3], options).height < 430, 'Do not blow up an incomplete last row');
+  assert.equal(layoutGallery(1200, Array(10000).fill(1), options).positions.length, 10000);
+});
+test('blocked optional UI storage does not prevent language or navigation changes', () => {
+  const current = globalThis.window;
+  try {
+    globalThis.window = { get localStorage() { throw new Error('storage disabled'); } };
+    assert.equal(readUiPreference('language'), null);
+    assert.doesNotThrow(() => writeUiPreference('language', 'en'));
+  } finally {
+    if (current === undefined) delete globalThis.window;
+    else globalThis.window = current;
+  }
+});
+
+test('a traced outline crossing outside a corner keeps the full image corner', () => {
+  const path = clipOutline([[.1, .2], [.83, -.20], [1.25, .12], [.9, .95], [.1, .95]]);
+  assert.ok(path.every(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1));
+  assert.ok(path.some(([x, y]) => x === 1 && y === 0));
+  const inside = [[.1, .1], [.75, .1], [.75, .8]];
+  assert.deepEqual(clipOutline(inside), inside);
+  const full = clipOutline([[-.1,-.1], [1.1,-.1], [1.1,1.1], [-.1,1.1]]);
+  assert.equal(full.length, 4);
+  for (const point of [[0,0],[1,0],[0,1],[1,1]]) assert.ok(full.some(([x,y])=>point[0]===x && point[1]===y));
 });

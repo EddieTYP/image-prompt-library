@@ -1,11 +1,15 @@
 {
   "name": "image-prompt-library",
   "type": "module",
+  "license": "MIT",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5177",
     "build": "tsc && vite build",
     "build:demo": "tsc && vite build --mode demo --base /image-prompt-library/",
-    "test:frontend": "node --test tests/frontend-utils.test.mjs tests/explore-view.test.mjs tests/generation-ux-regressions.test.mjs tests/items-pagination.test.mjs",
+    "build:catalog": "tsc && vite build --mode catalog --base /image-prompt-library/ --outDir ../.local-work/catalog",
+    "test:demo": "node tests/demo-browser-regression.cjs",
+    "test:browser": "node tests/onboarding-browser.cjs && node tests/gallery-browser-regression.cjs && node tests/studio-browser-regression.cjs && node tests/item-edit-browser-regression.cjs && node tests/generation-recovery-browser.cjs && node tests/library-lifecycle-browser.cjs && node tests/editor-browser-regression.cjs && node tests/editor-precision.cjs && node tests/openai-images-browser.cjs && node tests/app-update-browser.cjs",
+    "test:frontend": "node --test tests/frontend-utils.test.mjs tests/explore-view.test.mjs tests/generation-ux-regressions.test.mjs tests/items-pagination.test.mjs tests/showcase.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 5177"
   },
   "dependencies": {

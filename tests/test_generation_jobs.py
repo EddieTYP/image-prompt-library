@@ -13,7 +13,10 @@ import pytest
 
 from backend.db import connect
 from backend.main import create_app
-from backend.schemas import GenerationJobCreate, ItemCreate, PromptIn
+from backend.schemas import (
+    GenerationJobAcceptAsNewItemRequest, GenerationJobCreate, ItemCreate,
+    ItemImagesUpdate, ItemImageUpdate, PromptIn,
+)
 from backend.services.generation_jobs import (
     GenerationJobConflict,
     GenerationJobRepository,
@@ -184,7 +187,7 @@ def test_generation_job_can_stage_result_and_accept_into_source_item(tmp_path):
     result = c.post(
         f"/api/generation-jobs/{job['id']}/result",
         files={"file": ("generated.png", png_bytes(), "image/png")},
-        data={"metadata": '{"seed": 123}'},
+        data={"metadata": '{"seed": 123, "quality": "high", "reported_quality": "high", "generation_route": "local"}'},
     )
     assert result.status_code == 200
     succeeded = result.json()
@@ -195,6 +198,9 @@ def test_generation_job_can_stage_result_and_accept_into_source_item(tmp_path):
     assert succeeded["result_height"] == 12
     assert succeeded["result_sha256"]
     assert succeeded["metadata"]["seed"] == 123
+    assert succeeded["metadata"]["generation_route"] == "upload"
+    assert "reported_quality" not in succeeded["metadata"]
+    assert "quality" not in succeeded["metadata"]
 
     listed = c.get("/api/generation-jobs").json()
     assert listed["total"] == 1
@@ -206,6 +212,12 @@ def test_generation_job_can_stage_result_and_accept_into_source_item(tmp_path):
     assert accepted_payload["job"]["status"] == "accepted"
     item = accepted_payload["item"]
     assert item["id"] == source_item["id"]
+    detail = c.get(f"/api/items/{item['id']}").json()
+    assert detail["first_image"]["id"] == detail["images"][0]["id"]
+    assert detail["first_image"].get("generation_job_id") is None
+    assert detail["first_image"].get("generation_prompt_text") is None
+    assert detail["images"][0]["generation_job_id"] == job["id"]
+    assert detail["images"][0]["generation_prompt_text"] == "A cinematic moonlit robot holding a lantern"
     assert item["images"][0]["role"] == "result_image"
     assert item["images"][0]["original_path"].startswith("originals/")
     assert item["images"][0]["thumb_path"].startswith("thumbs/")
@@ -500,6 +512,105 @@ def test_accept_into_missing_item_leaves_generation_result_reviewable(tmp_path):
     assert after["accepted_image_id"] is None
 
 
+def test_explicit_attach_distinguishes_identical_output_from_replaying_the_same_job(tmp_path):
+    repo = GenerationJobRepository(tmp_path / "library")
+    target = repo.items.create_item(ItemCreate(title="Identical bytes"))
+    results = []
+    for prompt in ("First shot", "Separate edit"):
+        job = repo.create_job(GenerationJobCreate(source_item_id=target.id, provider="manual_upload", prompt_text=prompt))
+        repo.stage_result(job.id, png_bytes("plum"), "generated.png")
+        accepted = repo.accept_result(job.id, target.id)
+        assert repo.accept_result(job.id, target.id).job.accepted_image_id == accepted.job.accepted_image_id
+        results.append(job.id)
+    images = repo.items.get_item(target.id).images
+    assert len(images) == 2 and images[0].id != images[1].id
+    assert images[0].original_path == images[1].original_path
+    assert [image.generation_job_id for image in images] == results
+    assert [image.generation_prompt_text for image in images] == ["First shot", "Separate edit"]
+
+
+@pytest.mark.parametrize("resume", [True, False])
+def test_stale_current_claim_before_write_does_not_adopt_an_unrelated_upload(tmp_path, resume):
+    c = client(tmp_path)
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    target = create_source_item(c)
+    response = c.post(
+        f"/api/items/{target['id']}/images", files={"file": ("upload.png", png_bytes("plum"), "image/png")},
+    )
+    assert response.status_code == 200
+    original = repo.items.get_item(target["id"]).images[0]
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=target["id"], provider="manual_upload", prompt_text="independent generation",
+    ))
+    repo.stage_result(job.id, png_bytes("plum"), "generated.png")
+    claimed, _ = repo._claim_acceptance(job.id, require_source_item=True)
+    metadata = claimed.metadata
+    assert "_generation_accept_artifacts" not in metadata
+    metadata["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat()
+    with connect(library) as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(metadata), job.id))
+    if resume:
+        assert repo.accept_result(job.id).job.accepted_image_id != original.id
+    else:
+        assert repo.discard_job(job.id).status == "discarded"
+    assert not repo.items.get_item(target["id"]).images[0].generation_job_id
+
+
+@pytest.mark.parametrize("explicit_first", [True, False])
+def test_overlap_same_bytes_never_borrows_another_jobs_pending_result(tmp_path, monkeypatch, explicit_first):
+    repo = GenerationJobRepository(tmp_path / "library")
+    target = repo.items.create_item(ItemCreate(title="Shared target"))
+    first, second = [
+        repo.create_job(GenerationJobCreate(source_item_id=target.id, provider="manual_upload", prompt_text=prompt))
+        for prompt in ("First", "Second")
+    ]
+    for job in (first, second):
+        repo.stage_result(job.id, png_bytes("plum"), "generated.png")
+    record = repo._record_acceptance_artifacts
+    accepted_ids = []
+
+    def save_during_first_commit(job_id, *args, **kwargs):
+        if job_id == first.id and not accepted_ids:
+            accepted_ids.append(repo.accept_result(second.id).job.accepted_image_id)
+        return record(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "_record_acceptance_artifacts", save_during_first_commit)
+    first_save = repo.accept_result(first.id, target.id if explicit_first else None)
+    assert first_save.job.accepted_image_id not in accepted_ids
+    images = repo.items.get_item(target.id).images
+    assert {image.generation_job_id for image in images} == {first.id, second.id}
+    assert len(images) == 2 and images[0].original_path == images[1].original_path
+
+
+@pytest.mark.parametrize("action", ["remove", "reclassify"])
+def test_interrupted_attach_respects_subsequent_image_changes(tmp_path, monkeypatch, action):
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    target = repo.items.create_item(ItemCreate(title="Already edited"))
+    job = repo.create_job(GenerationJobCreate(source_item_id=target.id, provider="manual_upload", prompt_text="Result"))
+    repo.stage_result(job.id, png_bytes("red"), "red.png")
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_finalize_acceptance", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            repo.accept_result(job.id, target.id)
+    metadata = repo.get_job(job.id).metadata
+    metadata["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat()
+    image_id = metadata["_generation_accept_artifacts"]["result_image_id"]
+    with connect(library) as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(metadata), job.id))
+        if action == "remove":
+            conn.execute("DELETE FROM images WHERE id=?", (image_id,))
+        else:
+            conn.execute("UPDATE images SET role='reference_image' WHERE id=?", (image_id,))
+    before = repo.items.get_item(target.id).images
+    for _ in range(2):
+        with pytest.raises(GenerationJobConflict, match="image changed"):
+            repo.accept_result(job.id, target.id)
+        assert repo.items.get_item(target.id).images == before
+        assert repo.get_job(job.id).status == "succeeded"
+
+
 def test_interrupted_accept_into_item_resumes_only_with_same_target(tmp_path, monkeypatch):
     library = tmp_path / "library"
     repo = GenerationJobRepository(library)
@@ -622,6 +733,85 @@ def test_accept_as_new_item_uses_metadata_overrides_and_keeps_provenance(tmp_pat
     assert provenance["model"] == "manual-test-model"
     assert provenance["mode"] == "text_to_image"
     assert provenance["parameters"] == {"quality": "high"}
+
+
+@pytest.mark.parametrize("source_first", [False, True])
+def test_save_as_new_keeps_the_original_prompt_distinct_from_display_language(tmp_path, source_first):
+    c = client(tmp_path)
+    prompts = [
+        {"language": "zh_hant", "text": "茶葉", "is_primary": True, "is_original": False},
+        {"language": "zh_hans", "text": "茶叶", "is_primary": False, "is_original": True},
+    ]
+    if source_first:
+        prompts.reverse()
+    job = c.post("/api/generation-jobs", json={
+        "provider": "manual_upload", "prompt_language": "en", "prompt_text": "Resize",
+    }).json()
+    path = f"/api/generation-jobs/{job['id']}"
+    result = c.post(f"{path}/result", files={"file": ("result.png", png_bytes(), "image/png")})
+    assert result.status_code == 200
+
+    saved = c.post(f"{path}/accept-as-new-item", json={"prompts": prompts})
+
+    assert saved.status_code == 200
+    item_id = saved.json()["item"]["id"]
+    saved_prompts = c.get(f"/api/items/{item_id}").json()["prompts"]
+    assert {p["language"]: p["text"] for p in saved_prompts} == {"zh_hant": "茶葉", "zh_hans": "茶叶"}
+    assert [p["language"] for p in saved_prompts if p["is_original"]] == ["zh_hans"]
+    assert [p["language"] for p in saved_prompts if p["is_primary"]] == ["zh_hant"]
+    assert all(p["provenance"]["source_language"] == "zh_hans" for p in saved_prompts)
+    assert all(p["provenance"]["source_generation_job_id"] == job["id"] for p in saved_prompts)
+
+
+@pytest.mark.parametrize("invalid_prompts", [
+    [
+        {"language": "zh_hant", "text": "茶葉", "is_original": True},
+        {"language": "en", "text": "Tea leaves", "is_original": True},
+    ],
+    [{"language": "en", "text": "   ", "is_original": True}],
+], ids=["conflicting-originals", "blank"])
+def test_save_as_new_rejects_invalid_prompts_without_consuming_the_result(tmp_path, invalid_prompts):
+    c = client(tmp_path)
+    job = c.post("/api/generation-jobs", json={"provider": "manual_upload", "prompt_text": "Edit"}).json()
+    path = f"/api/generation-jobs/{job['id']}"
+    c.post(f"{path}/result", files={"file": ("result.png", png_bytes(), "image/png")})
+
+    rejected = c.post(f"{path}/accept-as-new-item", json={"prompts": invalid_prompts})
+
+    assert rejected.status_code == 409
+    assert c.get("/api/items").json()["total"] == 0
+    assert c.get(path).json()["status"] == "succeeded"
+    corrected = {"prompts": [{"language": "en", "text": "Tea leaves"}]}
+    saved = c.post(f"{path}/accept-as-new-item", json=corrected)
+    assert saved.status_code == 200
+    assert saved.json()["item"]["prompts"][0]["is_original"] is True
+    assert c.get("/api/items").json()["total"] == 1
+
+
+def test_save_edited_copy_does_not_recreate_a_removed_translation(tmp_path):
+    c = client(tmp_path)
+    prompts = [{"language": "zh_hans", "text": "茶叶", "is_primary": True, "is_original": True}]
+    source = c.post("/api/items", json={"title": "Tea", "prompts": prompts}).json()
+    assert len(source["prompts"]) == 2
+    source_path = f"/api/items/{source['id']}"
+    updated = c.patch(source_path, json={"prompts": prompts}).json()
+    assert len(updated["prompts"]) == 1
+    job = c.post("/api/generation-jobs", json={
+        "source_item_id": source["id"], "mode": "image_edit",
+        "provider": "manual_upload", "prompt_text": "Resize",
+    }).json()
+    path = f"/api/generation-jobs/{job['id']}"
+    c.post(f"{path}/result", files={"file": ("result.png", png_bytes(), "image/png")})
+
+    saved = c.post(f"{path}/accept-as-new-item", json={"prompts": prompts})
+
+    assert saved.status_code == 200
+    copy = saved.json()["item"]
+    assert copy["id"] != source["id"]
+    assert [
+        (p["language"], p["text"], p["is_primary"], p["is_original"]) for p in copy["prompts"]
+    ] == [("zh_hans", "茶叶", True, True)]
+    assert c.get(source_path).json()["prompts"] == updated["prompts"]
 
 
 def test_accept_as_new_item_redacts_private_generation_parameters_from_provenance(tmp_path):
@@ -1433,6 +1623,35 @@ def test_accept_rejects_malformed_data_url_reference_without_mutating_source_ite
     assert after["accepted_image_id"] is None
 
 
+@pytest.mark.parametrize("save_as_new", [False, True])
+def test_result_renditions_do_not_block_another_media_writer(tmp_path, monkeypatch, save_as_new):
+    from backend.services.image_store import media_write_lock
+
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    item = repo.items.create_item(ItemCreate(title="Result", prompts=[PromptIn(text="source")]))
+    job = repo.create_job(GenerationJobCreate(source_item_id=item.id, prompt_text="source"))
+    repo.stage_result(job.id, png_bytes("orange", (128, 95)), "result.png")
+    original = Image.Image.save
+    encodes = []
+
+    def another_writer():
+        with media_write_lock(library, wait_seconds=0):
+            return True
+
+    def save(image, fp, format=None, **options):
+        if format == "WEBP":
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                assert pool.submit(another_writer).result(timeout=3)
+            encodes.append(options["quality"])
+        return original(image, fp, format, **options)
+
+    monkeypatch.setattr(Image.Image, "save", save)
+    accepted = repo.accept_result_as_new_item(job.id) if save_as_new else repo.accept_result(job.id)
+    assert accepted.job.status == "accepted"
+    assert encodes == [82, 88]
+
+
 def test_accept_as_new_prevalidates_storeable_result_before_creating_item(tmp_path, monkeypatch):
     c = client(tmp_path)
     source_item = create_source_item(c)
@@ -1671,7 +1890,8 @@ def test_concurrent_discards_merge_two_source_repairs_into_one_downstream_job(tm
     assert not (library / second.result_path).exists()
 
 
-def test_discard_file_removal_failure_keeps_pending_repair_for_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retry", [False, True])
+def test_discard_file_removal_failure_keeps_pending_repair_for_retry(tmp_path, monkeypatch, retry):
     repo = GenerationJobRepository(tmp_path / "library")
     source = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="locked result"))
     source = repo.stage_result(source.id, png_bytes("green"), "source.png")
@@ -1682,14 +1902,22 @@ def test_discard_file_removal_failure_keeps_pending_repair_for_retry(tmp_path, m
 
     monkeypatch.setattr(repo, "_remove_discarded_result_file", fail_remove)
     with pytest.raises(GenerationJobConflict, match="could not be removed"):
-        repo.discard_job(source.id)
+        if retry:
+            repo.discard_and_retry_job(source.id)
+        else:
+            repo.discard_job(source.id)
 
     pending = repo.get_job(source.id)
     assert pending.metadata["discard_repair_pending"] is True
     assert (repo.library_path / source.result_path).is_file()
 
     monkeypatch.setattr(repo, "_remove_discarded_result_file", original_remove)
-    resumed = repo.discard_job(source.id)
+    if retry:
+        recovered = repo.discard_and_retry_job(source.id)
+        resumed = recovered.discarded_job
+        assert recovered.retry_job.id == pending.metadata["retried_by_generation_job_id"]
+    else:
+        resumed = repo.discard_job(source.id)
     assert resumed.metadata.get("discard_repair_pending") is None
     assert not (repo.library_path / source.result_path).exists()
 
@@ -1895,8 +2123,16 @@ def test_accept_as_new_replays_committed_save_after_lost_response(tmp_path):
     endpoint = f"/api/generation-jobs/{job.id}/accept-as-new-item"
     first = c.post(endpoint, json={"title": "Saved before connection dropped"})
     assert first.status_code == 200
-    # The client never received the first response and resubmits the same operation.
-    replay = c.post(endpoint, json={"title": "Must not overwrite the saved title"})
+    for updates in [
+        {"title": "Later title"}, {"notes": "Edited after timeout"}, {"tags": ["local"]},
+        {"include_reference_images": True}, {"prompts": [{"language": "en", "text": "Later prompt"}]},
+    ]:
+        changed = c.post(endpoint, json={"title": "Saved before connection dropped", **updates})
+        assert changed.status_code == 409
+        assert changed.headers["X-Library-Conflict"] == "generation-save-changed"
+        assert "already saved" in changed.json()["detail"]
+    # An identical retry confirms the original commit, with no duplicate item.
+    replay = c.post(endpoint, json={"title": "Saved before connection dropped"})
     assert replay.status_code == 200
     assert replay.json()["item"]["id"] == first.json()["item"]["id"]
     assert replay.json()["job"]["accepted_image_id"] == first.json()["job"]["accepted_image_id"]
@@ -1904,7 +2140,132 @@ def test_accept_as_new_replays_committed_save_after_lost_response(tmp_path):
     assert repo.items.list_items(limit=10).total == 1
     assert len(replay.json()["item"]["images"]) == 1
     assert repo.get_job(job.id).metadata["_generation_accept_mode"] == "new_item"
-    assert "_generation_accept_mode" not in replay.json()["job"]["metadata"]
+    assert not any(key.startswith("_generation_accept_") for key in replay.json()["job"]["metadata"])
+    assert not any(key.startswith("_generation_accept_") for key in c.get(f"/api/generation-jobs/{job.id}").json()["metadata"])
+    from backend.services.library_archives import backup_library, restore_library
+    backup = backup_library(tmp_path / "library", tmp_path / "receipt.tar.gz")
+    restored = restore_library(backup, tmp_path / "restored", confirm=True)
+    with TestClient(create_app(restored)) as reopened:
+        assert reopened.post(endpoint, json={"title": "Changed later"}).status_code == 409
+        assert reopened.post(endpoint, json={"title": "Saved before connection dropped"}).status_code == 200
+
+
+def test_batch_acceptance_destination_survives_reopen_until_deleted(tmp_path):
+    c = client(tmp_path)
+    repo = GenerationJobRepository(tmp_path / "library")
+    group = repo.create_job_set(
+        GenerationJobCreate(provider="openai_codex_oauth_native", prompt_text="A blue square"), count=3,
+    )
+    first, second, _ = group.jobs
+    for job, color in ((first, "orange"), (second, "blue")):
+        repo.stage_result(job.id, png_bytes(color), "result.png", {})
+    accepted = repo.accept_result_as_new_item(first.id)
+    destination = {"id": accepted.item.id, "title": accepted.item.title, "created_as_new": True}
+
+    def get_group():
+        return c.get(f"/api/generation-jobs/sets/{group.generation_group_id}").json()["jobs"]
+
+    assert get_group()[0]["accepted_destination"] == destination
+    assert c.get(f"/api/generation-jobs/{first.id}").json()["accepted_destination"] == destination
+    listed = c.get("/api/generation-jobs").json()
+    assert next(job for job in listed["jobs"] if job["id"] == first.id)["accepted_destination"] == destination
+    second_save = c.post(f"/api/generation-jobs/{second.id}/accept-into-item", json={"item_id": accepted.item.id})
+    assert second_save.status_code == 200
+    grouped_replay = c.post(f"/api/generation-jobs/{second.id}/accept-into-item", json={"item_id": accepted.item.id})
+    assert grouped_replay.status_code == 200
+    assert len(grouped_replay.json()["item"]["images"]) == len(second_save.json()["item"]["images"]) == 2
+    assert get_group()[1]["accepted_destination"] == {**destination, "created_as_new": False}
+    repo.items.delete_item(accepted.item.id)
+    assert get_group()[0]["accepted_destination"] is None
+
+
+def test_failed_new_save_preserves_another_tabs_edits(tmp_path, monkeypatch):
+    from backend.schemas import ItemUpdate
+
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="Scene"))
+    repo.stage_result(job.id, png_bytes(), "generated.png")
+    target = None
+
+    def concurrent_edit(_job_id, image_id, _token, *, new_item_request_hash):
+        nonlocal target
+        assert len(new_item_request_hash) == 64
+        target = repo.items.get_image(image_id).item_id
+        repo.items.update_item(target, ItemUpdate(title="Renamed from a different tab"))
+        raise RuntimeError("Simulated save failure")
+
+    monkeypatch.setattr(repo, "_finalize_acceptance", concurrent_edit)
+    with pytest.raises(RuntimeError, match="Simulated save failure"):
+        repo.accept_result_as_new_item(job.id)
+    assert target is not None
+    card = repo.items.get_item(target)
+    assert card.title == "Renamed from a different tab"
+    assert len(card.images) == 1
+    assert (tmp_path / "library" / card.images[0].original_path).is_file()
+    assert repo.get_job(job.id).status == "succeeded"
+    monkeypatch.undo()
+    recovered = repo.accept_result_as_new_item(job.id)
+    assert recovered.item.id == card.id
+    assert len(recovered.item.images) == 1
+    assert recovered.item.title == card.title
+
+
+def test_prompt_change_during_source_attachment_cannot_commit(tmp_path, monkeypatch):
+    from backend.schemas import ItemUpdate
+
+    repo = GenerationJobRepository(tmp_path / "library")
+    source = repo.items.create_item(ItemCreate(
+        title="Source", prompts=[PromptIn(language="en", text="Original", is_original=True)],
+    ))
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=source.id, prompt_text="Original", prompt_language="en",
+    ))
+    repo.stage_result(job.id, png_bytes("purple"), "matching.png", {})
+    finish = repo._finalize_acceptance
+
+    def change_source_before_final_commit(*args, **kwargs):
+        repo.items.update_item(source.id, ItemUpdate(prompts=[
+            PromptIn(language="en", text="Revised in another tab", is_original=True),
+        ]))
+        return finish(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "_finalize_acceptance", change_source_before_final_commit)
+    with pytest.raises(GenerationJobConflict, match="no longer matches"):
+        repo.accept_result(job.id, require_matching_prompt=True)
+
+    current = repo.items.get_item(source.id)
+    assert current.prompts[0].text == "Revised in another tab"
+    assert current.images == []
+    assert repo.get_job(job.id).status == "succeeded"
+    monkeypatch.setattr(repo, "_finalize_acceptance", finish)
+    saved = repo.accept_result_as_new_item(job.id)
+    assert saved.item.id != source.id
+    assert saved.item.prompts[0].text == "Original"
+
+
+def test_strict_source_attachment_checks_effective_prompt_but_explicit_attachment_still_works(tmp_path):
+    c = client(tmp_path)
+    repo = GenerationJobRepository(tmp_path / "library")
+    source = repo.items.create_item(ItemCreate(
+        title="Source", prompts=[PromptIn(language="en", text="Original", is_original=True)],
+    ))
+    different = repo.create_job(GenerationJobCreate(
+        source_item_id=source.id, prompt_text="Original", edited_prompt_text="Different scene", prompt_language="en",
+    ))
+    repo.stage_result(different.id, png_bytes("red"), "different.png", {})
+    rejected = c.post(f"/api/generation-jobs/{different.id}/accept?require_matching_prompt=true")
+    assert rejected.status_code == 409
+    assert repo.get_job(different.id).status == "succeeded"
+    assert not repo.items.get_item(source.id).images
+    explicit = c.post(f"/api/generation-jobs/{different.id}/accept-into-item", json={"item_id": source.id})
+    assert explicit.status_code == 200
+    assert explicit.json()["item"]["prompts"][0]["text"] == "Original"
+
+    matching = repo.create_job(GenerationJobCreate(
+        source_item_id=source.id, prompt_text="Original", prompt_language="en",
+    ))
+    repo.stage_result(matching.id, png_bytes("blue"), "matching.png", {})
+    assert c.post(f"/api/generation-jobs/{matching.id}/accept?require_matching_prompt=true").status_code == 200
 
 
 def test_accept_as_new_retry_does_not_recreate_deleted_target(tmp_path):
@@ -2028,13 +2389,16 @@ def test_stage_result_cannot_replace_result_during_acceptance(tmp_path, monkeypa
     )
 
 
-def test_stage_result_rejects_truncated_image_before_marking_job_succeeded(tmp_path):
+@pytest.mark.parametrize("file_type,missing", [("PNG", 12), ("JPEG", 2), ("JPEG", 100)])
+def test_stage_result_rejects_truncated_image_before_marking_job_succeeded(tmp_path, file_type, missing):
     repo = GenerationJobRepository(tmp_path / "library")
     job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="truncated result"))
-    truncated = png_bytes("blue")[:-12]
+    source = BytesIO()
+    Image.new("RGB", (128, 128), "blue").save(source, file_type)
+    truncated = source.getvalue()[:-missing]
 
     with pytest.raises(GenerationJobConflict, match="invalid"):
-        repo.stage_result(job.id, truncated, "truncated.png")
+        repo.stage_result(job.id, truncated, f"truncated.{file_type.lower()}")
 
     current = repo.get_job(job.id)
     assert current.status == "queued"
@@ -2179,6 +2543,174 @@ def test_accept_lease_loss_during_store_cleans_losing_claim_side_effects(tmp_pat
     assert not originals.exists() or not any(path.is_file() for path in originals.rglob("*"))
 
 
+@pytest.mark.parametrize("copied", [False, True])
+def test_missing_interrupted_card_is_not_recreated_or_redirected(tmp_path, monkeypatch, copied):
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="interrupted card"))
+    repo.stage_result(job.id, png_bytes(), "generated.png")
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_append_claimed_result", lambda *a, **kw: (_ for _ in ()).throw(SimulatedCrash()))
+        with pytest.raises(SimulatedCrash):
+            repo.accept_result_as_new_item(job.id)
+    metadata = repo.get_job(job.id).metadata
+    card_id = metadata["_generation_accept_artifacts"]["item_id"]
+    card = repo.items.delete_item(card_id)
+    if copied:
+        other = repo.items.create_item(ItemCreate(title="Independent", prompts=card.prompts))
+    metadata["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat()
+    with connect(library) as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(metadata), job.id))
+    for _ in range(2):
+        with pytest.raises(GenerationJobConflict, match="target item"):
+            repo.accept_result_as_new_item(job.id)
+        assert repo.get_job(job.id).status == "succeeded"
+        assert repo.items.list_items().total == int(copied)
+        if copied:
+            assert repo.items.get_item(other.id).images == []
+
+
+def test_fresh_save_ignores_copied_prompt_provenance(tmp_path):
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="new result"))
+    repo.stage_result(job.id, png_bytes(), "generated.png")
+    other = repo.items.create_item(ItemCreate(title="Independent", prompts=[PromptIn(
+        language="en", text="copied", is_original=True, provenance={"source_generation_job_id": job.id},
+    )]))
+    accepted = repo.accept_result_as_new_item(job.id)
+    assert accepted.item.id != other.id
+    assert repo.items.get_item(other.id).images == []
+
+
+@pytest.mark.parametrize("phase", ["before_journal", "no_image", "result_only", "one_reference", "complete"])
+def test_resume_v012_save_preserves_reference_progress(tmp_path, monkeypatch, phase):
+    """v0.12.0 always copied inputs, without an include_references flag or a request fingerprint."""
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    inputs = []
+    for color in ("pink", "blue"):
+        source = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text=color))
+        source = repo.stage_result(source.id, png_bytes(color), color + ".png")
+        inputs.append({"result_path": source.result_path, "name": color + ".png"})
+    job = repo.create_job(GenerationJobCreate(
+        provider="manual_upload", prompt_text="old save", parameters={"input_images": inputs},
+    ))
+    repo.stage_result(job.id, png_bytes("indigo"), "generated.png")
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    add = repo.items._append_image
+
+    def stop_after_partial_write(conn, card_id, image):
+        if len(repo.items._get_item(conn, card_id).images) == {"result_only": 1, "one_reference": 2}[phase]:
+            raise SimulatedCrash()
+        return add(conn, card_id, image)
+
+    with monkeypatch.context() as patch:
+        if phase == "complete":
+            patch.setattr(repo, "_finalize_acceptance", lambda *a, **kw: (_ for _ in ()).throw(SimulatedCrash()))
+        elif phase in {"before_journal", "no_image"}:
+            patch.setattr(repo, "_append_claimed_result", lambda *a, **kw: (_ for _ in ()).throw(SimulatedCrash()))
+        else:
+            patch.setattr(repo.items, "_append_image", stop_after_partial_write)
+        with pytest.raises(SimulatedCrash):
+            repo.accept_result_as_new_item(job.id)
+
+    metadata = repo.get_job(job.id).metadata
+    journal = metadata["_generation_accept_artifacts"]
+    metadata["_generation_accept_claim"].pop("atomic")
+    journal.pop("include_references")
+    journal.pop("request_hash")
+    journal.pop("reference_copies", None)
+    assert journal["references_complete"] == (phase == "complete")
+    if phase == "before_journal":
+        metadata.pop("_generation_accept_artifacts")
+    card_id = journal["item_id"]
+    original_ids = {image.id for image in repo.items.get_item(card_id).images}
+    metadata["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat()
+    with connect(library) as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(metadata), job.id))
+    if phase == "complete":
+        # Reference files already copied to the card must not require the original inputs again.
+        monkeypatch.setattr(repo, "_prepare_input_reference_images", lambda *a, **kw: pytest.fail("re-read inputs"))
+    if phase in {"before_journal", "result_only"}:
+        # A failed recovery releases its lease, but the partial card still exists.
+        with monkeypatch.context() as patch:
+            patch.setattr(repo, "_prepare_input_reference_images", lambda *a, **kw: (_ for _ in ()).throw(OSError("offline")))
+            with pytest.raises(OSError, match="offline"):
+                repo.accept_result_as_new_item(job.id)
+        with pytest.raises(GenerationJobConflict, match="interrupted save"):
+            repo.accept_result(job.id, card_id)
+        with pytest.raises(GenerationJobConflict, match="interrupted save"):
+            repo.discard_job(job.id)
+    # Retry under a new monthly storage directory. Existing images and files
+    # from the previous month still belong to this save.
+    monkeypatch.setattr("backend.services.image_store._rel", lambda kind, sha, ext: Path(kind) / "2099" / "12" / (sha + ext))
+    recovered = repo.accept_result_as_new_item(job.id)
+    assert recovered.job.status == "accepted"
+    assert recovered.item.id == card_id
+    assert repo.items.list_items().total == 1
+    assert original_ids <= {image.id for image in recovered.item.images}
+    assert sorted(image.role for image in recovered.item.images) == ["reference_image", "reference_image", "result_image"]
+    assert {(library / image.original_path).read_bytes() for image in recovered.item.images} == {
+        png_bytes(color) for color in ("pink", "blue", "indigo")
+    }
+    if phase in {"result_only", "one_reference", "complete"}:
+        assert len(list((library / "originals" / "2099").rglob("*.png"))) == 3 - len(original_ids)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_interrupted_new_save_never_acknowledges_newer_fields(tmp_path, monkeypatch, legacy):
+    c = client(tmp_path)
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    source = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="reference"))
+    source = repo.stage_result(source.id, png_bytes("pink"), "reference.png")
+    job = repo.create_job(GenerationJobCreate(
+        provider="manual_upload", prompt_text="save recovery",
+        parameters={"input_images": [{"result_path": source.result_path, "name": "reference.png"}]},
+    ))
+    repo.stage_result(job.id, png_bytes("indigo"), "generated.png")
+    original = {"title": "Saved before interruption", "include_reference_images": False}
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_finalize_acceptance", lambda *a, **kw: (_ for _ in ()).throw(SimulatedCrash()))
+        with pytest.raises(SimulatedCrash):
+            repo.accept_result_as_new_item(job.id, GenerationJobAcceptAsNewItemRequest(**original))
+
+    metadata = repo.get_job(job.id).metadata
+    card_id = metadata["_generation_accept_artifacts"]["item_id"]
+    if legacy:
+        metadata.pop("_generation_accept_artifacts")
+        metadata["_generation_accept_claim"].pop("atomic")
+    metadata["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat()
+    with connect(library) as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(metadata), job.id))
+        conn.commit()
+    assert c.patch(f"/api/items/{card_id}", json={"notes": "Other tab"}).status_code == 200
+    endpoint = f"/api/generation-jobs/{job.id}/accept-as-new-item"
+    for _ in range(2):
+        attempt = c.post(endpoint, json={"title": "Edited later", "include_reference_images": True})
+        assert attempt.status_code == 409
+        assert attempt.headers["X-Library-Conflict"] == "generation-save-changed"
+    assert repo.get_job(job.id).status == "accepted"
+    card = repo.items.get_item(card_id)
+    assert card.title == original["title"]
+    assert card.notes == "Other tab"
+    assert [image.role for image in card.images] == ["result_image"]
+    assert repo.items.list_items().total == 1
+    replay = c.post(endpoint, json=original)
+    assert replay.status_code == (409 if legacy else 200)
+
+
 def test_accept_as_new_reuses_item_and_image_after_crash_before_finalize(tmp_path, monkeypatch):
     repo = GenerationJobRepository(tmp_path / "library")
     source = repo.items.create_item(ItemCreate(title="Crash source", prompts=[PromptIn(language="en", text="source", is_original=True)]))
@@ -2213,7 +2745,9 @@ def test_accept_as_new_reuses_item_and_image_after_crash_before_finalize(tmp_pat
     assert accepted.item.id != source.id
     assert repo.items.list_items(limit=10).total == 2
     assert len(accepted.item.images) == 1
-    assert not any(key.startswith("_generation_accept_") and key != "_generation_accept_mode" for key in accepted.job.metadata)
+    # No request fingerprint survives in a legacy save. Do not backfill one
+    # from the later request as it may describe different edits.
+    assert {key for key in accepted.job.metadata if key.startswith("_generation_accept_")} == {"_generation_accept_mode"}
 
 
 def test_stale_timestamped_accept_claim_is_recovered_for_discard_and_retry(tmp_path):
@@ -2257,7 +2791,367 @@ def test_stale_timestamped_accept_claim_is_recovered_for_discard(tmp_path):
     assert discarded.status == "discarded"
 
 
-def test_stale_acceptance_artifacts_must_resume_before_discard(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retry", [False, True])
+def test_discard_rechecks_a_save_journal_written_after_preflight(tmp_path, monkeypatch, retry):
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="save while discarding"))
+    staged = repo.stage_result(job.id, png_bytes(), "generated.png")
+    eligible = repo._result_path_is_discardable
+
+    class Crash(BaseException):
+        pass
+
+    def interrupt(*args, **kwargs):
+        raise Crash()
+
+    def concurrent_save(record):
+        assert eligible(record)
+        other = GenerationJobRepository(library)
+        monkeypatch.setattr(other, "_finalize_acceptance", interrupt)
+        with pytest.raises(Crash):
+            other.accept_result_as_new_item(job.id)
+        claim = other.get_job(job.id).metadata["_generation_accept_claim"]
+        other._release_acceptance(job.id, claim["token"])
+        return True
+
+    monkeypatch.setattr(repo, "_result_path_is_discardable", concurrent_save)
+    with pytest.raises(GenerationJobConflict, match="interrupted save"):
+        (repo.discard_and_retry_job if retry else repo.discard_job)(job.id)
+    assert repo.get_job(job.id).status == "succeeded"
+    assert (library / staged.result_path).read_bytes() == png_bytes()
+    assert repo.accept_result_as_new_item(job.id).job.status == "accepted"
+    assert repo.items.list_items().total == 1
+
+
+def test_failed_save_preserves_the_only_result_chosen_in_another_tab(tmp_path, monkeypatch):
+    repo = GenerationJobRepository(tmp_path / "library")
+    first = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="first"))
+    repo.stage_result(first.id, png_bytes("red"), "first.png")
+    card = repo.accept_result_as_new_item(first.id).item
+    second = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="second"))
+    repo.stage_result(second.id, png_bytes("green"), "second.png")
+
+    def reclassify_then_fail(_job_id, image_id, _token, **kwargs):
+        repo.items.update_images(card.id, ItemImagesUpdate(images=[
+            ItemImageUpdate(id=card.images[0].id, role="reference_image"),
+            ItemImageUpdate(id=image_id, role="result_image"),
+        ]))
+        raise RuntimeError("late failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_finalize_acceptance", reclassify_then_fail)
+        with pytest.raises(RuntimeError, match="late failure"):
+            repo.accept_result(second.id, card.id)
+    current = repo.items.get_item(card.id)
+    pending = repo.get_job(second.id).metadata["_generation_accept_artifacts"]["result_image_id"]
+    assert {im.id: im.role for im in current.images} == {card.images[0].id: "reference_image", pending: "result_image"}
+    assert repo.accept_result(second.id, card.id).job.accepted_image_id == pending
+    saved = repo.items.get_item(card.id)
+    assert [(im.id, im.role, im.file_sha256) for im in saved.images] == [
+        (im.id, im.role, im.file_sha256) for im in current.images
+    ]
+
+
+def test_existing_save_resume_does_not_restore_removed_complete_reference(tmp_path, monkeypatch):
+    repo = GenerationJobRepository(tmp_path / "library")
+    card = repo.items.create_item(ItemCreate(title="Card", prompts=[PromptIn(language="en", text="first")]))
+    reference = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="input"))
+    stored = repo.stage_result(reference.id, png_bytes("red"), "input.png")
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=card.id, provider="manual_upload", prompt_text="output",
+        parameters={"input_images": [{"result_path": stored.result_path, "name": "input.png"}]},
+    ))
+    repo.stage_result(job.id, png_bytes("blue"), "output.png")
+
+    class Crash(BaseException):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_finalize_acceptance", lambda *a, **k: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            repo.accept_result(job.id)
+    result, copied = repo.items.get_item(card.id).images
+    assert copied.role == "reference_image"
+    repo.items.update_images(card.id, ItemImagesUpdate(images=[ItemImageUpdate(id=result.id)]))
+    monkeypatch.setattr("backend.services.generation_jobs.ACCEPT_CLAIM_LEASE_AFTER", timedelta(0))
+    monkeypatch.setattr(repo, "_prepare_input_reference_images", lambda *a, **k: pytest.fail("already copied"))
+    recovered = repo.accept_result(job.id)
+    assert recovered.job.accepted_image_id == result.id
+    assert [im.id for im in recovered.item.images] == [result.id]
+
+
+@pytest.mark.parametrize("new_card", [False, True])
+def test_reference_progress_survives_crash_and_user_deletion(tmp_path, monkeypatch, new_card):
+    repo = GenerationJobRepository(tmp_path / "library")
+    card = repo.items.create_item(ItemCreate(title="Original", prompts=[PromptIn(language="en", text="first")]))
+    inputs = []
+    for color in ("red", "blue"):
+        ref = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text=color))
+        stored = repo.stage_result(ref.id, png_bytes(color), color + ".png")
+        inputs.append({"result_path": stored.result_path, "name": color + ".png"})
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=card.id, provider="manual_upload", prompt_text="both", parameters={"input_images": inputs},
+    ))
+    repo.stage_result(job.id, png_bytes("green"), "green.png")
+    save = repo.accept_result_as_new_item if new_card else repo.accept_result
+    append = repo.items._append_image
+
+    class Crash(BaseException):
+        pass
+
+    def stop_at_second(conn, item_id, image):
+        if len(repo.items._get_item(conn, item_id).images) == 2:
+            raise Crash()
+        return append(conn, item_id, image)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo.items, "_append_image", stop_at_second)
+        with pytest.raises(Crash):
+            save(job.id)
+    journal = repo.get_job(job.id).metadata["_generation_accept_artifacts"]
+    result, first = repo.items.get_item(journal["item_id"]).images
+    assert journal["reference_copies"] == {"0": {"image_id": first.id, "sha256": first.file_sha256}}
+    assert not journal["references_complete"]
+    repo.items.update_images(result.item_id, ItemImagesUpdate(images=[ItemImageUpdate(id=result.id)]))
+    monkeypatch.setattr("backend.services.generation_jobs.ACCEPT_CLAIM_LEASE_AFTER", timedelta(0))
+    recovered = save(job.id)
+    assert recovered.job.accepted_image_id == result.id
+    assert [(tmp_path / "library" / im.original_path).read_bytes() for im in recovered.item.images] == [
+        png_bytes("green"), png_bytes("blue"),
+    ]
+
+
+@pytest.mark.parametrize("origin", ["same_item", "legacy_same_item", "same_bytes", "duplicate"])
+def test_reused_input_is_not_reintroduced_after_user_removal(tmp_path, monkeypatch, origin):
+    c = client(tmp_path)
+    target = create_source_item(c)["id"]
+    repo = GenerationJobRepository(tmp_path / "library")
+
+    def staged(color):
+        ref = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text=color))
+        stored = repo.stage_result(ref.id, png_bytes(color), color + ".png")
+        return {"result_path": stored.result_path, "name": color + ".png"}
+
+    first = staged("red")
+    if origin != "duplicate":
+        reused = c.post(
+            f"/api/items/{target}/images",
+            files={"file": ("existing.png", png_bytes("red"), "image/png")},
+            data={"role": "reference_image"},
+        ).json()
+        if origin == "legacy_same_item":
+            with connect(tmp_path / "library") as conn:
+                conn.execute("UPDATE images SET file_sha256=NULL WHERE id=?", (reused["id"],))
+                conn.commit()
+        if origin in {"same_item", "legacy_same_item"}:
+            first = {"source": "library", "image_id": reused["id"], "name": "existing.png"}
+    inputs = [first, staged("red" if origin == "duplicate" else "blue")]
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=target, provider="manual_upload", prompt_text="two inputs", parameters={"input_images": inputs},
+    ))
+    repo.stage_result(job.id, png_bytes("green"), "green.png")
+
+    def remove_reference():
+        result, = [im for im in repo.items.get_item(target).images if im.role == "result_image"]
+        repo.items.update_images(target, ItemImagesUpdate(images=[ItemImageUpdate(id=result.id)]))
+        return result
+
+    if origin == "duplicate":
+        # Remove the first copy between inputs without interrupting the claim.
+        store = repo._store_input_reference_images
+
+        def remove_between_inputs(prepared, *args, **kwargs):
+            def inputs_in_order():
+                yield prepared[0]
+                remove_reference()
+                yield from prepared[1:]
+            return store(inputs_in_order(), *args, **kwargs)
+
+        monkeypatch.setattr(repo, "_store_input_reference_images", remove_between_inputs)
+        assert [im.role for im in repo.accept_result(job.id).item.images] == ["result_image"]
+        return
+
+    class Crash(BaseException):
+        pass
+
+    append = repo.items._append_image
+
+    def interrupt_next_copy(conn, item_id, image):
+        if image.role == "reference_image":
+            raise Crash()
+        return append(conn, item_id, image)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo.items, "_append_image", interrupt_next_copy)
+        with pytest.raises(Crash):
+            repo.accept_result(job.id)
+    if origin == "legacy_same_item":
+        assert repo.items.get_image(reused["id"]).file_sha256 is None
+    result = remove_reference()
+    monkeypatch.setattr("backend.services.generation_jobs.ACCEPT_CLAIM_LEASE_AFTER", timedelta(0))
+    recovered = repo.accept_result(job.id)
+    assert recovered.job.accepted_image_id == result.id
+    assert [(tmp_path / "library" / im.original_path).read_bytes() for im in recovered.item.images] == [
+        png_bytes("green"), png_bytes("blue"),
+    ]
+
+
+@pytest.mark.parametrize("after", ["discard", "discard_retry", "retry_save"])
+def test_late_worker_cannot_undo_a_user_edit_or_lose_its_receipt(tmp_path, monkeypatch, after):
+    library = tmp_path / "library"
+    c = client(tmp_path)
+    target = create_source_item(c)["id"]
+    other = create_source_item(c)["id"]
+    original = c.post(
+        f"/api/items/{target}/images",
+        files={"file": ("original.png", png_bytes("black"), "image/png")},
+        data={"role": "result_image"},
+    ).json()
+    external = c.post(
+        f"/api/items/{other}/images",
+        files={"file": ("external.png", png_bytes("purple"), "image/png")},
+        data={"role": "reference_image"},
+    ).json()
+    repo = GenerationJobRepository(library)
+    job = repo.create_job(GenerationJobCreate(
+        source_item_id=target, provider="manual_upload", prompt_text="copy the reference",
+        parameters={"input_images": [{"source": "library", "image_id": external["id"], "name": "other"}]},
+    ))
+    repo.stage_result(job.id, png_bytes("green"), "green.png")
+    finalize = repo._finalize_acceptance
+    ready, resume = Event(), Event()
+
+    def pause(*args, **kwargs):
+        ready.set()
+        assert resume.wait(10)
+        return finalize(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "_finalize_acceptance", pause)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(repo.accept_result, job.id)
+        try:
+            assert ready.wait(10)
+            _, result, copied = repo.items.get_item(target).images
+            keep = [ItemImageUpdate(id=copied.id, role="reference_image")]
+            if after != "retry_save":
+                keep.insert(0, ItemImageUpdate(id=result.id, role="reference_image"))
+            keep.insert(0, ItemImageUpdate(id=original["id"]))
+            repo.items.update_images(target, ItemImagesUpdate(images=keep))
+            snapshot = repo.items.get_item(target)
+            if after != "retry_save":
+                monkeypatch.setattr("backend.services.generation_jobs.ACCEPT_CLAIM_LEASE_AFTER", timedelta(0))
+                if after == "discard_retry":
+                    repo.discard_and_retry_job(job.id)
+                else:
+                    repo.discard_job(job.id)
+        finally:
+            resume.set()
+        with pytest.raises(GenerationJobConflict):
+            pending.result()
+    if after == "retry_save":
+        response = c.post(f"/api/generation-jobs/{job.id}/accept")
+        assert response.status_code == 409
+        assert response.headers["X-Library-Conflict"] == "generation-save-target-lost"
+        repo.discard_job(job.id)
+    assert repo.get_job(job.id).status == "discarded"
+    assert repo.items.get_item(target) == snapshot
+    assert (library / copied.original_path).read_bytes() == png_bytes("purple")
+
+
+@pytest.mark.parametrize("extra", [
+    {}, {"request_hash": {"not": "a hash"}}, {"result_image_id": []},
+    {"result_image_id": ""}, {"request_hash": "wrong"}, {"image_ids": ["unexpected"]},
+])
+def test_discard_only_recognizes_known_deleted_partial_card(tmp_path, extra):
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="partial card"))
+    repo.stage_result(job.id, png_bytes("gold"), "result.png")
+    card = repo.items.create_item(ItemCreate(title="draft", prompts=[PromptIn(language="en", text="test")]))
+    meta = repo.get_job(job.id).metadata
+    meta["_generation_accept_artifacts"] = {
+        "mode": "new_item", "item_id": card.id, "image_ids": [], "references_complete": False, **extra,
+    }
+    with connect(tmp_path / "library") as conn:
+        conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(meta), job.id))
+    with pytest.raises(GenerationJobConflict):
+        repo.discard_job(job.id)
+    repo.items.delete_item(card.id)
+    if extra:
+        with pytest.raises(GenerationJobConflict):
+            repo.discard_job(job.id)
+    else:
+        assert repo.discard_job(job.id).status == "discarded"
+
+
+@pytest.mark.parametrize("change", ["deleted", "removed", "reference"])
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("released", [False, True])
+def test_discard_lost_interrupted_save_preserves_library(tmp_path, monkeypatch, change, retry, released):
+    library = tmp_path / "library"
+    c = client(tmp_path)
+    repo = GenerationJobRepository(library)
+    # A different result with identical bytes must never be borrowed or removed.
+    first = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="keep"))
+    repo.stage_result(first.id, png_bytes(), "first.png")
+    target = repo.accept_result_as_new_item(first.id).item
+    original = target.images[0]
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="second"))
+    repo.stage_result(job.id, png_bytes(), "second.png")
+
+    class Crash(BaseException):
+        pass
+
+    def crash(*args, **kwargs):
+        raise Crash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_finalize_acceptance", crash)
+        with pytest.raises(Crash):
+            if change == "deleted":
+                repo.accept_result_as_new_item(job.id)
+            else:
+                repo.accept_result(job.id, target.id)
+    saved = repo.get_job(job.id)
+    meta = saved.metadata
+    journal = meta["_generation_accept_artifacts"]
+    if change == "deleted":
+        repo.items.delete_item(journal["item_id"])
+    else:
+        keep = [ItemImageUpdate(id=original.id)]
+        if change == "reference":
+            keep.append(ItemImageUpdate(id=journal["result_image_id"], role="reference_image"))
+        repo.items.update_images(target.id, ItemImagesUpdate(images=keep))
+    endpoint = f"/api/generation-jobs/{job.id}"
+    action = endpoint + ("/discard-and-retry" if retry else "/discard")
+    assert c.post(action).status_code == 409  # A writer still owns the result.
+    if released:
+        repo._release_acceptance(job.id, meta["_generation_accept_claim"]["token"])
+    else:
+        meta["_generation_accept_claim_at"] = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
+        with connect(library) as conn:
+            conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?", (json.dumps(meta), job.id))
+
+    before = repo.items.get_item(target.id)
+    attempt = c.post(endpoint + "/accept-as-new-item", json={})
+    assert attempt.status_code == 409
+    assert attempt.headers["X-Library-Conflict"] == "generation-save-target-lost"
+    assert (library / saved.result_path).read_bytes() == png_bytes()
+    response = c.post(action)
+    assert response.status_code == 200, response.text
+    result = repo.get_job(job.id)
+    assert result.status == "discarded"
+    assert all(not key.startswith("_generation_accept_") for key in result.metadata)
+    assert repo.items.get_item(target.id) == before
+    assert repo.items.list_items().total == 1
+    assert all((library / image.original_path).read_bytes() == png_bytes() for image in before.images)
+    with connect(library) as conn:
+        assert conn.execute("SELECT count(*) FROM generation_jobs WHERE status='queued'").fetchone()[0] == int(retry)
+    assert c.post(action).status_code == 409
+
+
+@pytest.mark.parametrize("as_new", [False, True])
+def test_stale_acceptance_artifacts_must_resume_before_discard(tmp_path, monkeypatch, as_new):
     library = tmp_path / "library"
     repo = GenerationJobRepository(library)
     source = repo.items.create_item(
@@ -2271,6 +3165,7 @@ def test_stale_acceptance_artifacts_must_resume_before_discard(tmp_path, monkeyp
     class SimulatedCrash(BaseException):
         pass
 
+    accept = repo.accept_result_as_new_item if as_new else repo.accept_result
     finalize = repo._finalize_acceptance
 
     def crash_before_finalize(*_args, **_kwargs):
@@ -2278,7 +3173,7 @@ def test_stale_acceptance_artifacts_must_resume_before_discard(tmp_path, monkeyp
 
     monkeypatch.setattr(repo, "_finalize_acceptance", crash_before_finalize)
     with pytest.raises(SimulatedCrash):
-        repo.accept_result(job.id)
+        accept(job.id)
 
     crashed = repo.get_job(job.id)
     assert crashed.metadata.get("_generation_accept_artifacts")
@@ -2298,9 +3193,12 @@ def test_stale_acceptance_artifacts_must_resume_before_discard(tmp_path, monkeyp
         repo.discard_and_retry_job(job.id)
 
     monkeypatch.setattr(repo, "_finalize_acceptance", finalize)
-    accepted = repo.accept_result(job.id)
+    monkeypatch.setattr("backend.services.generation_jobs.prepare_image",
+                        lambda *args: pytest.fail("Recovery must not re-encode a journaled result"))
+    accepted = accept(job.id)
     assert accepted.job.status == "accepted"
-    assert len(repo.items.get_item(source.id).images) == 1
+    assert (accepted.item.id != source.id) is as_new
+    assert len(repo.items.get_item(accepted.item.id).images) == 1
 
 
 def test_stale_new_item_without_artifact_marker_must_resume_before_discard(tmp_path, monkeypatch):
@@ -2327,10 +3225,13 @@ def test_stale_new_item_without_artifact_marker_must_resume_before_discard(tmp_p
         repo.accept_result_as_new_item(job.id)
 
     crashed = repo.get_job(job.id)
-    assert crashed.metadata.get("_generation_accept_artifacts") is None
     assert repo.items.list_items(limit=10).total == 2
     stale_at = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     stale_metadata = dict(crashed.metadata)
+    # New versions persist the marker and item together. Simulate the old
+    # crash window where only prompt provenance was available.
+    assert stale_metadata.pop("_generation_accept_artifacts")["request_hash"]
+    stale_metadata["_generation_accept_claim"].pop("atomic")
     stale_metadata["_generation_accept_claim_at"] = stale_at
     with connect(library) as conn:
         conn.execute(
@@ -2375,10 +3276,12 @@ def test_stale_existing_item_without_artifact_marker_must_resume_before_discard(
         repo.accept_result(job.id)
 
     crashed = repo.get_job(job.id)
-    assert crashed.metadata.get("_generation_accept_artifacts") is None
     assert len(repo.items.get_item(source.id).images) == 1
     stale_at = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     stale_metadata = dict(crashed.metadata)
+    # Simulate the v0.12.0 gap before the first marker. Current writes are atomic.
+    assert stale_metadata.pop("_generation_accept_artifacts")["result_image_id"] == repo.items.get_item(source.id).images[0].id
+    stale_metadata["_generation_accept_claim"].pop("atomic")
     stale_metadata["_generation_accept_claim_at"] = stale_at
     with connect(library) as conn:
         conn.execute(
@@ -2479,6 +3382,7 @@ def test_stage_result_sanitizes_provider_metadata_before_storage_and_api_output(
     expected = {
         "provider_request_id": "req_safe",
         "auth_mode": "codex_oauth_native",
+        "generation_route": "upload",
         "nested": {"safe": "kept"},
     }
     assert response.json()["metadata"] == expected
@@ -2526,6 +3430,43 @@ def test_concurrent_failed_retry_creates_one_replacement_and_preserves_batch_fie
             "SELECT COUNT(*) FROM generation_jobs WHERE metadata LIKE ?",
             (f'%"retry_of_generation_job_id": "{job.id}"%',),
         ).fetchone()[0] == 1
+
+
+def test_discard_retry_in_progress_cannot_be_resumed_by_another_request(tmp_path, monkeypatch):
+    library = tmp_path / "library"
+    repo = GenerationJobRepository(library)
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="retry once"))
+    staged = repo.stage_result(job.id, png_bytes(), "source.png")
+    independent = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="another result"))
+    repo.stage_result(independent.id, png_bytes("blue"), "other.png")
+    started, release = Event(), Event()
+    unlink = Path.unlink
+
+    def pause_first_removal(path, *args, **kwargs):
+        if path == library / staged.result_path and not started.is_set():
+            started.set()
+            assert release.wait(10)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", pause_first_removal)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        owner = pool.submit(repo.discard_and_retry_job, job.id)
+        try:
+            assert started.wait(10)
+            other = GenerationJobRepository(library)
+            with pytest.raises(GenerationJobConflict):
+                other.discard_and_retry_job(job.id)
+            with pytest.raises(GenerationJobConflict):
+                other.discard_job(job.id)
+            assert other.resume_pending_discard_repairs() == []
+            assert other.discard_job(independent.id).status == "discarded"
+            assert (library / staged.result_path).is_file()
+        finally:
+            release.set()
+        result = owner.result()
+
+    assert result.discarded_job.metadata["retried_by_generation_job_id"] == result.retry_job.id
+    assert not (library / staged.result_path).exists()
 
 
 def test_concurrent_discard_retry_creates_one_replacement_and_preserves_batch_fields(tmp_path):
@@ -2759,6 +3700,83 @@ def test_app_startup_marks_interrupted_running_jobs_failed_and_drains_queued(tmp
     }
 
 
+def test_local_edit_wait_is_opt_in_and_reads_the_persisted_result(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.services import generation_queue
+
+    c = client(tmp_path)
+    library = (tmp_path / "library").resolve()
+    repo = GenerationJobRepository(library)
+    seed = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="source"))
+    source = repo.stage_result(seed.id, png_bytes(), "source.png")
+    job = repo.create_job(GenerationJobCreate(
+        provider="openai_codex_oauth_native", prompt_text="resize",
+        parameters={"image_edit": {"mode": "resize", "width": 12, "height": 8},
+                    "input_images": [{"source": "generated", "result_path": source.result_path}]},
+    ))
+    url = f"/api/generation-jobs/{job.id}"
+    started, release, watched = Event(), Event(), Event()
+
+    class LocalEdit:
+        def run_job(self, path, job_id):
+            repo.mark_running(job_id)
+            started.set()
+            assert release.wait(5)
+            repo.stage_result(job_id, png_bytes(size=(12, 8)), "resized.png")
+
+    monkeypatch.setattr(generation_queue, "_provider_for", lambda _: LocalEdit())
+    generation_queue.enqueue_generation_jobs(library)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert started.wait(5)
+            event = generation_queue._local_edits[library, job.id]
+            wait = event.wait
+
+            def observed_wait(timeout):
+                assert timeout == 1
+                watched.set()
+                return wait(timeout)
+
+            monkeypatch.setattr(event, "wait", observed_wait)
+            generation_queue.wait_for_local_edit(tmp_path / "different", job.id)
+            assert c.get(url).json()["status"] == "running"
+            assert not watched.is_set()
+            result = pool.submit(c.get, url, headers={"Prefer": "wait=1"})
+            assert watched.wait(5)
+            assert not result.done()
+            assert generation_queue._lock.acquire(blocking=False)
+            generation_queue._lock.release()
+        finally:
+            release.set()
+        assert result.result().json()["status"] == "succeeded"
+    assert (library, job.id) not in generation_queue._local_edits
+    assert c.get(url).json()["result_path"] == repo.get_job(job.id).result_path
+
+
+def test_local_edit_wait_is_bounded_and_cannot_hold_the_queue(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore
+    from backend.services import generation_queue
+
+    events = []
+    waiter = BoundedSemaphore(1)
+    event = Event()
+    monkeypatch.setattr(event, "wait", lambda timeout: events.append(timeout))
+    monkeypatch.setattr(generation_queue, "_local_edits", {(tmp_path.resolve(), "active"): event})
+    monkeypatch.setattr(generation_queue, "_edit_waiters", waiter)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with generation_queue._lock:
+            pool.submit(generation_queue.wait_for_local_edit, tmp_path, "active").result(timeout=1)
+    with waiter:
+        generation_queue.wait_for_local_edit(tmp_path, "active")
+    generation_queue.wait_for_local_edit(tmp_path, "other")
+    assert not events
+    generation_queue.wait_for_local_edit(tmp_path, "active")
+    assert events == [1]
+    assert waiter.acquire(blocking=False)
+    waiter.release()
+
+
 def test_generation_queue_runs_at_most_five_native_jobs(tmp_path, monkeypatch):
     from backend.services import generation_queue
 
@@ -2897,8 +3915,9 @@ def test_generation_job_set_rolls_back_rows_and_reference_clones(tmp_path, monke
     repo = GenerationJobRepository(library)
     calls = 0
 
-    def prepare(job_id, parameters):
+    def prepare(job_id, parameters, *, paid=False):
         nonlocal calls
+        assert paid is False
         calls += 1
         job_root = library / "generation-references" / job_id
         job_root.mkdir(parents=True, exist_ok=True)
@@ -3331,6 +4350,43 @@ def test_generation_job_list_includes_all_active_sets_and_paused_providers(tmp_p
     }
     assert all(item.jobs == [] for item in listed.generation_sets)
     assert [state.provider for state in listed.provider_queue_states] == ["openai_codex_oauth_native"]
+
+
+def test_queue_pages_decode_only_visible_jobs_and_keep_active_summaries(tmp_path, monkeypatch):
+    repo = GenerationJobRepository(tmp_path / "library")
+    groups = [
+        repo.create_job_set(GenerationJobCreate(provider="test_provider", prompt_text=f"set {n}"), 3)
+        for n in range(3)
+    ]
+    with connect(repo.library_path) as conn:
+        conn.execute("UPDATE generation_jobs SET created_at='same time'")
+        conn.execute("UPDATE generation_sets SET created_at='same time'")
+        conn.execute("UPDATE generation_jobs SET status='failed' WHERE generation_group_id=?",
+                     (groups[1].generation_group_id,))
+        ordered_ids = [row[0] for row in conn.execute("SELECT id FROM generation_jobs ORDER BY rowid")]
+
+    decoded = []
+    original = repo._record_from_row
+
+    def record(row):
+        decoded.append(row["id"])
+        return original(row)
+
+    monkeypatch.setattr(repo, "_record_from_row", record)
+    page = repo.list_jobs(limit=2, offset=3)
+    assert page.total == 9 and page.status_counts.queued == 6
+    assert [job.id for job in page.jobs] == ordered_ids[3:5]
+    assert [group.generation_group_id for group in page.generation_sets] == [
+        group.generation_group_id for group in groups
+    ]
+    assert [(group.queued, group.failed) for group in page.generation_sets] == [(3, 0), (0, 3), (3, 0)]
+    assert decoded == ordered_ids[3:5]
+    empty = repo.list_jobs(limit=2, offset=20)
+    assert not empty.jobs and empty.total == 9
+    assert [group.generation_group_id for group in empty.generation_sets] == [
+        groups[0].generation_group_id, groups[2].generation_group_id
+    ]
+    assert decoded == ordered_ids[3:5]
 
 
 def test_generation_job_api_preserves_exact_global_status_counts(tmp_path):

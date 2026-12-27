@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from backend import db
 from backend.schemas import GenerationJobCreate, ItemCreate, PromptIn
@@ -92,6 +94,74 @@ def _init_migration_prefix(library: Path, migrations: list[str]) -> None:
             conn.commit()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("option", ["output_path", "backup_dir", "configured"])
+def test_installed_backup_cannot_write_inside_replaceable_app_files(tmp_path, monkeypatch, option):
+    library = _library(tmp_path)
+    prefix = tmp_path / "app"
+    target = prefix / "app" / "versions" / "old" / "save"
+    if option == "configured":
+        monkeypatch.setenv("BACKUP_DIR", str(target))
+    kwargs = {} if option == "configured" else {option: target}
+    with pytest.raises(LibraryArchiveError, match="outside the installation"):
+        backup_library(library, install_prefix=prefix, **kwargs)
+    assert not prefix.exists()
+
+
+def test_backup_redirects_only_legacy_default_and_keeps_older_copies(tmp_path, monkeypatch):
+    library = _library(tmp_path)
+    prefix = tmp_path / "custom app"
+    legacy = prefix / "backups"
+    legacy.mkdir(parents=True)
+    previous = legacy / "previous.tar.gz"
+    previous.write_bytes(b"leave in place")
+    monkeypatch.setenv("BACKUP_DIR", str(legacy))
+    archive = backup_library(library, install_prefix=prefix)
+    assert archive.parent == tmp_path / "custom app.backups"
+    assert previous.read_bytes() == b"leave in place"
+    assert list(legacy.iterdir()) == [previous]
+    verify_backup(archive, library)
+    with pytest.raises(LibraryArchiveError, match="outside the installation"):
+        backup_library(library, legacy / "explicit", install_prefix=prefix)
+    elsewhere = tmp_path / "custom app.backups"
+    saved = backup_library(library, backup_dir=elsewhere, install_prefix=prefix)
+    assert saved.parent == elsewhere
+    verify_backup(saved, library)
+
+
+@pytest.mark.parametrize("marker", ["current", "current-version"])
+@pytest.mark.parametrize("has_env", [True, False])
+def test_backup_avoids_another_installed_app_including_from_source(tmp_path, marker, has_env):
+    library = _library(tmp_path)
+    other = tmp_path / "another installation"
+    (other / "app" / "versions").mkdir(parents=True)
+    (other / "app" / marker).touch()
+    if has_env:
+        (other / ".env").touch()
+    for prefix in (None, tmp_path / "app"):
+        with pytest.raises(LibraryArchiveError, match="outside the installation"):
+            backup_library(library, other / "my copies" / "save", install_prefix=prefix)
+    assert not (other / "my copies").exists()
+
+
+def test_installed_backup_rejects_link_back_into_app(tmp_path):
+    library = _library(tmp_path)
+    prefix = tmp_path / "app"
+    (prefix / "bin").mkdir(parents=True)
+    link = tmp_path / "public"
+    try:
+        link.symlink_to(prefix / "bin", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("requires directory symlinks")
+    paths = [link / "save"]
+    if os.name == "posix":
+        paths.append(link / ".." / "save")
+    for path in paths:
+        with pytest.raises(LibraryArchiveError, match="outside the installation"):
+            backup_library(library, path, install_prefix=prefix)
+    assert not (prefix / "bin" / "save").exists()
+    assert not (prefix / "save").exists()
 
 
 def test_backup_verify_restore_round_trip_and_preserves_original(tmp_path, monkeypatch):
@@ -204,7 +274,8 @@ def test_backup_rejects_embedded_legacy_credential_value(tmp_path):
     assert not output.exists()
 
 
-def test_backup_allows_internal_generation_acceptance_claim(tmp_path):
+@pytest.mark.parametrize("fields", [{}, {"atomic": True}])
+def test_backup_allows_internal_generation_acceptance_claim(tmp_path, fields):
     library = _library(tmp_path)
     repository = GenerationJobRepository(library)
     job = repository.create_job(GenerationJobCreate(prompt_text="acceptance recovery boundary"))
@@ -213,7 +284,7 @@ def test_backup_allows_internal_generation_acceptance_claim(tmp_path):
             "UPDATE generation_jobs SET metadata=? WHERE id=?",
             (
                 json.dumps({
-                    "_generation_accept_claim": {"token": "accept_0123456789abcdef", "mode": "new_item"},
+                    "_generation_accept_claim": {"token": "accept_0123456789abcdef", "mode": "new_item", **fields},
                     "_generation_accept_claim_at": "2026-08-06T00:00:00+00:00",
                     "safe": "kept",
                 }),
@@ -230,6 +301,7 @@ def test_backup_allows_internal_generation_acceptance_claim(tmp_path):
     [
         {"token": "credential-canary", "mode": "new_item"},
         {"token": "accept_0123456789abcdef", "mode": "unsafe_mode"},
+        {"token": "accept_0123456789abcdef", "mode": "new_item", "atomic": "credential-canary"},
         {"token": "accept_0123456789abcdef", "mode": "new_item", "secret": "credential-canary"},
     ],
 )
@@ -816,6 +888,44 @@ def test_restore_can_publish_to_a_missing_fresh_library_path(tmp_path):
     assert library_archives.LAST_PRESERVED_PATH is None
 
 
+def test_pending_import_requires_original_when_no_staging_path(tmp_path):
+    library, draft_id, _, _ = _pending_repository_import(tmp_path)
+    with db.connect(library) as connection:
+        connection.execute("UPDATE import_drafts SET media=? WHERE id=?", (
+            json.dumps([{"original_path": "originals/missing.png"}]), draft_id,
+        ))
+    with pytest.raises(library_archives.LibraryArchiveError, match="missing.png"):
+        backup_library(library, tmp_path / "missing-media.tar.gz")
+
+
+def test_restored_create_receipt_preserves_original_item_and_deleted_attachment(tmp_path):
+    from fastapi.testclient import TestClient
+    from backend.main import create_app
+    from io import BytesIO
+    from PIL import Image
+
+    library = tmp_path / "source"
+    c = TestClient(create_app(library_path=library))
+    item_headers = {"Idempotency-Key": "27c863d0-965e-4816-a9fc-71dd7bfadf3f"}
+    upload_headers = {"Idempotency-Key": "fcce4fed-579d-458b-9677-e85038939421"}
+    payload = {"title": "Receipt", "prompts": [{"text": "Public fixture"}]}
+    item = c.post("/api/items", headers=item_headers, json=payload).json()["id"]
+    path = f"/api/items/{item}/images"
+    data = BytesIO()
+    Image.new("RGB", (4, 4), "red").save(data, "PNG")
+    files = {"file": ("test.png", data.getvalue(), "image/png")}
+    keep = c.post(path, files=files).json()["id"]
+    assert c.post(path, files=files, headers=upload_headers).is_success
+    assert c.put(path, json={"images": [{"id": keep}]}).is_success
+    archive = backup_library(library, tmp_path / "receipts.tar.gz")
+    destination = tmp_path / "restored"
+    restore_library(archive, destination, confirm=True)
+    restored = TestClient(create_app(library_path=destination))
+    assert restored.post("/api/items", headers=item_headers, json=payload).json()["id"] == item
+    assert restored.post(path, files=files, headers=upload_headers).status_code == 410
+    assert restored.get("/api/items").json()["total"] == 1
+
+
 def test_known_older_schema_is_migrated_only_in_staging(tmp_path):
     old_library = tmp_path / "old-library"
     _init_migration_prefix(old_library, db.MIGRATIONS[:-1])
@@ -952,3 +1062,133 @@ def test_sqlite_open_failure_is_reported_without_raw_traceback(tmp_path, monkeyp
     monkeypatch.setattr(library_archives.sqlite3, "connect", fail_connect)
     with pytest.raises(LibraryArchiveError, match="Could not validate SQLite database"):
         backup_library(library, tmp_path / "sqlite-failure.tar.gz")
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+@pytest.mark.parametrize("limit", ["MAX_MEMBER_COUNT", "MAX_TOTAL_UNCOMPRESSED_SIZE", "MAX_MANIFEST_BYTES"])
+def test_backup_and_read_limits_agree_including_manifest(tmp_path, monkeypatch, limit, offset):
+    library = _library(tmp_path)
+    baseline = backup_library(library, tmp_path / "baseline.tar.gz")
+    manifest = verify_backup(baseline)
+    with tarfile.open(baseline, "r:gz") as tar:
+        minimums = {
+            "MAX_MEMBER_COUNT": len(tar.getmembers()),
+            "MAX_TOTAL_UNCOMPRESSED_SIZE": sum(member.size for member in tar.getmembers()),
+            "MAX_MANIFEST_BYTES": tar.getmember("manifest.json").size,
+        }
+    monkeypatch.setattr(library_archives, limit, minimums[limit] + offset)
+    archive = tmp_path / "bounded.tar.gz"
+
+    if offset < 0:
+        with pytest.raises(LibraryArchiveError, match="limit"):
+            verify_backup(baseline)
+        with pytest.raises(LibraryArchiveError, match="limit"):
+            backup_library(library, archive)
+        assert not archive.exists()
+    else:
+        assert backup_library(library, archive) == archive
+        assert verify_backup(archive)["total_size"] == manifest["total_size"]
+        restore_library(archive, library, confirm=True)
+        assert (library / "originals" / "nested" / "originals.bin").read_bytes() == b"originals"
+
+
+def _pending_repository_import(tmp_path):
+    from backend.main import create_app
+
+    library = tmp_path / "library"
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    image = repository / "draft.png"
+    Image.new("RGB", (16, 12), "indigo").save(image)
+    (repository / "gallery.md").write_text(
+        "# Sample prompts\n\n## Pending draft\n\n![Draft image](draft.png)\n\n"
+        "```text\nA private test image\n```\n",
+        encoding="utf-8",
+    )
+    c = TestClient(create_app(library_path=library))
+    response = c.post("/api/import-drafts/repository", json={"path": str(repository)})
+    assert response.status_code == 200
+    draft, = response.json()["drafts"]
+    assert draft["status"] == "staged"
+    return library, draft["id"], draft["media"][0]["staged_path"], image.read_bytes()
+
+
+def test_pending_import_media_survives_backup_and_restore(tmp_path):
+    from backend.main import create_app
+
+    library, draft_id, staged_path, original = _pending_repository_import(tmp_path)
+    unrelated = (library / staged_path).with_name("private.json")
+    unrelated.write_text("private unreferenced data", encoding="utf-8")
+    archive = backup_library(library, tmp_path / "pending-import.tar.gz")
+    assert f"library/{staged_path}" in _members(archive)
+    assert f"library/{unrelated.relative_to(library).as_posix()}" not in _members(archive)
+
+    verify_backup(archive)
+    restored = restore_library(archive, tmp_path / "restored", confirm=True)
+    assert (restored / staged_path).read_bytes() == original
+    c = TestClient(create_app(library_path=restored))
+    accepted = c.post(f"/api/import-drafts/{draft_id}/accept")
+    assert accepted.status_code == 200
+    item = accepted.json()["item"]
+    assert len(item["images"]) == 1
+    assert (restored / item["images"][0]["original_path"]).read_bytes() == original
+
+
+def test_verify_rejects_legacy_archive_missing_pending_import_media(tmp_path):
+    library, _, staged_path, _ = _pending_repository_import(tmp_path)
+    backup = backup_library(library, tmp_path / "pending-import.tar.gz")
+    member = f"library/{staged_path}"
+
+    def omit_draft_media(manifest):
+        manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != member]
+        manifest["total_size"] = sum(entry["size"] for entry in manifest["files"])
+
+    broken = _rewrite_archive(
+        backup, tmp_path / "missing-pending-import.tar.gz", manifest_update=omit_draft_media, omit={member}
+    )
+    with pytest.raises(LibraryArchiveError, match="pending import draft media.*Keep the original Library"):
+        verify_backup(broken)
+    with pytest.raises(LibraryArchiveError, match="pending import draft media"):
+        restore_library(broken, library, confirm=True)
+    assert (library / staged_path).is_file()
+
+
+@pytest.mark.parametrize("unreferenced", [False, True])
+def test_verify_rejects_unowned_or_mismatched_pending_import_bytes(tmp_path, unreferenced):
+    library, _, staged_path, _ = _pending_repository_import(tmp_path)
+    backup = backup_library(library, tmp_path / "pending-import.tar.gz")
+    replacement = io.BytesIO()
+    Image.new("RGB", (16, 12), "blue").save(replacement, format="PNG")
+    data = replacement.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    member = f"library/{staged_path}"
+    if unreferenced:
+        member = f"library/{Path(staged_path).parent.as_posix()}/unowned-{digest[:12]}.png"
+
+    def replace_manifest_entry(manifest):
+        manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != member]
+        manifest["files"].append({"path": member, "size": len(data), "sha256": digest})
+        manifest["total_size"] = sum(entry["size"] for entry in manifest["files"])
+
+    tampered = _rewrite_archive(
+        backup, tmp_path / "tampered.tar.gz", manifest_update=replace_manifest_entry, replace={member: data}
+    )
+    message = "no pending import draft reference" if unreferenced else "mismatched pending import draft media"
+    with pytest.raises(LibraryArchiveError, match=message):
+        verify_backup(tampered)
+
+
+def test_backup_rejects_pending_import_staging_symlink(tmp_path):
+    library, _, staged_path, original = _pending_repository_import(tmp_path)
+    external = tmp_path / "external.png"
+    external.write_bytes(original)
+    source = library / staged_path
+    source.unlink()
+    try:
+        source.symlink_to(external)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"file symlinks are unavailable: {exc}")
+
+    with pytest.raises(LibraryArchiveError, match="symlink|reparse"):
+        backup_library(library, tmp_path / "unsafe-staging.tar.gz")
+    assert external.read_bytes() == original

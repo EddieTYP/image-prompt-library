@@ -9,11 +9,10 @@ from backend.services.build_awesome_gpt_image_2_sample_manifest import build_man
 from backend.services.import_sample_bundle import import_sample_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST_DIR = ROOT / "sample-data" / "manifests" / "awesome-gpt-image-2"
 
 
-def test_awesome_gpt_image_2_manifest_is_second_sample_package():
-    manifest = json.loads((MANIFEST_DIR / "zh_hant.json").read_text(encoding="utf-8"))
+def test_awesome_gpt_image_2_manifest_is_second_sample_package(private_catalog):
+    manifest = json.loads((private_catalog / "awesome-gpt-image-2/zh_hant.json").read_text(encoding="utf-8"))
 
     assert manifest["id"] == "awesome-gpt-image-2-v1-zh_hant"
     assert manifest["schema_version"] == 2
@@ -69,8 +68,8 @@ def test_awesome_gpt_image_2_attribution_and_readme_are_documented():
     assert "image-prompt-library-awesome-gpt-image-2-sample-images-v1.zip" in readme
 
 
-def test_awesome_gpt_image_2_manifest_imports_with_sample_bundle(tmp_path: Path):
-    manifest = json.loads((MANIFEST_DIR / "zh_hant.json").read_text(encoding="utf-8"))
+def test_awesome_gpt_image_2_manifest_imports_with_sample_bundle(tmp_path: Path, private_catalog):
+    manifest = json.loads((private_catalog / "awesome-gpt-image-2/zh_hant.json").read_text(encoding="utf-8"))
     selected = manifest["items"][:2]
 
     assets = tmp_path / "assets"
@@ -100,20 +99,20 @@ def test_awesome_gpt_image_2_builder_splits_bilingual_prompt_sections(tmp_path: 
     (gallery / "gallery-part-1.md").write_text("", encoding="utf-8")
     (gallery / "gallery-part-2.md").write_text(
         """
-### 例 192：电商商品展示图
+### 例 192：纸风车说明卡
 
-![未来科技感AI智能眼镜详情页](../data/images/case192.jpg)
+![纸风车组装](../data/images/case192.jpg)
 
-**来源：** [@MrLarus](https://x.com/MrLarus/status/2046544209117634735)
+**来源：** [@Example](https://example.org/art/192)
 
 **提示词：**
 
 ```text
 [中文]
-AI智能眼镜电商详情图
+绘制三种颜色的纸风车
 
 [English]
-AI smart glasses e-commerce detail image
+Draw a paper pinwheel in three colours.
 ```
 """.strip(),
         encoding="utf-8",
@@ -123,9 +122,9 @@ AI smart glasses e-commerce detail image
     item = manifest["items"][0]
     prompts = {prompt["language"]: prompt for prompt in item["prompts"]}
 
-    assert prompts["zh_hans"]["text"] == "AI智能眼镜电商详情图"
-    assert prompts["zh_hant"]["text"] == "AI智慧眼鏡電商詳情圖"
-    assert prompts["en"]["text"] == "AI smart glasses e-commerce detail image"
+    assert prompts["zh_hans"]["text"] == "绘制三种颜色的纸风车"
+    assert prompts["zh_hant"]["text"] == "繪製三種顏色的紙風車"
+    assert prompts["en"]["text"] == "Draw a paper pinwheel in three colours."
     assert "[English]" not in prompts["zh_hans"]["text"]
     assert "[中文]" not in prompts["zh_hant"]["text"]
     assert prompts["zh_hans"]["is_original"] is True

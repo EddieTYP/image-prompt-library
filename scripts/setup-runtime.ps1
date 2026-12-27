@@ -80,8 +80,10 @@ Invoke-PythonChecked -Exe $venvPython -Arguments @("-m", "pip", "install", "--up
 Invoke-PythonChecked -Exe $venvPython -Arguments @("-m", "pip", "install", $AppRoot) -FailureMessage "Could not install Image Prompt Library into the version-local environment."
 $probeLibrary = Join-Path ([IO.Path]::GetTempPath()) ("image-prompt-library-runtime-probe-" + [Guid]::NewGuid().ToString("N"))
 $incomingLibrary = $env:IMAGE_PROMPT_LIBRARY_PATH
+$incomingProbe = $env:IMAGE_PROMPT_LIBRARY_OFFLINE_PROBE
 try {
     $env:IMAGE_PROMPT_LIBRARY_PATH = $probeLibrary
+    $env:IMAGE_PROMPT_LIBRARY_OFFLINE_PROBE = $probeLibrary
     Push-Location -LiteralPath $AppRoot
     try {
         Invoke-PythonChecked -Exe $venvPython -Arguments @("-c", "import backend.main, uvicorn") -FailureMessage "The installed runtime could not import Image Prompt Library."
@@ -89,6 +91,7 @@ try {
         Pop-Location
     }
 } finally {
+    $env:IMAGE_PROMPT_LIBRARY_OFFLINE_PROBE = $incomingProbe
     if ($null -eq $incomingLibrary) { Remove-Item Env:IMAGE_PROMPT_LIBRARY_PATH -ErrorAction SilentlyContinue }
     else { $env:IMAGE_PROMPT_LIBRARY_PATH = $incomingLibrary }
     if (Test-Path -LiteralPath $probeLibrary) { Remove-Item -LiteralPath $probeLibrary -Recurse -Force }

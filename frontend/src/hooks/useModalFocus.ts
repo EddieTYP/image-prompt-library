@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -22,8 +22,22 @@ export function isAvailableFocusTarget(element: HTMLElement | null | undefined) 
   return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0;
 }
 
+// A fast next action (for example "/" after dismissing the detail view)
+// can focus an input before the previous modal's scheduled cleanup runs.
+export function shouldRestoreFocus() {
+  return !(document.activeElement instanceof HTMLElement && isAvailableFocusTarget(document.activeElement));
+}
+
 export function focusFirstAvailable(candidates: Array<HTMLElement | null | undefined>) {
   candidates.find(isAvailableFocusTarget)?.focus({ preventScroll: true });
+}
+
+// WebKit can leave focus on the body after clicking a button. Keep Escape
+// and Tab inside the drawer, without moving focus away from another control.
+export function focusDrawerButton(event: MouseEvent<HTMLElement>) {
+  if (document.activeElement !== document.body || !(event.target instanceof Element)) return;
+  const button = event.target.closest('button');
+  if (button && !button.disabled) button.focus({ preventScroll: true });
 }
 
 function hasActiveModalOutside(
@@ -40,7 +54,7 @@ function hasActiveModalOutside(
 }
 
 export function restoreFocusAfterMotion(element: HTMLElement | null, candidates: Array<HTMLElement | null | undefined>) {
-  const restore = () => focusFirstAvailable(candidates);
+  const restore = () => { if (shouldRestoreFocus()) focusFirstAvailable(candidates); };
   if (!element || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const frame = window.requestAnimationFrame(restore);
     return () => window.cancelAnimationFrame(frame);
@@ -80,19 +94,17 @@ export function useModalFocus<T extends HTMLElement>(
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return undefined;
     const owner = containerRef.current;
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const frame = window.requestAnimationFrame(() => {
-      const container = containerRef.current;
-      const initial = container?.querySelector<HTMLElement>('[data-modal-initial-focus]');
-      const first = container?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (initial || first || container)?.focus({ preventScroll: true });
-    });
+    if (owner && !owner.contains(document.activeElement)) {
+      const initial = owner.querySelector<HTMLElement>('[data-modal-initial-focus]');
+      const first = Array.from(owner.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(isAvailableFocusTarget);
+      focusFirstAvailable([initial, first, owner]);
+    }
 
     return () => {
-      window.cancelAnimationFrame(frame);
       const opener = openerRef.current;
       window.setTimeout(() => {
         const fallbacks = options.fallbackFocusSelector
@@ -105,13 +117,14 @@ export function useModalFocus<T extends HTMLElement>(
         const restoreCandidates = [opener, ...fallbacks, ...secondaryFallbacks, appFallback];
         // A new unrelated modal owns focus. A parent modal containing one of
         // our restore targets is the nested-dialog case and may safely resume.
-        if (hasActiveModalOutside(owner, restoreCandidates)) return;
+        if (!shouldRestoreFocus() || hasActiveModalOutside(owner, restoreCandidates)) return;
         focusFirstAvailable(restoreCandidates);
       }, 0);
     };
   }, [active, options.fallbackFocusSelector, options.secondaryFallbackFocusSelector]);
 
   const handleModalKeyDown = (event: KeyboardEvent<T>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

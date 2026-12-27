@@ -1,14 +1,17 @@
 [CmdletBinding()]
-param([switch]$KeepWorkRoot)
+param([switch]$KeepWorkRoot, [switch]$CheckUserPath)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+if ($CheckUserPath -and $env:RUNNER_ENVIRONMENT -ne "github-hosted") {
+    throw "CheckUserPath requires a disposable GitHub-hosted runner."
+}
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $workName = "image-prompt-library-smoke-" + [Guid]::NewGuid().ToString("N")
 $workRoot = Join-Path $tempRoot $workName
-$prefix = Join-Path $workRoot "App Prefix"
+$prefix = Join-Path $workRoot ("App Prefix " + [char]0x5716 + [char]0x5EAB)
 $library = Join-Path $workRoot "Private Library"
 $releaseBase = Join-Path $workRoot "Local Release Base"
 $packagerSource = Join-Path $workRoot "Packager Source"
@@ -135,9 +138,10 @@ function Assert-Failed {
 }
 
 function Invoke-App {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [string]$ShimPath = (Join-Path $prefix "bin\image-prompt-library.cmd"))
+    $command = "& '" + $ShimPath.Replace("'", "''") + "'"
     $commandArguments = @($Arguments | ForEach-Object { "'" + $_.Replace("'", "''") + "'" })
-    return Invoke-RestrictedCommand -CommandText ("image-prompt-library " + ($commandArguments -join " "))
+    return Invoke-RestrictedCommand -CommandText ($command + " " + ($commandArguments -join " "))
 }
 
 function Invoke-RestrictedCommand {
@@ -194,13 +198,13 @@ function Quote-Bash {
 
 function Copy-PackagerSource {
     New-Item -ItemType Directory -Path $packagerSource | Out-Null
-    foreach ($relative in @("backend", "scripts", "sample-data\manifests", "frontend\dist")) {
+    foreach ($relative in @("backend", "scripts", "sample-data\licenses", "frontend\dist")) {
         $source = Join-Path $repoRoot $relative
         $destination = Join-Path $packagerSource $relative
         New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
         Copy-Item -LiteralPath $source -Destination $destination -Recurse
     }
-    foreach ($relative in @("pyproject.toml", "README.md", "LICENSE", "NOTICE", "SECURITY.md")) {
+    foreach ($relative in @("sample-data\ATTRIBUTION.md", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "SECURITY.md")) {
         Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination (Join-Path $packagerSource $relative)
     }
 }
@@ -235,7 +239,7 @@ function Get-ControlledSourceSha {
     $repo = Quote-Bash (ConvertTo-BashPath $repoRoot)
     $inputs = @(
         "backend", "frontend", "package.json", "package-lock.json", "pyproject.toml",
-        "vite.config.ts", "tsconfig.json", "sample-data/manifests", "scripts",
+        "vite.config.ts", "tsconfig.json", "sample-data/licenses", "sample-data/ATTRIBUTION.md", "scripts",
         "README.md", "LICENSE", "NOTICE", "SECURITY.md"
     )
     $inputArgs = (($inputs | ForEach-Object { Quote-Bash $_ }) -join " ")
@@ -372,13 +376,13 @@ function Invoke-SmokeCleanup {
         if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { return }
         $recordPath = Join-Path $prefix "run\server.json"
         if (Test-Path -LiteralPath $recordPath -PathType Leaf) {
-            $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+            $record = Get-Content -LiteralPath $recordPath -Encoding UTF8 -Raw | ConvertFrom-Json
             $ownedState.Pid = [int]$record.pid
         }
     }
     Invoke-CleanupStep -Errors $errors -Name "owned app state inspection" -Action {
         if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { return }
-        $owned = Invoke-App -Arguments @("internal-owned-runtime")
+        $owned = Invoke-App -ShimPath $shim -Arguments @("internal-owned-runtime")
         if ($owned.ExitCode -ne 0) { throw "internal-owned-runtime exited $($owned.ExitCode): $($owned.Output)" }
         $runtime = $owned.Output | ConvertFrom-Json
         $ownedState.Running = $runtime.running -eq $true
@@ -386,7 +390,7 @@ function Invoke-SmokeCleanup {
     }
     Invoke-CleanupStep -Errors $errors -Name "owned app stop" -Action {
         if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { return }
-        $stopResult = Invoke-App -Arguments @("stop")
+        $stopResult = Invoke-App -ShimPath $shim -Arguments @("stop")
         if ($stopResult.ExitCode -ne 0) { throw "stop exited $($stopResult.ExitCode): $($stopResult.Output)" }
     }
     Invoke-CleanupStep -Errors $errors -Name "owned app termination" -Action {
@@ -401,25 +405,18 @@ function Invoke-SmokeCleanup {
     }
     Invoke-CleanupStep -Errors $errors -Name "owned app post-stop state" -Action {
         if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { return }
-        $owned = Invoke-App -Arguments @("internal-owned-runtime")
+        $owned = Invoke-App -ShimPath $shim -Arguments @("internal-owned-runtime")
         if ($owned.ExitCode -ne 0) { throw "internal-owned-runtime exited $($owned.ExitCode): $($owned.Output)" }
         $runtime = $owned.Output | ConvertFrom-Json
         if ($runtime.running -eq $true) { throw "owned runtime still reports running" }
     }
-    Invoke-CleanupStep -Errors $errors -Name "User PATH restoration" -Action {
-        [Environment]::SetEnvironmentVariable("Path", $originalUserPath, "User")
+    Invoke-CleanupStep -Errors $errors -Name "User PATH verification" -Action {
         $actual = [Environment]::GetEnvironmentVariable("Path", "User")
-        if (-not (Test-ExactString -Actual $actual -Expected $originalUserPath)) { throw "exact User PATH was not restored" }
+        if (-not (Test-ExactString -Actual $actual -Expected $originalUserPath)) { throw "User PATH changed during the smoke test" }
     }
     Invoke-CleanupStep -Errors $errors -Name "process PATH restoration" -Action {
         $env:Path = $originalProcessPath
         if (-not (Test-ExactString -Actual $env:Path -Expected $originalProcessPath)) { throw "exact process PATH was not restored" }
-    }
-    foreach ($name in @("SAMPLE_DATA_MANIFEST", "SAMPLE_DATA_IMAGE_ZIP", "SAMPLE_DATA_IMAGE_ZIP_SHA256", "SAMPLE_DATA_WORK_DIR", "SAMPLE_DATA_IMAGE_DIR", "SAMPLE_DATA_RELEASE_BASE_URL", "SAMPLE_DATA_RELEASE_ASSET_NAME")) {
-        Invoke-CleanupStep -Errors $errors -Name "$name cleanup" -Action {
-            [Environment]::SetEnvironmentVariable($name, $null, "Process")
-            if ($null -ne [Environment]::GetEnvironmentVariable($name, "Process")) { throw "$name was not cleared" }
-        }
     }
     Invoke-CleanupStep -Errors $errors -Name "release override restoration" -Action {
         [Environment]::SetEnvironmentVariable("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", $originalReleaseBase, "Process")
@@ -468,7 +465,29 @@ function Invoke-SmokeCleanup {
 
 $runFailure = $null
 $cleanupErrors = @()
+$testEnvironment = @{
+    IMAGE_PROMPT_LIBRARY_PREFIX = $prefix
+    IMAGE_PROMPT_LIBRARY_PATH = $library
+    IMAGE_PROMPT_LIBRARY_CONFIG_PATH = (Join-Path $workRoot "test-config.json")
+    IMAGE_PROMPT_LIBRARY_AUTH_PATH = (Join-Path $workRoot "test-auth.json")
+    IMAGE_PROMPT_LIBRARY_GROK_AUTH_PATH = (Join-Path $workRoot "test-grok.json")
+    BACKUP_DIR = (Join-Path $workRoot "Test Backups")
+    BACKEND_HOST = "127.0.0.1"
+    BACKEND_PORT = [string]$port
+    SAMPLE_DATA_MANIFEST = $null
+    SAMPLE_DATA_IMAGE_ZIP = $null
+    SAMPLE_DATA_IMAGE_ZIP_SHA256 = $null
+    SAMPLE_DATA_WORK_DIR = $null
+    SAMPLE_DATA_IMAGE_DIR = $null
+    SAMPLE_DATA_RELEASE_BASE_URL = $null
+    SAMPLE_DATA_RELEASE_ASSET_NAME = $null
+}
+$inherited = @{}
 try {
+    foreach ($name in $testEnvironment.Keys) {
+        $inherited[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+        [Environment]::SetEnvironmentVariable($name, $testEnvironment[$name], "Process")
+    }
     Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot "frontend\dist\index.html") -PathType Leaf) "frontend/dist/index.html must exist before packaging."
     New-Item -ItemType Directory -Path $workRoot, $releaseBase, $sampleRoot | Out-Null
     $python = Find-Python
@@ -477,7 +496,7 @@ try {
     $installer = Join-Path $repoRoot "scripts\install.ps1"
 
     $missingPrefix = Join-Path $workRoot "Missing Python Prefix"
-    $missing = Invoke-IsolatedPowerShell -ScriptPath $installer -Arguments @("-Version", $versionA, "-Prefix", $missingPrefix, "-LibraryPath", $library, "-ReleaseBaseUrl", $releaseBase, "-PythonExe", "missing-python.exe", "-NoStart")
+    $missing = Invoke-IsolatedPowerShell -ScriptPath $installer -Arguments @("-Version", $versionA, "-Prefix", $missingPrefix, "-LibraryPath", $library, "-ReleaseBaseUrl", $releaseBase, "-PythonExe", "missing-python.exe", "-NoStart", "-SkipPath")
     Assert-Failed $missing "Missing-Python install"
     Assert-Contains $missing.Output "requires Python 3.10 or newer" "Missing-Python failure must be actionable."
     Assert-True (-not (Test-Path -LiteralPath $missingPrefix)) "Missing-Python install must not create its prefix."
@@ -513,7 +532,9 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $unsafePrefix "app\versions\$versionA"))) "Unsafe tar probe must not publish a version."
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $unsafePrefix "app\versions\escape.txt"))) "Unsafe tar probe must not escape staging."
 
-    $restrictedInstallCommand = "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '" + $installer.Replace("'", "''") + "' -Version '" + $versionA + "' -Prefix '" + $prefix.Replace("'", "''") + "' -LibraryPath '" + $library.Replace("'", "''") + "' -ReleaseBaseUrl '" + $releaseBase.Replace("'", "''") + "' -PythonExe '" + $python.Replace("'", "''") + "' -NoStart; exit `$LASTEXITCODE"
+    $pathOptions = @()
+    if (-not $CheckUserPath) { $pathOptions += "-SkipPath" }
+    $restrictedInstallCommand = "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '" + $installer.Replace("'", "''") + "' -Version '" + $versionA + "' -Prefix '" + $prefix.Replace("'", "''") + "' -LibraryPath '" + $library.Replace("'", "''") + "' -ReleaseBaseUrl '" + $releaseBase.Replace("'", "''") + "' -PythonExe '" + $python.Replace("'", "''") + "' -NoStart $pathOptions; exit `$LASTEXITCODE"
     $install = Invoke-RestrictedCommand -CommandText $restrictedInstallCommand
     Assert-Succeeded $install "Fresh install"
     Assert-Equal $versionA (Get-Pointer "current-version") "Fresh install current pointer mismatch."
@@ -525,9 +546,13 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefix "bin\image-prompt-library.ps1"))) "Legacy same-basename PowerShell shim must be absent."
     Assert-True (Test-Path -LiteralPath (Join-Path $prefix "bin\image-prompt-library-delegate.ps1") -PathType Leaf) "PowerShell delegate is missing."
     Assert-True (Test-Path -LiteralPath (Join-Path $prefix "bin\image-prompt-library.cmd") -PathType Leaf) "CMD shim is missing."
-    Assert-True (Test-PathMembership -PathValue ([Environment]::GetEnvironmentVariable("Path", "User")) -ExpectedPath (Join-Path $prefix "bin")) "User PATH does not contain the install bin directory."
+    $installedUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $registered = Test-PathMembership -PathValue $installedUserPath -ExpectedPath (Join-Path $prefix "bin")
+    Assert-True ($registered -eq $CheckUserPath.IsPresent) "Unexpected User PATH registration."
     $env:Path = (Join-Path $prefix "bin") + ";" + $env:Path
-    $versionResult = Invoke-App -Arguments @("version")
+    # Only the read-only version check exercises PATH lookup.
+    $expectedShim = (Join-Path $prefix "bin\image-prompt-library.cmd").Replace("'", "''")
+    $versionResult = Invoke-RestrictedCommand -CommandText ("if ((Get-Command image-prompt-library).Source -ine '" + $expectedShim + "') { throw 'Unexpected Image Prompt Library command.' }; image-prompt-library version")
     Assert-Succeeded $versionResult "Version command"
     Assert-Equal $versionA $versionResult.Output.Trim() "Version command output mismatch."
 
@@ -542,7 +567,7 @@ try {
     $doctor = Invoke-App -Arguments @("doctor")
     Assert-Succeeded $doctor "Doctor command"
     foreach ($section in @("App", "Library", "Database", "Generation", "Updates / Runtime")) { Assert-Contains $doctor.Output $section "Doctor section missing." }
-    $record = Get-Content -LiteralPath (Join-Path $prefix "run\server.json") -Raw | ConvertFrom-Json
+    $record = Get-Content -LiteralPath (Join-Path $prefix "run\server.json") -Encoding UTF8 -Raw | ConvertFrom-Json
     $ownedPid = [int]$record.pid
     $stop = Invoke-App -Arguments @("stop")
     Assert-Succeeded $stop "Stop command"
@@ -632,6 +657,7 @@ try {
     Assert-Succeeded $restartA "Restart before update"
     $update = Invoke-App -Arguments @("update", "--version", $versionB)
     Assert-Succeeded $update "Update to test-b"
+    Assert-True (Test-ExactString -Actual ([Environment]::GetEnvironmentVariable("Path", "User")) -Expected $installedUserPath) "Update changed User PATH."
     Assert-Equal $versionB (Get-Pointer "current-version") "Update current pointer mismatch."
     Assert-Equal $versionA (Get-Pointer "previous-version") "Update previous pointer mismatch."
     Assert-HealthVersion $versionB
@@ -676,7 +702,7 @@ try {
     Assert-True (Test-Path -LiteralPath $sentinel -PathType Leaf) "Preserving uninstall removed private data."
     Assert-True (-not (Test-PathMembership -PathValue ([Environment]::GetEnvironmentVariable("Path", "User")) -ExpectedPath (Join-Path $prefix "bin"))) "Preserving uninstall left User PATH residue."
 
-    $reinstall = Invoke-IsolatedPowerShell -ScriptPath $installer -Arguments @("-Version", $versionA, "-Prefix", $prefix, "-LibraryPath", $library, "-ReleaseBaseUrl", $releaseBase, "-PythonExe", $python, "-NoStart")
+    $reinstall = Invoke-IsolatedPowerShell -ScriptPath $installer -Arguments (@("-Version", $versionA, "-Prefix", $prefix, "-LibraryPath", $library, "-ReleaseBaseUrl", $releaseBase, "-PythonExe", $python, "-NoStart") + $pathOptions)
     Assert-Succeeded $reinstall "Reinstall before delete-library uninstall"
     $deleteUninstall = Invoke-App -Arguments @("uninstall", "--delete-library", "--yes")
     Assert-Succeeded $deleteUninstall "Delete-library uninstall"
@@ -690,6 +716,9 @@ try {
 } finally {
     try { $cleanupErrors = @(Invoke-SmokeCleanup -KeepWorkRoot:$KeepWorkRoot) }
     catch { $cleanupErrors = @("cleanup coordinator: $($_.Exception.Message)") }
+    foreach ($name in $inherited.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $inherited[$name], "Process")
+    }
 }
 
 if ($runFailure) {

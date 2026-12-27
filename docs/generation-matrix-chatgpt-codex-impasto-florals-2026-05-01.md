@@ -1,10 +1,8 @@
 # ChatGPT/Codex image generation matrix — impasto florals
 
-Run timestamp: `2026-05-01T01:13:27+00:00`
+On 1 May 2026 at 01:13 UTC, we used the same text prompt for nine runs. The table shows the requested quality and the elapsed time for each job. The current Images route uses a different workflow.
 
-Prompt:
-
-> A vivid oil painting in the lineage of post-impressionist impasto, featuring a dense garden of sunflowers and irises. The paint is applied in thick, rhythmic swirls and heavy dollops with a palette knife, creating a tangible 3D texture on the canvas. The color palette is an explosion of 'Chrome Yellow', 'Deep Ultramarine', and 'Vermilion Red', with visible strokes of white lead to indicate shimmering light. The composition is a tight, chaotic floral arrangement that seems to vibrate with energy. The lighting is harsh midday sun, which creates deep shadows within the ridges of the thick paint. There are no flat surfaces; every inch of the 'canvas' is covered in expressive, turbulent movement. The overall effect is one of raw emotion and the physical presence of the medium, focusing on the light-play over the peaks of the oil paint.
+We used [example 136 from the fine art collection](https://github.com/wuyoscar/GPT-Image2-Skill/blob/74a665173a19e461fa08f84ae76d800f85d2dd1e/skills/gpt-image/references/gallery-fine-art-painting.md#L7-L12), curated by wuyoscar. Each job started without a reference image. The SHA-256 of the UTF-8 input was `4324d68517668051212ce68d32e4f2bb1a5dd646cfa5b2936ce505422a38eb8b`.
 
 | Model used | Quality | Time spent | Status | Image | Job ID |
 |---|---:|---:|---|---|---|
@@ -18,4 +16,4 @@ Prompt:
 | `gpt-5.3-codex` | `medium` | 67.0s | `succeeded` | ![gpt-5.3-codex medium](assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/gpt-5-3-codex-medium-gen_e1ee.png) | `gen_e1eecd152d80438a` |
 | `gpt-5.3-codex` | `high` | 70.9s | `succeeded` | ![gpt-5.3-codex high](assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/gpt-5-3-codex-high-gen_4330.png) | `gen_4330e64cf89e4525` |
 
-Raw result JSON: [`results.json`](assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json)
+The [original job records](https://github.com/EddieTYP/image-prompt-library/blob/0214bec69efda71a0669d6190ea524565e9cd351/docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json) include the exact input, timestamps and image checksums.

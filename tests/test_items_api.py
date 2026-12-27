@@ -1,6 +1,9 @@
+import hashlib
+import json
+from io import BytesIO
+
 import pytest
 from fastapi.testclient import TestClient
-from io import BytesIO
 from PIL import Image
 from backend.main import create_app
 from backend.db import connect
@@ -31,6 +34,95 @@ def create_payload(**overrides):
     }
     payload.update(overrides)
     return payload
+
+
+def test_large_gallery_lists_compress_for_same_origin_browsers_only(tmp_path):
+    c = client(tmp_path)
+    for i in range(6):
+        assert c.post("/api/items", json=create_payload(title=f"Glass {i}")).is_success
+    headers = {"Sec-Fetch-Site": "same-origin", "Accept-Encoding": "gzip, deflate"}
+    plain = c.get("/api/items", headers={"Accept-Encoding": "identity"})
+    zipped = c.get("/api/items", headers=headers)
+    assert zipped.content == plain.content
+    assert zipped.headers.get("content-encoding") == "gzip"
+    def check_private(response):
+        assert response.headers["cache-control"] == "private, no-store"
+        vary = [field.strip().lower() for field in response.headers["vary"].split(",")]
+        assert vary.count("accept-encoding") == vary.count("sec-fetch-site") == 1
+
+    check_private(plain)
+    check_private(zipped)
+    for path in ("/api/clusters", "/api/tags", "/api/generation-jobs"):
+        check_private(c.get(path, headers=headers))
+    assert len(zipped.content) > int(zipped.headers["content-length"])
+    for change in ({"Accept-Encoding": "gzip;q=0, identity"}, {"Sec-Fetch-Site": "cross-site"}):
+        response = c.get("/api/items", headers={**headers, **change})
+        check_private(response)
+        assert response.content == plain.content
+        assert "content-encoding" not in response.headers
+    assert "content-encoding" not in c.get("/api/items?limit=1", headers=headers).headers
+    item_url = "/api/items/" + plain.json()["items"][0]["id"]
+    detail = c.get(item_url, headers=headers)
+    assert "content-encoding" not in detail.headers
+    assert detail.headers["etag"] == c.get(item_url, headers={"Accept-Encoding": "identity"}).headers["etag"]
+
+
+def test_image_upload_retry_only_replays_same_item_role_and_bytes(tmp_path):
+    c = client(tmp_path)
+    first = c.post("/api/items", json=create_payload()).json()["id"]
+    second = c.post("/api/items", json=create_payload(title="Second")).json()["id"]
+    token = "524458ea-dd60-4a08-9efd-f49c95457eb9"
+
+    def upload(item=first, content=png_bytes(), role="result_image", key=token):
+        return c.post(
+            f"/api/items/{item}/images", data={"role": role},
+            files={"file": ("test.png", content, "image/png")}, headers={"Idempotency-Key": key},
+        )
+
+    uploaded = upload()
+    assert uploaded.status_code == 200
+    assert upload().json() == uploaded.json()
+    assert upload(item=second).status_code == 409
+    assert upload(role="reference_image").status_code == 409
+    assert upload(content=png_bytes(size=(12, 12))).status_code == 409
+    assert upload(key="bad-key").status_code == 422
+    assert len(c.get(f"/api/items/{first}").json()["images"]) == 1
+    assert not c.get(f"/api/items/{second}").json()["images"]
+    assert upload(key="e953310c-1069-440b-9a1b-639c3c49c21f").json()["id"] != uploaded.json()["id"]
+    assert len(c.get(f"/api/items/{first}").json()["images"]) == 2
+
+
+def test_retry_keeps_later_role_and_does_not_resurrect_removed_upload(tmp_path):
+    c = client(tmp_path)
+    item = c.post("/api/items", json=create_payload()).json()["id"]
+    path = f"/api/items/{item}/images"
+    file = {"file": ("test.png", png_bytes(), "image/png")}
+    main = c.post(path, files=file).json()["id"]
+    headers = {"Idempotency-Key": "524458ea-dd60-4a08-9efd-f49c95457eb9"}
+    pending = c.post(path, files=file, headers=headers).json()["id"]
+    assert c.put(path, json={"images": [{"id": main}, {"id": pending, "role": "reference_image"}]}).is_success
+    assert c.post(path, files=file, headers=headers).json()["role"] == "reference_image"
+    assert c.put(path, json={"images": [{"id": main}]}).is_success
+    assert c.post(path, files=file, headers=headers).status_code == 410
+    assert [image["id"] for image in c.get(f"/api/items/{item}").json()["images"]] == [main]
+
+
+def test_create_retry_recovers_existing_reference_and_preserves_concurrent_edits(tmp_path):
+    c = client(tmp_path)
+    headers = {"Idempotency-Key": "524458ea-dd60-4a08-9efd-f49c95457eb9"}
+    payload = create_payload()
+    initial = c.post("/api/items", headers=headers, json=payload).json()
+    path = "/api/items/" + initial["id"]
+    c.patch(path, json={"notes": "A later note"})
+    retry = c.post("/api/items", headers=headers, json=payload)
+    assert retry.json()["id"] == initial["id"]
+    assert retry.json()["notes"] == "A later note"
+    assert retry.headers["etag"] == c.get(path).headers["etag"]
+    assert c.post("/api/items", headers=headers, json=create_payload(title="Different")).status_code == 409
+    assert c.get("/api/items").json()["total"] == 1
+    assert c.delete(path).is_success
+    assert c.post("/api/items", headers=headers, json=payload).status_code == 410
+    assert not c.get("/api/items").json()["total"]
 
 
 def test_image_generation_prompt_tracks_accepted_image_not_card_or_source(tmp_path):
@@ -760,3 +852,243 @@ def test_create_simplified_prompt_adds_traditional_prompt(tmp_path):
     assert prompts["zh_hans"] == "红龙云图"
     assert prompts["zh_hant"] == "紅龍雲圖"
     assert c.get("/api/items", params={"q": "紅龍雲圖"}).json()["total"] == 1
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_archive_hides_category_and_restore_preserves_translated_category(tmp_path, batch):
+    c = client(tmp_path)
+    item = c.post("/api/items", json=create_payload()).json()
+    cluster_id = item["cluster"]["id"]
+    names = {"en": "Architecture", "zh_hant": "建築"}
+    with connect(tmp_path / "library") as conn:
+        conn.execute("UPDATE clusters SET names=? WHERE id=?", (json.dumps(names), cluster_id))
+
+    if batch:
+        assert c.post("/api/items/batch", json={"action": "archive", "item_ids": [item["id"]]}).json()["changed"] == 1
+    else:
+        assert c.patch(f"/api/items/{item['id']}", json={"archived": True}).status_code == 200
+    assert c.get("/api/clusters").json() == []
+
+    restarted = client(tmp_path)
+    assert restarted.get("/api/clusters").json() == []
+    if batch:
+        assert restarted.post("/api/items/batch", json={"action": "unarchive", "item_ids": [item["id"]]}).json()["changed"] == 1
+    else:
+        assert restarted.patch(f"/api/items/{item['id']}", json={"archived": False}).status_code == 200
+
+    restored = restarted.get(f"/api/items/{item['id']}").json()
+    assert restored["archived"] is False
+    assert restored["cluster"]["id"] == cluster_id
+    assert restored["cluster"]["names"] == names
+    assert restarted.get("/api/clusters").json()[0]["id"] == cluster_id
+
+
+def test_builtin_assets_and_images_use_consistent_content_types(tmp_path):
+    dist = tmp_path / "dist"
+    lib = tmp_path / "library"
+    dist.mkdir()
+    expected = {
+        "index.html": "text/html", "app.js": "application/javascript",
+        "app.css": "text/css", "font.woff2": "font/woff2",
+    }
+    for name in expected:
+        (dist / name).write_bytes(b"012345")
+    c = TestClient(create_app(library_path=lib, frontend_dist_path=dist))
+    for name, kind in expected.items():
+        headers = c.get("/" + name).headers
+        assert headers["content-type"].split(";")[0] == kind
+    item = c.post("/api/items", json=create_payload()).json()
+    uploaded = c.post(
+        f"/api/items/{item['id']}/images", data={"role": "result_image"},
+        files={"file": ("test.png", png_bytes(), "image/png")},
+    ).json()
+    for key, kind in (("original_path", "image/png"), ("preview_path", "image/webp"), ("thumb_path", "image/webp")):
+        path = "/media/" + uploaded[key]
+        full = c.get(path)
+        assert full.status_code == 200 and full.headers["content-type"] == kind
+        chunk = c.get(path, headers={"Range": "bytes=0-3"})
+        assert chunk.status_code == 206 and chunk.content == full.content[:4]
+        assert chunk.headers["etag"] == full.headers["etag"]
+
+
+@pytest.mark.parametrize("asset", ["app.js", "app.css"])
+def test_app_bundle_compression_preserves_identity_ranges_and_cache_keys(tmp_path, asset):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_bytes(b"index")
+    body = b"/* application bundle */\n" * 6000
+    (dist / "assets" / asset).write_bytes(body)
+    c = TestClient(create_app(library_path=tmp_path / "library", frontend_dist_path=dist))
+    url = "/assets/" + asset
+    headers = {"Sec-Fetch-Site": "same-origin", "Accept-Encoding": "gzip"}
+
+    def request(**extra):
+        response = c.get(url, headers={**headers, **extra})
+        vary = [field.strip().lower() for field in response.headers.get("vary", "").split(",")]
+        for field in ("accept-encoding", "sec-fetch-site", "range"):
+            assert vary.count(field) == 1
+        assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+        return response
+
+    raw = request(**{"Accept-Encoding": "identity"})
+    zipped = request()
+    assert zipped.content == raw.content == body
+    assert zipped.headers["content-encoding"] == "gzip"
+    assert zipped.headers["etag"] == "W/" + raw.headers["etag"]
+    assert zipped.headers["accept-ranges"] == "none"
+    assert "content-encoding" not in raw.headers
+    for extra in ({"Sec-Fetch-Site": "cross-site"}, {"Accept-Encoding": "gzip;q=0, identity"}):
+        full = request(**extra)
+        assert full.content == body and "content-encoding" not in full.headers
+    partial = request(Range="bytes=2-8")
+    assert partial.status_code == 206 and partial.content == body[2:9]
+    assert partial.headers["content-range"] == f"bytes 2-8/{len(body)}"
+    stale = request(**{"Range": "bytes=2-8", "If-Range": '"stale"'})
+    assert stale.status_code == 200 and stale.content == body
+    for response in (partial, stale):
+        assert response.headers["etag"] == raw.headers["etag"]
+        assert "content-encoding" not in response.headers
+
+
+def _queue_file(tmp_path, data, root="generation-results"):
+    digest = hashlib.sha256(data).hexdigest()
+    path = f"{root}/gen_0123456789abcdef/result-{digest[:12]}.png"
+    target = tmp_path / "library" / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return "/media/" + path, target
+
+
+def test_queue_preview_is_private_bounded_and_keeps_the_working_png(tmp_path):
+    from backend.services import image_store
+
+    c = TestClient(create_app(library_path=tmp_path / "library"), base_url="http://192.168.1.2:5000")
+    out = BytesIO()
+    image = Image.new("RGBA", (1200, 800), (128, 18, 240, 120))
+    image.paste((0, 0, 0, 0), (0, 0, 300, 800))
+    image.save(out, "PNG", compress_level=0)
+    data = out.getvalue()
+    url, target = _queue_file(tmp_path, data)
+    plain = c.get(url)
+    assert plain.content == data
+    small = c.get(url + "?preview=queue", headers={"If-None-Match": plain.headers["etag"]})
+    assert small.status_code == 200 and small.headers["content-type"] == "image/webp"
+    assert small.headers["cache-control"] == "private, no-store"
+    assert small.headers["accept-ranges"] == "none" and "etag" not in small.headers
+    assert len(small.content) < len(data) // 4
+    with Image.open(BytesIO(small.content)) as preview:
+        assert preview.size == (960, 640)
+        assert preview.getpixel((10, 20))[3] == 0
+        assert preview.getpixel((650, 20))[3] == 120
+    assert target.read_bytes() == c.get(url).content == data
+    assert list(target.parent.iterdir()) == [target]
+    assert c.get(url + "?preview=other").content == data
+    cross = c.get(url + "?preview=queue", headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross.content == data and cross.headers["cache-control"] == "private, no-store"
+    reference, _ = _queue_file(tmp_path, data, "generation-references")
+    assert c.get(reference + "?preview=queue").content == data
+    ranged = c.get(url + "?preview=queue", headers={"Range": "bytes=4-12"})
+    assert ranged.status_code == 206 and ranged.content == data[4:13]
+    assert ranged.headers["cache-control"] == "private, no-store"
+    with image_store._render_slots, image_store._render_slots:
+        busy = c.get(url + "?preview=queue")
+        assert busy.content == data and busy.headers["cache-control"] == "private, no-store"
+    assert c.get(url + "?preview=queue").headers["content-type"] == "image/webp"
+    target.write_bytes(data + b"changed")
+    assert c.get(url + "?preview=queue").content == data + b"changed"
+    missing = c.get(url.replace("gen_0", "gen_5") + "?preview=queue")
+    assert missing.status_code == 404 and missing.headers["cache-control"] == "private, no-store"
+
+
+def test_queue_preview_does_not_upscale_or_transcode_unsupported_png(tmp_path):
+    c = client(tmp_path)
+    data = BytesIO()
+    sample = Image.new("RGB", (320, 210), (8, 96, 165))
+    sample.save(data, "PNG", compress_level=0)
+    url, _ = _queue_file(tmp_path, data.getvalue())
+    with Image.open(BytesIO(c.get(url + "?preview=queue").content)) as preview:
+        assert preview.format == "WEBP" and preview.size == sample.size
+
+    def check_fallback(body):
+        location, _ = _queue_file(tmp_path, body)
+        response = c.get(location + "?preview=queue")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.content == body
+
+    too_many_pixels = BytesIO()
+    Image.new("RGB", (2500, 2300)).save(too_many_pixels, "PNG", compress_level=1)
+    assert 64 * 1024 < too_many_pixels.tell() < 8 * 1024 * 1024
+    check_fallback(too_many_pixels.getvalue())
+    oversize = BytesIO()
+    Image.new("RGBA", (1500, 1500)).save(oversize, "PNG", compress_level=0)
+    check_fallback(oversize.getvalue())
+    check_fallback(png_bytes())
+    check_fallback(data.getvalue()[:90000])
+    check_fallback(b"x" * 90000)
+    for fmt, mode, options in [
+        ("PNG", "P", {"transparency": 0}),
+        ("PNG", "RGB", {"transparency": (0, 0, 0)}),
+        ("PNG", "RGB", {"icc_profile": b"unknown profile"}),
+        ("PNG", "RGB", {"exif": Image.Exif()}),
+        ("PNG", "RGB", {"save_all": True, "append_images": [sample]}),
+        ("PNG", "I;16", {}),
+        ("BMP", "RGB", {}),
+    ]:
+        if "exif" in options:
+            options["exif"][274] = 6
+        raw = BytesIO()
+        Image.new(mode, sample.size).save(raw, fmt, compress_level=0, **options)
+        check_fallback(raw.getvalue())
+
+
+def test_queue_preview_recovers_from_a_failed_encode_without_losing_a_render_slot(tmp_path, monkeypatch):
+    from backend.services import image_store
+
+    c = client(tmp_path)
+    data = BytesIO()
+    Image.new("RGB", (320, 210)).save(data, "PNG", compress_level=0)
+    url, _ = _queue_file(tmp_path, data.getvalue())
+
+    def fail(*args, **kwargs):
+        raise OSError("codec unavailable")
+
+    with image_store._render_slots:
+        with monkeypatch.context() as patch:
+            patch.setattr(Image.Image, "save", fail)
+            assert c.get(url + "?preview=queue").content == data.getvalue()
+        assert c.get(url + "?preview=queue").headers["content-type"] == "image/webp"
+
+
+@pytest.mark.parametrize("preview", [None, b"discarded"])
+def test_queue_preview_discarded_during_render_is_not_served(tmp_path, monkeypatch, preview):
+    from pathlib import Path
+    from backend import main
+
+    c = client(tmp_path)
+    url, target = _queue_file(tmp_path, png_bytes())
+    is_file = Path.is_file
+
+    def discard_during_preview(path):
+        assert path == target
+        monkeypatch.setattr(Path, "is_file", lambda p: p != target and is_file(p))
+        return preview
+
+    monkeypatch.setattr(main, "queue_preview", discard_during_preview)
+    response = c.get(url + "?preview=queue")
+    assert response.status_code == 404 and response.headers["cache-control"] == "private, no-store"
+
+
+def test_queue_preview_skips_decode_for_png_with_embedded_profile(tmp_path, monkeypatch):
+    from PIL import PngImagePlugin
+
+    c = client(tmp_path)
+    data = BytesIO()
+    Image.new("RGB", (320, 210)).save(data, "PNG", compress_level=0, icc_profile=b"profile")
+    url, _ = _queue_file(tmp_path, data.getvalue())
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unnecessary decoding of a color-managed original")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", unexpected)
+    assert c.get(url + "?preview=queue").content == data.getvalue()

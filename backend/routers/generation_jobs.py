@@ -1,7 +1,7 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from PIL import UnidentifiedImageError
 
 from backend.schemas import (
@@ -16,12 +16,21 @@ from backend.schemas import (
     GenerationJobRetryResult,
 )
 from backend.services.generation_jobs import (
+    OPENAI_IMAGES_PROVIDER,
     GenerationJobConflict,
     GenerationJobRepository,
+    is_canvas_edit,
+    is_direct_cutout,
     sanitize_generation_error,
     sanitize_generation_parameters,
 )
-from backend.services.generation_queue import AUTOMATED_PROVIDER_IDS, _continue_generation_queue, enqueue_generation_jobs, run_generation_job_now
+from backend.services.generation_queue import (
+    AUTOMATED_PROVIDER_IDS,
+    _continue_generation_queue,
+    enqueue_generation_jobs,
+    run_generation_job_now,
+    wait_for_local_edit,
+)
 from backend.services.openai_codex_native import (
     CodexNativeAuthError,
     CodexNativeRateLimitError,
@@ -93,18 +102,25 @@ def _sanitize_generation_job_list(jobs: GenerationJobList) -> GenerationJobList:
     )
 
 
+def _job_conflict(exc: GenerationJobConflict) -> HTTPException:
+    headers = {"X-Library-Conflict": exc.conflict_code} if exc.conflict_code else None
+    return HTTPException(status_code=409, detail=str(exc), headers=headers)
+
+
 def repo(request: Request) -> GenerationJobRepository:
     return GenerationJobRepository(request.app.state.library_path)
 
 
 @router.post("", response_model=GenerationJobRecord)
 def create_generation_job(payload: GenerationJobCreate, request: Request, idempotency_key: UUID | None = Header(default=None)):
+    if payload.provider == OPENAI_IMAGES_PROVIDER:
+        raise HTTPException(status_code=409, detail="Confirm OpenAI API billing before sending")
     try:
         created = repo(request).create_job(payload, request_id=str(idempotency_key) if idempotency_key else None)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Source item not found") from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
     if created.provider in AUTOMATED_PROVIDER_IDS:
         enqueue_generation_jobs(request.app.state.library_path, provider=created.provider)
     return _sanitize_generation_job_record(created)
@@ -112,12 +128,14 @@ def create_generation_job(payload: GenerationJobCreate, request: Request, idempo
 
 @router.post("/sets", response_model=GenerationJobSetRecord)
 def create_generation_job_set(payload: GenerationJobSetCreate, request: Request, idempotency_key: UUID | None = Header(default=None)):
+    if payload.job.provider == OPENAI_IMAGES_PROVIDER:
+        raise HTTPException(status_code=409, detail="Confirm OpenAI API billing before sending")
     try:
         created = repo(request).create_job_set(payload.job, payload.count, request_id=str(idempotency_key) if idempotency_key else None)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Source item not found") from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
     if created.provider in AUTOMATED_PROVIDER_IDS:
         _continue_generation_queue(request.app.state.library_path, created.provider)
     return GenerationJobSetRecord(
@@ -169,10 +187,25 @@ def cancel_remaining_generation_job_set(generation_group_id: str, request: Reque
 
 @router.get("/{job_id}", response_model=GenerationJobRecord)
 def get_generation_job(job_id: str, request: Request):
+    if request.headers.get("prefer") == "wait=1":
+        wait_for_local_edit(request.app.state.library_path, job_id)
     try:
         return _sanitize_generation_job_record(repo(request).get_job(job_id))
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
+
+
+@router.get("/{job_id}/cutout.png", response_class=Response)
+def download_cutout(job_id: str, request: Request):
+    try:
+        png = repo(request).export_cutout(job_id)
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="This cutout is no longer available") from exc
+    return Response(png, media_type="image/png", headers={
+        "Content-Disposition": "attachment", "Cache-Control": "private, no-store",
+    })
 
 
 @router.post("/{job_id}/result", response_model=GenerationJobRecord)
@@ -182,6 +215,17 @@ async def upload_generation_result(
     file: UploadFile = File(...),
     metadata: str = Form("{}"),
 ):
+    try:
+        job = repo(request).get_job(job_id)
+        if job.provider == OPENAI_IMAGES_PROVIDER:
+            raise HTTPException(status_code=409, detail="A paid result cannot be replaced by an upload")
+        edit = job.parameters.get("image_edit")
+        if is_canvas_edit(job.parameters):
+            raise HTTPException(status_code=409, detail="An editor result cannot be replaced by an upload")
+        if is_direct_cutout(job.parameters) or (isinstance(edit, dict) and edit.get("mode") == "refine"):
+            raise HTTPException(status_code=409, detail="A cutout version cannot be replaced by an upload")
+    except KeyError as exc:
+        raise HTTPException(status_code=404) from exc
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Generation result upload too large")
@@ -191,6 +235,10 @@ async def upload_generation_result(
             parsed_metadata = {}
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="metadata must be a JSON object")
+    # Uploaded metadata cannot attest to provider settings or a local editor run.
+    for key in ("quality", "reported_quality", "reported_model", "reported_size", "pixel_size", "usage", "matte_usage", "api_requests_started"):
+        parsed_metadata.pop(key, None)
+    parsed_metadata["generation_route"] = "upload"
     try:
         return _sanitize_generation_job_record(
             repo(request).stage_result(
@@ -218,7 +266,7 @@ def run_generation_job(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
     except (CodexNativeRateLimitError, GrokOAuthRateLimitError) as exc:
         if provider in AUTOMATED_PROVIDER_IDS:
             _continue_generation_queue(request.app.state.library_path, provider)
@@ -228,14 +276,14 @@ def run_generation_job(job_id: str, request: Request):
 
 
 @router.post("/{job_id}/accept", response_model=GenerationJobAcceptResult)
-def accept_generation_job(job_id: str, request: Request):
+def accept_generation_job(job_id: str, request: Request, require_matching_prompt: bool = False):
     try:
-        result = repo(request).accept_result(job_id)
+        result = repo(request).accept_result(job_id, require_matching_prompt=require_matching_prompt)
         return GenerationJobAcceptResult(job=_sanitize_generation_job_record(result.job), item=result.item)
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/accept-into-item", response_model=GenerationJobAcceptResult)
@@ -246,7 +294,7 @@ def accept_generation_job_into_item(job_id: str, payload: GenerationJobAcceptInt
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/accept-as-new-item", response_model=GenerationJobAcceptResult)
@@ -257,7 +305,7 @@ def accept_generation_job_as_new_item(job_id: str, request: Request, payload: Ge
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/cancel", response_model=GenerationJobRecord)
@@ -270,7 +318,7 @@ def cancel_generation_job(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/mark-failed", response_model=GenerationJobRecord)
@@ -280,7 +328,7 @@ def mark_generation_job_failed(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/discard", response_model=GenerationJobRecord)
@@ -290,7 +338,7 @@ def discard_generation_job(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/retry", response_model=GenerationJobRecord)
@@ -303,7 +351,7 @@ def retry_generation_job(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc
 
 
 @router.post("/{job_id}/discard-and-retry", response_model=GenerationJobRetryResult)
@@ -319,4 +367,4 @@ def discard_and_retry_generation_job(job_id: str, request: Request):
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _job_conflict(exc) from exc

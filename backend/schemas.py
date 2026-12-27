@@ -86,9 +86,11 @@ class ItemUpdate(BaseModel):
     notes: Optional[str] = None
     tags: Optional[List[str]] = None
     prompts: Optional[List[PromptIn]] = None
+    images: Optional[List[ItemImageUpdate]] = Field(default=None, min_length=1)
 
 class ItemBatchRequest(BaseModel):
     item_ids: List[str] = Field(min_length=1, max_length=500)
+    expected_updated_at: Optional[dict[str, str]] = None
     action: Literal["delete", "archive", "unarchive", "favorite", "unfavorite", "add_tags", "remove_tags", "move_collection"]
     tags: Optional[List[str]] = None
     cluster_id: Optional[str] = None
@@ -210,6 +212,12 @@ class GenerationJobSetCreate(BaseModel):
     job: GenerationJobCreate
     count: Literal[1, 3, 5, 10]
 
+class GenerationJobAcceptedDestination(BaseModel):
+    id: str
+    title: str
+    created_as_new: bool
+
+
 class GenerationJobRecord(GenerationJobCreate):
     id: str
     status: str
@@ -223,6 +231,7 @@ class GenerationJobRecord(GenerationJobCreate):
     metadata: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
     accepted_image_id: Optional[str] = None
+    accepted_destination: Optional[GenerationJobAcceptedDestination] = None
     created_at: str
     updated_at: str
     started_at: Optional[str] = None
@@ -264,6 +273,7 @@ class GenerationJobStatusCounts(BaseModel):
     cancelled: int = 0
 
 class GenerationJobAcceptAsNewItemRequest(BaseModel):
+    include_reference_images: Optional[bool] = None
     title: Optional[str] = None
     cluster_name: Optional[str] = None
     tags: Optional[List[str]] = None

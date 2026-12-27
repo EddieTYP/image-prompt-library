@@ -149,8 +149,9 @@ def test_release_assets_workflow_packages_only_current_version_assets():
     assert '"$IS_PRERELEASE" "$RUNNER_TEMP/assets.tsv"' in workflow
     assert 'expected_prerelease = prerelease_value.lower() == "true"' in workflow
     assert 'expected_prerelease = "-" in version' not in workflow
-    assert workflow.count('--source-sha "$SOURCE_SHA"') == 4
+    assert workflow.count('--source-sha "$SOURCE_SHA"') == 6
     assert workflow.count("--capability portable-backup-v1") == 2
+    assert workflow.count("--capability managed-update-v1") == 2
 
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     assert "Manual release workflow dispatches are candidate-only" in contributing
@@ -173,8 +174,8 @@ def test_release_candidate_smoke_uses_public_assets_and_default_user_paths():
     assert "macos-latest" in workflow
     assert "windows-latest" in workflow
     assert "fail-fast: false" in workflow
-    assert 'default: \'v0.9.0\'' in workflow
-    assert "for example, v0.10.0" in workflow
+    assert "default: 'v0.12.0'" in workflow
+    assert "for example, v0.13.0" in workflow
     assert "Candidate is not the requested published prerelease" in workflow
     assert "Candidate assets are not the exact expected set" in workflow
     assert "The rollback baseline must be a stable bare SemVer tag" in workflow
@@ -222,6 +223,27 @@ def test_release_candidate_smoke_uses_public_assets_and_default_user_paths():
     assert "The promotable candidate must use a bare SemVer tag" in workflow
     assert "contents: write" not in workflow
     assert "prerelease=false" not in workflow
+
+
+def test_candidate_smoke_starts_migration_before_testing_rollback():
+    workflow = (ROOT / ".github/workflows/release-candidate-smoke.yml").read_text(encoding="utf-8")
+    assert workflow.count("ref: ${{ needs.release-contract.outputs.source_sha }}") == 2
+    assert workflow.count("CANDIDATE_SHA: ${{ needs.release-contract.outputs.source_sha }}") == 2
+    assert "raw.githubusercontent.com/$GITHUB_REPOSITORY/$CANDIDATE_SHA/scripts/install.sh" in workflow
+    assert "raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:CANDIDATE_SHA/scripts/install.ps1" in workflow
+    assert "$CANDIDATE_VERSION/scripts/install.sh" not in workflow
+    assert "$env:CANDIDATE_VERSION/scripts/install.ps1" not in workflow
+    assert workflow.count("ASSET_DIGEST: ${{ needs.release-contract.outputs.asset_digest }}") == 2
+    assert workflow.count('"$probe" assets "$downloads" "$CANDIDATE_VERSION" "$ASSET_DIGEST"') == 2
+    assert workflow.count("$probe assets $downloads $env:CANDIDATE_VERSION $env:ASSET_DIGEST") == 2
+    posix, windows = workflow.split("  windows-default-paths:")
+    for job, update in ((posix, '"$app" update'), (windows, 'Invoke-App -Arguments @("update"')):
+        assert job.index("probe") < job.index(" seed ") < job.index(update)
+        assert job.index(" launch ") < job.index("init_db(library)") < job.index(" upgraded ")
+        assert job.index(" upgraded ") < job.index(" recovered ") < job.index("recovered.tar.gz")
+    assert posix.index('if "$app" rollback') < posix.index('restore "$baseline_backup" --yes') < posix.index(" recovered ")
+    assert (windows.index("Rollback stopped") < windows.index("$oldArchive restore $baselineBackup")
+            < windows.index('Invoke-App -Arguments @("rollback")') < windows.index(" recovered "))
 
 
 def test_v010_release_docs_define_stable_update_behavior():
@@ -305,13 +327,11 @@ def test_v011_docs_preserve_grok_release_history():
     for internal_term in ("exact-head", "smoke matrix", "release gate", ".qa-", "PR #"):
         assert internal_term not in notes
 
-    for filename in ("README.md", "README_zh-TW.md", "README_zh-CN.md"):
-        readme = (ROOT / filename).read_text(encoding="utf-8")
-        for label in ("Grok OAuth", "Default AI provider", "Suggest title", "via Grok"):
-            assert label in readme
-        assert "v0.11.0" in readme
-        assert "docs/releases/v0.11.0.md" in readme
-        assert "docs/assets/screenshots/generation-grok-provider.png" in readme
+    guide = (ROOT / "docs/GENERATION.md").read_text(encoding="utf-8")
+    for label in ("Grok OAuth", "Default AI provider", "Suggest title", "via Grok"):
+        assert label in guide
+    assert "(releases/v0.11.0.md)" in guide
+    assert "[v0.11.0](v0.11.0.md)" in (ROOT / "docs/releases/unreleased.md").read_text(encoding="utf-8")
 
 
 def test_v0112_release_notes_explain_direct_images_and_limitations():
@@ -330,11 +350,14 @@ def test_v0112_release_notes_explain_direct_images_and_limitations():
         assert text in notes
     for filename in ("README.md", "README_zh-TW.md", "README_zh-CN.md"):
         readme = (ROOT / filename).read_text(encoding="utf-8")
-        assert "docs/releases/v0.11.2.md" in readme
-        assert "> **v0.11.2 " in readme
+        assert "(docs/releases/unreleased.md)" in readme
+        assert "(docs/releases/v0.12.0.md)" in readme
         for stale_label in ("Next-release change", "下一版改動", "下一版改动"):
             assert stale_label not in readme
-    assert "next release" not in (ROOT / "docs" / "GENERATION.md").read_text(encoding="utf-8").lower()
+    guide = (ROOT / "docs/GENERATION.md").read_text(encoding="utf-8")
+    assert "[v0.11.2](releases/v0.11.2.md)" in guide
+    assert "[v0.11.2](v0.11.2.md)" in (ROOT / "docs/releases/unreleased.md").read_text(encoding="utf-8")
+    assert "next release" not in guide.lower()
 
 
 def test_v0113_stable_release_keeps_backup_boundary_explicit():
@@ -343,7 +366,10 @@ def test_v0113_stable_release_keeps_backup_boundary_explicit():
     assert "[v0.11.3](v0.11.3.md)" in unreleased
     assert "[v0.11.4](v0.11.4.md)" in unreleased
     assert "[v0.12.0](v0.12.0.md) for the current stable release" in unreleased
-    assert "No unreleased changes." in unreleased
+    assert "No unreleased changes." not in unreleased
+    assert "Migration 013" in unreleased and "import-staging" in unreleased
+    assert "../BACKUP_AND_RESTORE.md#upgrading-to-migration-013" in unreleased
+    assert "../INSTALLATION.md#keep-a-windows-installation-off-path" in unreleased
     assert "This version is not published yet" not in notes
     assert "`v0.11.3` is a previous maintenance release" in notes
     assert "Application rollback does not downgrade the Library schema" in notes

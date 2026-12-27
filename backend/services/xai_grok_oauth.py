@@ -15,7 +15,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from backend.config import APP_VERSION, resolve_config_path, resolve_grok_auth_path, validate_app_owned_paths
-from backend.services.generation_jobs import GenerationJobConflict, GenerationJobRepository, resolve_generation_input_image_path
+from backend.services.generation_jobs import GenerationJobConflict, GenerationJobRepository, reported_image_quality, resolve_generation_input_image_path
 from backend.services.image_store import MAX_IMAGE_PIXELS
 from backend.services.openai_codex_native import CodexNativeTemporaryError, normalize_title_suggestion, parse_retry_after_seconds
 
@@ -552,7 +552,7 @@ class XaiGrokOAuthProvider:
         repo.mark_running(job_id)
         try:
             input_images = self._input_image_data_urls(job, Path(library_path))
-            image_bytes = self._generate_image(
+            image_bytes, reported_quality = self._generate_image(
                 prompt,
                 aspect_ratio,
                 quality=quality,
@@ -567,6 +567,7 @@ class XaiGrokOAuthProvider:
                 "image_model": IMAGE_MODEL,
                 "requested_aspect_ratio": aspect_ratio,
                 "quality": quality,
+                **({"reported_quality": reported_quality} if reported_quality else {}),
                 "resolution": resolution,
                 "source_job_id": job_id,
                 "mode": "image_edit" if input_images else "text_to_image",
@@ -640,7 +641,7 @@ class XaiGrokOAuthProvider:
         quality: str,
         resolution: str,
         input_images: list[dict[str, str]],
-    ) -> bytes:
+    ) -> tuple[bytes, str | None]:
         tokens = self.auth_store.read_tokens(http_client=self.http_client)
         payload = {
             "model": IMAGE_MODEL,
@@ -697,9 +698,10 @@ class XaiGrokOAuthProvider:
         if not encoded:
             raise GrokOAuthError("Grok image generation returned no image")
         try:
-            return base64.b64decode(encoded, validate=True)
+            image_bytes = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise GrokOAuthError("Grok image generation returned invalid image data") from exc
+        return image_bytes, reported_image_quality(first, payload)
 
     @staticmethod
     def _image_filename(data: bytes) -> str:

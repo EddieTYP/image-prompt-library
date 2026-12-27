@@ -5,15 +5,26 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 // Execute the actual component handlers, without duplicating their logic.
+const queueDrawer = await readFile(new URL('../frontend/src/components/GenerationQueueDrawer.tsx', import.meta.url), 'utf8');
 const generation = await readFile(new URL('../frontend/src/components/GenerationPanel.tsx', import.meta.url), 'utf8');
+const generationSets = await readFile(new URL('../frontend/src/utils/generationSets.ts', import.meta.url), 'utf8');
 const app = await readFile(new URL('../frontend/src/App.tsx', import.meta.url), 'utf8');
 const detail = await readFile(new URL('../frontend/src/components/ItemDetailModal.tsx', import.meta.url), 'utf8');
 const editor = await readFile(new URL('../frontend/src/components/ItemEditorModal.tsx', import.meta.url), 'utf8');
 const modalFocus = await readFile(new URL('../frontend/src/hooks/useModalFocus.ts', import.meta.url), 'utf8');
 const imageEditor = await readFile(new URL('../frontend/src/components/ImageEditPanel.tsx', import.meta.url), 'utf8');
+const brushEditor = await readFile(new URL('../frontend/src/components/CutoutRefiner.tsx', import.meta.url), 'utf8');
+const cutoutUtils = await readFile(new URL('../frontend/src/utils/cutout.ts', import.meta.url), 'utf8');
+const IMAGE_API = 'openai_images_api';
+const isApiJob = job => job?.provider === IMAGE_API;
+
+const isRefinement = handler(brushEditor, 'isRefinement', {});
+const isDirectCutout = handler(cutoutUtils, 'isDirectCutout', {});
+
 function imageRequestContext() {
   return {
-    requestPending: { current: false }, pendingSubmission: { current: undefined }, sourceJob: undefined,
+    requestPending: { current: false }, pendingSubmission: { current: undefined }, sourceJob: undefined, quality: 'auto',
+    paidEdit: false, localCutout: false, apiChoice: '', apiQuality: 'medium', recovered: undefined,
     AbortController, setTimeout, clearTimeout, language: 'en', r: { uncertain: 'uncertain' },
     setSubmitting: () => {}, setSubmissionUncertain: () => {}, setPollPaused: () => {},
     setPrompt: () => {}, setStrokes: () => {}, setRedo: () => {},
@@ -22,14 +33,78 @@ function imageRequestContext() {
   };
 }
 
+test('reselecting the original or current edit keeps its loaded dimensions', () => {
+  for (const revision of [-1, 0]) {
+    const c = {
+      editingLocked: false, pendingEdits: false, revision, path: revision < 0 ? 'original.png' : 'v1.png',
+      originalPath: 'original.png', revisions: [{ result_path: 'v1.png' }],
+      setRevision: () => assert.fail('the current version stays selected'),
+      setResult: () => assert.fail('the current result stays selected'),
+      setPath: () => assert.fail('the selected image must stay loaded'),
+      setSizeEdited: () => assert.fail('the current size stays editable'),
+      setDimensions: () => assert.fail('dimensions cannot clear without a new image load'),
+    };
+    handler(imageEditor, 'changeRevision', c)(revision);
+  }
+});
+
+test('switching revisions clears size inputs until the selected image loads', () => {
+  const c = {
+    editingLocked: false, pendingEdits: false, revision: 1, path: 'v2.png',
+    revisions: [{ result_path: 'v1.png' }, { result_path: 'v2.png' }],
+    size: [109, 71], dimensions: [109, 71], sizeEdited: true,
+    setError: value => { c.error = value; },
+    setRevision: value => { c.revision = value; }, setResult: value => { c.result = value; },
+    setSize: value => { c.size = [...value]; }, setSizeEdited: value => { c.sizeEdited = value; },
+    setPath: value => { c.path = value; }, setDimensions: value => { c.dimensions = [...value]; },
+  };
+  handler(imageEditor, 'changeRevision', c)(0);
+  assert.equal(c.path, 'v1.png');
+  assert.equal(c.error, '');
+  assert.deepEqual(c.size, [0, 0]);
+  assert.deepEqual(c.dimensions, [0, 0]);
+  assert.equal(c.sizeEdited, false);
+});
+
+test('closing a gesture before its animation frame commits all points or cancels exactly once', () => {
+  const committed = [], cancelled = [], cursors = [];
+  const c = { cancelAnimationFrame: n => cancelled.push(n), setCursor: point => cursors.push(point), add: s => committed.push(s) };
+  const end = handler(imageEditor, 'endGesture', c);
+  const stroke = { radius: .02, points: [[.1, .2], [.3, .4], [.5, .6]] };
+  c.gesture.current = { id: 3, stroke, frame: 0, cursor: stroke.points[2] };
+  end(4, false);
+  assert.equal(c.gesture.current.id, 3);
+  end(3, false);
+  end(3, true);
+  assert.deepEqual(cancelled, [0]);
+  assert.deepEqual(committed, [stroke]);
+  assert.deepEqual(cursors, [[.5, .6]]);
+  c.gesture.current = { id: 5, stroke, frame: 1, cursor: stroke.points[1] };
+  end(5, true);
+  end(5, false);
+  assert.deepEqual(cancelled, [0, 1]);
+  assert.deepEqual(committed, [stroke]);
+});
+
 test('starting another erase stroke at the point limit keeps the current selection submittable', () => {
   const strokes = [{radius: .02, points: Array(9999).fill([.4, .4])}];
   const c = { editingLocked: false, notesMode: false, mode: 'erase', strokes, radius: .02,
-    drawing: {current: undefined}, add: s => strokes.push(s), setCursor: () => {} };
+    dimensions: [900,600], otherDraft: undefined, add: s => strokes.push(s), setCursor: () => {} };
   const start = handler(imageEditor, 'startArea', c);
-  start([.5, .5]);
+  const end = handler(imageEditor, 'endGesture', c);
+  c.gesture.current = { id: 1, stroke: start([.5, .5]) };
+  c.drawing = true;
+  assert.equal(strokes.length, 1);
+  assert.equal(handler(imageEditor, 'canApply', c), false);
+  end(1, true);
+  assert.equal(strokes.length, 1);
+  c.gesture.current = { id: 2, stroke: start([.5, .5]) };
+  c.drawing = true;
+  end(2, false);
   assert.equal(strokes.length, 2);
-  start([.6, .6]);
+  assert.equal(handler(imageEditor, 'canApply', c), true);
+  assert.equal(start([.6, .6]), undefined);
+  start([.6, .6], true);
   assert.equal(strokes.reduce((total,s) => total+s.points.length,0), 10000);
 });
 
@@ -37,7 +112,7 @@ test('image editor submits one canonical input and locks rapid apply activations
   let finish;
   const calls = [];
   const c = {
-    ...imageRequestContext(),
+    ...imageRequestContext(), quality: 'high',
     locked: { current: false }, alive: { current: true }, prompt: ' change ', dimensions: [100, 80], mode: 'erase', strokes: [{ radius: .1, points: [[.3,.4]] }],
     result: { id: 'latest', result_path: 'generation-results/latest/result.png' }, image: { id: 'original' }, item: { id: 'source' }, ratio: '1:1',
     setBusy: () => {}, setError: () => {}, setJob: job => calls.push(job), l: { failed: 'failed' },
@@ -48,11 +123,102 @@ test('image editor submits one canonical input and locks rapid apply activations
   c.strokes[0].points[0][0] = .9;
   assert.equal(calls.length, 1);
   assert.equal(calls[0].parameters.input_images.length, 1);
+  assert.equal(calls[0].parameters.quality, 'high');
   assert.equal(calls[0].parameters.input_images[0].result_path, c.result.result_path);
   assert.equal(calls[0].parameters.input_images[0].image_id, undefined);
   assert.equal(calls[0].parameters.image_edit.strokes[0].points[0][0], .3);
   finish({ id: 'new' }); await pending;
   assert.equal(calls[1].id, 'new');
+});
+
+test('Direct reopens in the editor with one retained source and cannot be blindly resubmitted', () => {
+  const job = { id: 'direct', mode: 'image_edit', provider: 'openai_codex_oauth_native', status: 'failed',
+    parameters: { quality: 'high', image_edit: { mode: 'cutout', method: 'direct' },
+      input_images: [{result_path:'generation-references/direct/original.jpg'}] } };
+  const recover = handler(imageEditor, 'recoverApiEdit', {});
+  const retry = handler(generation, 'canRetryFailedJob', { retriedByJobId: () => undefined });
+  const attachments = handler(generation, 'jobAttachments', {});
+  for (const provider of [job.provider, IMAGE_API]) {
+    const item = { ...job, provider };
+    assert.equal(retry(item), false);
+    assert.equal(attachments(item).length, 0);
+    assert.deepEqual({ ...recover(item) }, { path: 'generation-references/direct/original.jpg', mode: 'cutout', direct: true });
+    assert.equal(recover({ ...item, id: 'other' }), undefined);
+  }
+});
+
+test('canvas drafts recover only their own complete geometry without weakening protection', () => {
+  const recover = handler(imageEditor, 'recoverApiEdit', {});
+  const path = 'generation-references/old_job/kept-source.png';
+  const area = {radius:.02, points:[[.75,.5],[.22,.23]]};
+  const box = {...area, shape:'box'};
+  const pin = {kind:'pin',points:[[.4,.7]],text:'Keep the text'};
+  const mark = {...area,kind:'mark',text:'Change this area'};
+  for (const provider of ['openai_codex_oauth_native',IMAGE_API]) {
+    const reopen = (image_edit, result_path=path) => recover({id:'old_job',provider,mode:'image_edit',
+      prompt_text:'original',edited_prompt_text:'Change the light', parameters: {
+        input_images:[{result_path}],requested_aspect_ratio:'4:3',image_edit,
+      }});
+    for (const foreign of [path.replace('old_job','other'),path.replace('kept-source','../photo'),
+      path.replace('kept-source','%2e%2e%2foriginal'),'originals/file.png',path+'/more.png']) {
+      assert.equal(reopen({mode:'whole'},foreign),undefined);
+    }
+    assert.equal(reopen({mode:'whole'}).ratio,'4:3');
+    const draft = reopen({mode:'whole',protect:[area,box]});
+    assert.deepEqual({...draft},{path,mode:'whole',prompt:'Change the light',ratio:'auto',protect:[area,box]});
+    const strokes = [area,{...area,action:'subtract'}];
+    assert.deepEqual(reopen({mode:'erase',strokes}).strokes,strokes);
+    assert.deepEqual(JSON.parse(JSON.stringify(reopen({mode:'notes',notes:[pin,mark]}).notes)),
+      [{...pin,id:1},{...mark,id:2}]);
+    for (const bad of [null,[],[null],[{...box,points:[[.3,.2]]}],[{...box,radius:-.1}],
+      [{...area,points:[[1.01,0]]}],[{...area,action:'subtract'}]]) {
+      assert.equal(reopen({mode:'whole',protect:bad}),undefined);
+    }
+    for (const sample of [[null],[{...pin,points:[]}],[{...pin,text:null}],[{...mark,radius:NaN}],
+        [{...mark,points:[[.1]]}],[{...mark,kind:'unknown'}],Array(13).fill(pin)]) {
+      assert.equal(reopen({mode:'notes',notes:sample}),undefined);
+    }
+  }
+});
+
+test('reopened gallery Direct keeps original prompts and languages when saving the local overlay', async () => {
+  const prompts = [
+    { language: 'zh_hant', text: '紅葉', is_primary: true, is_original: false },
+    { language: 'en', text: 'Red leaves', is_primary: false, is_original: true },
+  ];
+  let body;
+  const job = { id: 'direct', mode: 'image_edit', source_item_id: 'source', prompt_text: 'Cutout · Direct' };
+  const c = { ...imageRequestContext(), sourceJob: job, item: { id: 'source', title: 'Gallery', prompts },
+    locked: {current: false}, alive: {current: true}, result: { id: 'overlay' },
+    setSaving() {}, setError() {}, setResult() {}, onSaved() {}, l: {failed: 'failed'},
+    api: { acceptGenerationJobAsNewItem: async (id, payload) => { body = payload; return {job:{id,status:'accepted'}}; } } };
+  await handler(imageEditor,'save',c)();
+  assert.deepEqual(JSON.parse(JSON.stringify(body.prompts)), prompts);
+  assert.equal(body.include_reference_images, false);
+});
+
+test('local cutouts never carry a paid model or expose working files as a prompt draft', async () => {
+  for (const method of ['subject', 'solid', 'manual']) {
+    const calls = [];
+    const c = {
+      ...imageRequestContext(), mode: 'cutout', localCutout: true, apiChoice: 'previous-model',
+      locked: { current: false }, alive: { current: true }, dimensions: [1024, 1024],
+      result: undefined, item: undefined, sourceJob: { result_path: 'generation-results/j/image.png' },
+      cutout: { method, t: { [method]: method } }, brushPair: undefined,
+      setBusy: () => {}, setError: () => {}, setJob: () => {},
+      api: { createGenerationJob: async payload => { calls.push(payload); return { id: 'local' }; } },
+    };
+    const steps = [{ action: 'hide', radius: 0, points: [[.5, .5]] }];
+    await handler(imageEditor, 'apply', c)(method === 'manual' ? steps : undefined);
+    assert.equal(calls.length, 1);
+    const [sent] = calls;
+    assert.equal(sent.provider, 'openai_codex_oauth_native');
+    assert.equal(sent.model, undefined);
+    assert.equal(sent.parameters.quality, undefined);
+    assert.equal(sent.parameters.input_images[0].result_path, c.sourceJob.result_path);
+    assert.equal(sent.parameters.image_edit.method, method);
+    assert.equal(isRefinement(sent), true);
+  }
 });
 
 test('failed image edits retain last result and allow explicit retry only', async () => {
@@ -85,7 +251,7 @@ test('pin and mark submit together with a neutral summary and frozen geometry', 
 });
 
 test('notes keep stable IDs while enforcing 12 notes and per-note/global point limits', () => {
-  const c = { editingLocked: false, notesMode: true, mode: 'pin', notes: [], radius: .04, nextNoteId: { current: 4 }, drawing: { current: undefined }, setSelectedNote: id => { c.selected = id; }, setCursor: () => {}, setNotes: fn => { c.notes = fn(c.notes); }, focusNote: () => {} };
+  const c = { editingLocked: false, notesMode: true, mode: 'pin', notes: [], radius: .04, nextNoteId: { current: 4 }, setSelectedNote: id => { c.selected = id; }, setCursor: () => {}, setNotes: fn => { c.notes = fn(c.notes); }, focusNote: () => {} };
   const start = handler(imageEditor, 'startArea', c);
   start([.1,.2]); start([.3,.4]);
   assert.ok(c.notes.every(note => note.kind === 'pin' && !Object.hasOwn(note, 'radius')));
@@ -94,8 +260,11 @@ test('notes keep stable IDs while enforcing 12 notes and per-note/global point l
   assert.equal(c.notes.map(note => note.id).join(','), '5,6');
   c.notes = Array.from({ length: 12 }, () => ({ points: [[0,0]] })); start([0,0]); assert.equal(c.notes.length, 12);
   c.notes = Array.from({ length: 10 }, () => ({ points: Array.from({ length: 1000 }, () => [0,0]) })); start([0,0]); assert.equal(c.notes.length, 10);
-  c.mode = 'mark'; c.notes = [{ id: 8, kind: 'mark', points: Array.from({ length: 1000 }, () => [0,0]) }]; c.drawing.current = c.notes[0];
-  start([.8,.8], true); assert.equal(c.notes[0].points.length, 1000);
+  c.mode = 'mark'; c.notes = [];
+  c.keyboardMark = { id: 8, kind: 'mark', points: Array.from({ length: 999 }, () => [0,0]) };
+  start([.8,.8], true); assert.equal(c.keyboardMark.points.length, 1000);
+  start([.9,.9], true); assert.equal(c.keyboardMark.points.length, 1000);
+  assert.equal(c.notes.length,0);
 });
 
 test('resize validates local pixel bounds and keeps image dimensions out of notes requests', () => {
@@ -121,13 +290,36 @@ test('image editor save is serialized and creates a distinct new Library item', 
   const calls = [];
   const c = { ...imageRequestContext(), locked: { current: false }, alive: { current: true }, result: { id: 'latest' }, item: { title: 'Original' }, language: 'en', l: { failed: 'failed' }, setSaving: () => {}, setError: () => {}, setResult: () => {}, onSaved: () => {}, api: { acceptGenerationJobAsNewItem: (id, payload) => { calls.push([id,payload]); return new Promise(resolve => { finish = resolve; }); } } };
   const save = handler(imageEditor, 'save', c);
+  c.gesture.current = { id: 4 };
+  await save();
+  assert.equal(calls.length, 0, 'An active stroke blocks saving the previous version');
+  c.gesture.current = undefined;
   const pending = save(); await save();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], 'latest');
   assert.equal(calls[0][1].title, 'Original · Edited');
   assert.equal(calls[0][1].notes, '');
+  assert.equal(calls[0][1].include_reference_images, false);
   finish({ job: { id: 'latest', status: 'accepted' } }); await pending;
   assert.equal(c.locked.current, false);
+});
+
+test('image edit can explicitly attach only the selected version to its source', async () => {
+  let request;
+  const c = {
+    ...imageRequestContext(), locked: { current: false }, alive: { current: true },
+    result: { id: 'v2', source_item_id: 'source' }, item: { id: 'source' },
+    l: { failed: 'failed' }, setSaving: () => {}, setError: () => {}, setResult: () => {}, onSaved: () => {},
+    api: {
+      acceptGenerationJobIntoItem: async (id, itemId) => {
+        request = [id, itemId];
+        return { job: { id, status: 'accepted' } };
+      },
+      acceptGenerationJobAsNewItem: () => assert.fail('explicit source save cannot create a new item'),
+    },
+  };
+  await handler(imageEditor, 'save', c)(true);
+  assert.deepEqual(request, ['v2', 'source']);
 });
 
 test('saving an image edit preserves source reusable prompts without nested provenance', async () => {
@@ -189,7 +381,11 @@ test('inline image close confirmation focuses Keep editing and Escape cancels on
   const keep = nodes.find(node => node.props['data-modal-initial-focus']);
   assert.equal(keep.props.onClick, cancel); assert.equal(keep.children[0], 'Keep editing');
   const escape = handler(modalFocus, 'handleModalKeyDown', { onEscapeRef: { current: onEscape } });
-  escape({ key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} });
+  escape({ key: 'Escape', nativeEvent: { isComposing: true }, preventDefault: () => assert.fail('Do not intercept IME keys') });
+  assert.equal(c.closeDestination, true);
+  escape({ key: 'Escape', nativeEvent: { keyCode: 229 }, preventDefault: () => assert.fail('Do not intercept IME keys') });
+  assert.equal(c.closeDestination, true);
+  escape({ key: 'Escape', nativeEvent: {}, preventDefault: () => {}, stopPropagation: () => {} });
   assert.equal(c.closeDestination, undefined);
   assert.match(imageEditor, /inert=\{closeDestination !== undefined\}/);
 });
@@ -233,7 +429,7 @@ function imagePollingContext(responses) {
   const tasks = [];
   const calls = [];
   const c = {
-    submittedMode: { current: 'whole' }, revisions: [], revision: -1, setRevisions: fn => { c.revisions = fn(c.revisions); }, setRevision: value => { c.revision = value; }, setSizeEdited: () => {},
+    submittedMode: { current: 'whole' }, revisions: [], revision: -1, setRevisions: fn => { c.revisions = fn(c.revisions); }, setRevision: value => { c.revision = value; }, setSizeEdited: () => {}, setSize: () => {},
     job: { id: 'original-job', status: 'running' }, pollPaused: false, locked: { current: true }, applied: { current: '' }, l: { failed: 'failed' }, r: { reconnecting: 'reconnecting', unreachable: 'unreachable' }, AbortController,
     setTimeout: (fn, delay) => { const task = { fn, delay, active: true }; tasks.push(task); return task; }, clearTimeout: task => { if (task) task.active = false; },
     setError: value => { c.error = value; }, setJob: value => { c.job = value; }, setPollPaused: value => { c.pollPaused = value; }, setBusy: value => { c.busy = value; },
@@ -242,10 +438,30 @@ function imagePollingContext(responses) {
   };
   c.tick = async () => { const task = tasks.find(t => t.active && t.delay !== 12000); assert.ok(task, 'missing scheduled poll'); task.active = false; await task.fn(); };
   c.pending = () => tasks.filter(t => t.active && t.delay !== 12000).length;
+  c.nextDelay = () => tasks.find(t => t.active && t.delay !== 12000)?.delay;
   c.calls = calls;
   c.fireReadTimeout = () => { const task = tasks.find(t => t.active && t.delay === 12000); assert.ok(task); task.active = false; task.fn(); };
   return c;
 }
+
+test('only local edits request a prompt status read and a running job backs off', async () => {
+  for (const mode of ['resize', 'refine', 'local_cutout', 'cutout', 'erase', 'notes', 'whole']) {
+    const local = ['resize', 'refine', 'local_cutout'].includes(mode);
+    const c = imagePollingContext([]);
+    c.job.parameters = { image_edit: { mode } };
+    c.api.generationJob = async (id, signal, preferWait) => {
+      assert.equal(id, c.job.id);
+      assert.equal(preferWait, local);
+      return c.job;
+    };
+    const close = handler(imageEditor, 'pollEffect', c)();
+    assert.equal(c.nextDelay(), local ? 0 : 500);
+    await c.tick();
+    assert.equal(c.nextDelay(), 1500);
+    close();
+    assert.equal(c.pending(), 0);
+  }
+});
 
 test('image poll transient failures are visible and recover the same job', async () => {
   const c = imagePollingContext([new Error('offline'), { id: 'original-job', status: 'running' }, new Error('offline again'), { id: 'original-job', status: 'succeeded', result_path: 'result.png' }]);
@@ -312,15 +528,52 @@ test('hung image submit/save time out without losing result or trapping close fo
   }
 });
 function handler(source, name, context) {
+  if ([generation, imageEditor, queueDrawer].includes(source)) {
+    context.generationSaveError ??= handler(generationSets, 'generationSaveError', context);
+    context.makeTranslator ??= () => key => key;
+  }
+  context.isApiJob ??= isApiJob;
+  if (source !== brushEditor) context.isRefinement ??= isRefinement;
+  if (source !== brushEditor && source !== cutoutUtils) context.isDirectCutout ??= isDirectCutout;
+  if (source === generation || source === imageEditor && name !== 'isCanvasJob') {
+    context.isCanvasJob ??= handler(imageEditor, 'isCanvasJob', {});
+  }
+  context.IMAGE_API ??= IMAGE_API;
+  context.paid ??= false;
   if (source === generation) {
+    context.savePanelClosingRef ??= { current: false };
     context.editSessionStatus ??= { current: {} };
     context.editResults ??= [];
+    if (['discardJob', 'discardAndRetryJob'].includes(name)) {
+      context.editAttachments ??= [];
+      context.parkedResultPaths ??= [];
+      context.isDraftReference ??= handler(generation, 'isDraftReference', context);
+    }
     if (!['resumeOwnedEdit', 'hasProtectedEditSession'].includes(name)) {
       context.resumeOwnedEdit ??= handler(generation, 'resumeOwnedEdit', context);
       context.hasProtectedEditSession ??= handler(generation, 'hasProtectedEditSession', context);
     }
   }
   if (source === imageEditor) {
+    if (name === 'pollEffect' || name === 'changeRevision') {
+      context.loadRevision ??= handler(imageEditor, 'loadRevision', context);
+    }
+    context.refining ??= false;
+    context.gesture ??= { current: undefined };
+    context.drawing ??= false;
+    context.setDrawing ??= value => { context.drawing = value; };
+    context.protectedAreas ??= [];
+    context.eraseStrokes ??= context.strokes || [];
+    context.retarget ??= undefined;
+    context.keyboardMark ??= undefined;
+    context.setKeyboardMark ??= value => { context.keyboardMark = value; };
+    context.placeholder ??= { current: undefined };
+    context.boxAnchor ??= undefined;
+    context.subtract ??= false;
+    context.setRetarget ??= () => {};
+    context.rememberNotes ??= () => {};
+    context.setProtectedAreas ??= () => {};
+    context.setProtection ??= () => {};
     if (!Object.hasOwn(context, 'sourceJob')) context.sourceJob = undefined;
     if (!Object.hasOwn(context, 'heldDraft')) Object.defineProperty(context, 'heldDraft', { get: () => Boolean(context.pendingEdits && !(context.busy && context.job && ['queued', 'running'].includes(context.job.status) && !context.pendingSubmission?.current)) });
     if (!Object.hasOwn(context, 'unsavedVersions')) Object.defineProperty(context, 'unsavedVersions', { get: () => (context.revisions?.length ? context.revisions : context.result ? [context.result] : []).filter(step => step.status !== 'accepted' && !step.accepted_image_id).length });
@@ -334,12 +587,19 @@ function handler(source, name, context) {
   }
   visit(tree);
   assert.ok(expression, `Missing handler ${name}`);
+  if (ts.isCallExpression(expression) && expression.expression.getText(tree) === 'useCallback') {
+    expression = expression.arguments[0];
+  }
   const code = ts.transpileModule(`(${expression.getText(tree).replace(/^export\s+/, '')})`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
   return vm.runInNewContext(code, context);
 }
 function draftContext(overrides = {}) {
   const context = {
-    busy: false, isClosing: false, isHistoryReview: false,
+    busy: false, isClosing: false, isHistoryReview: false, onSaveDraft: undefined, initialJobId: undefined,
+    readingAttachments: false, readingAttachmentsRef: { current: false }, closeStartedRef: { current: false },
+    createJobInFlightRef: { current: false }, hasParkedDraft: false,
+    promptLanguage: 'en', provider: 'openai_codex_oauth_native', aspectRatio: 'auto', quality: 'high', grokQuality: 'medium', grokResolution: '1k',
+    apiQuality: 'medium', apiImageModel: 'gpt-image-2.6-sunburst',
     editSessionStatus: { current: {} }, editCopy: { loss: 'Lose ${count} edited versions?' },
     promptText: 'draft', editAttachments: [{ id: 'ref' }], templateValues: {},
     openingDraftRef: { current: { prompt: 'draft', attachmentIds: 'ref', templateValues: {} } },
@@ -348,6 +608,10 @@ function draftContext(overrides = {}) {
     window: { confirm: () => { context.confirms++; return context.allowDiscard; } },
     ...overrides,
   };
+  context.composerStartedRef = { current: !context.initialJobId };
+  const settings = ['promptLanguage', 'provider', 'aspectRatio', 'quality', 'grokQuality', 'grokResolution', 'apiQuality', 'apiImageModel'];
+  Object.defineProperty(context, 'draftSettings', { get: () => Object.fromEntries(settings.map(key => [key, context[key]])) });
+  context.openingDraftRef.current.settings ??= context.draftSettings;
   context.hasUnsubmittedDraft = handler(generation, 'hasUnsubmittedDraft', context);
   return context;
 }
@@ -365,6 +629,189 @@ test('generated editor submits the selected version without saving the base or r
   await handler(imageEditor, 'apply', c)();
   assert.equal(payloads[1].parameters.input_images[0].result_path, c.result.result_path);
   assert.equal(payloads.length, 2);
+});
+
+test('closing a composer keeps its prompt, options, and attachments for the next open', () => {
+  let saved;
+  const c = draftContext({
+    promptText: 'Keep this draft', promptLanguage: 'en', templateValues: { subject: 'cup' },
+    provider: 'xai_grok_oauth', aspectRatio: '16:9', quality: 'high', grokQuality: 'low', grokResolution: '2k',
+    onSaveDraft: draft => { saved = draft; },
+  });
+  assert.equal(handler(generation, 'handleClose', c)(), true);
+  assert.equal(c.confirms, 0);
+  assert.equal(saved.dirty, true);
+  assert.equal(saved.promptText, 'Keep this draft');
+  assert.equal(saved.promptLanguage, 'en');
+  assert.equal(saved.attachments, c.editAttachments);
+  assert.equal(saved.templateValues, c.templateValues);
+  assert.equal(saved.provider, c.provider);
+  assert.equal(saved.aspectRatio, c.aspectRatio);
+  assert.equal(saved.grokResolution, c.grokResolution);
+  assert.equal(saved.baseline, c.openingDraftRef.current);
+});
+
+test('history saves a draft only after explicit conversion and honors a distinct parked draft', () => {
+  const saved = [];
+  const history = draftContext({ initialJobId: 'history', hasParkedDraft: true, onSaveDraft: draft => saved.push(draft) });
+  assert.equal(handler(generation, 'handleClose', history)(), true);
+  assert.equal(handler(generation, 'handleClose', history)(), false);
+  assert.equal(saved.length, 0);
+  assert.equal(history.confirms, 0);
+
+  for (const hasParkedDraft of [false, true]) {
+    const c = draftContext({ initialJobId: 'history', hasParkedDraft, onSaveDraft: draft => saved.push(draft) });
+    Object.assign(c, {
+      ensureBatchReviewSession: () => undefined, setTemplateValues: values => { c.templateValues = values; },
+      jobAttachments: () => [], restorableJobAttachments: () => [], jobPrompt: () => 'Loaded prompt',
+      jobAspectRatio: () => '3:2', jobQuality: () => 'high',
+      setPromptText: value => { c.promptText = value; }, setPromptLanguage: value => { c.promptLanguage = value; },
+      setAspectRatio: value => { c.aspectRatio = value; }, setQuality: () => {}, setProvider: () => {},
+      setEditAttachments: value => { c.editAttachments = value; }, setHistoryReviewJobId: () => {},
+      setMessage: () => {}, api: { createGenerationJob: () => assert.fail('loading cannot submit a job') },
+    });
+    c.window.requestAnimationFrame = () => {};
+    const load = handler(generation, 'useJobAsDraft', c);
+    if (hasParkedDraft) {
+      load({ id: 'history' });
+      assert.equal(c.confirms, 1);
+      assert.equal(c.promptText, 'draft');
+      assert.equal(c.composerStartedRef.current, false);
+      c.allowDiscard = true;
+    }
+    load({ id: 'history' });
+    assert.equal(c.confirms, hasParkedDraft ? 2 : 0);
+    c.promptText = 'Modified after loading';
+    const close = handler(generation, 'handleClose', c);
+    assert.equal(close(), true);
+    assert.equal(close(), false);
+    assert.equal(saved.at(-1).promptText, 'Modified after loading');
+    assert.equal(saved.at(-1).dirty, true);
+  }
+  assert.equal(saved.length, 2);
+});
+
+test('a changed composer reached from history asks before replacing a parked draft on exit', () => {
+  const saved = [];
+  const c = draftContext({ initialJobId: 'history', hasParkedDraft: true, onSaveDraft: draft => saved.push(draft) });
+  c.editAttachments = [{ id: 'result-from-history' }];
+  const close = handler(generation, 'handleClose', c);
+  assert.equal(close(), false);
+  assert.equal(c.confirms, 1);
+  assert.equal(saved.length, 0);
+  c.allowDiscard = true;
+  assert.equal(close(), true);
+  assert.equal(close(), false);
+  assert.equal(saved[0].attachments[0].id, 'result-from-history');
+});
+
+test('returning to history after editing a draft cannot silently drop it', () => {
+  const saved = [];
+  const c = draftContext({ initialJobId: 'history', hasParkedDraft: true, onSaveDraft: draft => saved.push(draft) });
+  c.promptText = 'Edited from Back to draft';
+  c.isHistoryReview = true;
+  const close = handler(generation, 'handleClose', c);
+  assert.equal(close(), false);
+  assert.equal(c.confirms, 1);
+  assert.equal(saved.length, 0);
+  c.allowDiscard = true;
+  assert.equal(close(), true);
+  assert.equal(saved[0].promptText, c.promptText);
+});
+
+test('options-only changes count as an unsent draft, and restoring options clears it', () => {
+  const c = draftContext();
+  for (const [key, value] of [['promptLanguage', 'zh_hant'], ['aspectRatio', '16:9'], ['quality', 'low'], ['provider', 'xai_grok_oauth'], ['grokResolution', '2k']]) {
+    const initial = c[key];
+    c[key] = value;
+    assert.equal(c.hasUnsubmittedDraft(), true, key);
+    c[key] = initial;
+    assert.equal(c.hasUnsubmittedDraft(), false, key);
+  }
+});
+
+test('selected attachments finish or report errors before Generate and close can proceed', async () => {
+  for (const outcome of ['onload', 'onerror', 'onabort']) {
+    let reader;
+    const messages = [];
+    const saved = [];
+    const c = draftContext({ editAttachments: [], onSaveDraft: draft => saved.push(draft) });
+    Object.assign(c, {
+      selectedProviderMaxInputImages: 4, setGenerationCountMenuOpen: () => {},
+      setReadingAttachments: value => { c.readingAttachments = value; },
+      setEditAttachments: update => { c.editAttachments = update(c.editAttachments); },
+      setMessage: value => messages.push(value), attachmentInputRef: { current: { value: 'chosen' } },
+      FileReader: class { readAsDataURL() { reader = this; } },
+    });
+    const upload = handler(generation, 'addUploadedAttachments', c)([{ type: 'image/png', name: 'source.png' }]);
+    assert.equal(c.readingAttachments, true);
+    await handler(generation, 'createJob', c)();
+    const close = handler(generation, 'handleClose', c);
+    assert.equal(close(), false);
+    assert.equal(saved.length, 0);
+    reader.result = 'data:image/png;base64,YQ==';
+    reader[outcome]();
+    await upload;
+    assert.equal(c.readingAttachments, false);
+    assert.equal(c.attachmentInputRef.current.value, '');
+    assert.equal(close(), true);
+    assert.equal(saved[0].attachments.length, outcome === 'onload' ? 1 : 0);
+    assert.equal(messages.at(-1), outcome === 'onload' ? 'attachmentAdded' : 'attachmentReadFailed');
+    if (outcome === 'onload') assert.equal(saved[0].attachments[0].dataUrl, reader.result);
+  }
+});
+
+test('the final attachment slot remains reserved until its file read finishes', async () => {
+  let reader;
+  const c = draftContext({ editAttachments: [{ id: 'first' }], selectedProviderMaxInputImages: 2 });
+  Object.assign(c, {
+    setGenerationCountMenuOpen: () => {}, setHistoryReviewJobId: () => {}, setMessage: () => {},
+    setReadingAttachments: value => { c.readingAttachments = value; },
+    setEditAttachments: update => { c.editAttachments = update(c.editAttachments); },
+    attachmentInputRef: { current: {} },
+    jobResultUrl: job => job.result_path,
+    libraryAttachment: image => ({ id: image.id, imageId: image.id }),
+    FileReader: class { readAsDataURL() { reader = this; } },
+  });
+  const upload = handler(generation, 'addUploadedAttachments', c)([{ type: 'image/png', name: 'last.png' }]);
+  handler(generation, 'addResultAsAttachment', c)({ id: 'stage', result_path: 'result.png' });
+  handler(generation, 'addLibraryAttachment', c)({ id: 'library' }, 'Library');
+  reader.result = 'data:image/png;base64,YQ==';
+  reader.onload();
+  await upload;
+  assert.equal(c.editAttachments.length, 2);
+  assert.equal(c.editAttachments[1].dataUrl, reader.result);
+});
+
+test('results referenced by a current or parked draft cannot be discarded or replaced', async () => {
+  for (const name of ['discardJob', 'discardAndRetryJob']) {
+    for (const active of [true, false]) {
+      const c = draftContext({
+        editAttachments: active ? [{ resultPath: 'result.png' }] : [],
+        parkedResultPaths: active ? [] : ['result.png'],
+        ensureBatchReviewSession: () => assert.fail('draft reference must stay usable'),
+      });
+      await handler(generation, name, c)({ id: 'stage', result_path: 'result.png' });
+    }
+  }
+});
+
+test('source attachment uses the actual submitted prompt, language, and item', () => {
+  const c = {
+    item: { id: 'A', prompts: [{ language: 'en', text: 'Source' }, { language: 'zh_hant', text: '原文' }] },
+    promptText: 'Unsubmitted local draft',
+  };
+  const eligible = handler(generation, 'canAttachToSourceItem', c);
+  const record = { source_item_id: 'A', prompt_text: 'Source', prompt_language: 'en' };
+  assert.equal(eligible(record), true);
+  assert.equal(eligible({ ...record, edited_prompt_text: 'Different scene' }), false);
+  assert.equal(eligible({ ...record, edited_prompt_text: ' 原文 ', prompt_language: 'zh_hant' }), true);
+  assert.equal(eligible({ ...record, prompt_language: 'zh_hans' }), false);
+  assert.equal(eligible({ ...record, source_item_id: 'B' }), false);
+  const edit = { ...record, mode: 'image_edit', prompt_text: 'Resize', parameters: { image_edit: { mode: 'resize' } } };
+  assert.equal(eligible(edit), true);
+  assert.equal(eligible({ ...edit, source_item_id: 'B' }), false);
+  assert.equal(eligible({ ...edit, parameters: { input_images: [{}] } }), false);
 });
 
 test('generator close counts every session once, preserves cancellation, and allows durable jobs', () => {
@@ -397,7 +844,7 @@ test('version completion appends a branch without erasing later versions', () =>
   const revisions = [{ id: 'v1' }, { id: 'v2' }];
   const c = { job: { id: 'v3', status: 'succeeded', result_path: 'v3.png' }, applied: { current: '' },
     revisions, revision: 0, submittedMode: { current: 'whole' }, locked: { current: true },
-    setPath: () => {}, setResult: () => {}, setDimensions: () => {}, setPrompt: () => {}, setBusy: () => {},
+    setPath: () => {}, setResult: () => {}, setDimensions: () => {}, setSize: () => {}, setSizeEdited: () => {}, setPrompt: () => {}, setBusy: () => {},
     setRevisions: fn => { c.revisions = fn(c.revisions); }, setRevision: value => { c.revision = value; } };
   handler(imageEditor, 'pollEffect', c)();
   assert.equal(c.revisions.map(step => step.id).join(','), 'v1,v2,v3'); assert.equal(c.revision, 2);
@@ -418,11 +865,13 @@ test('history revision mutations and nested editing route to the owning session'
   for (const childId of ['v1', 'v2', 'running-child']) {
     for (const name of ['previewHistoryJob', 'acceptAttach', 'acceptIntoGroupedItem', 'openSaveAsNewReview', 'acceptAsNew', 'cancelJob', 'discardJob', 'discardAndRetryJob', 'retryFailedJob', 'markStaleRunningJobFailed']) {
       const c = { editSessionStatus: { current: { original: { childJobIds: ['v1', 'v2', 'running-child'] } } },
-        reviewJob: { id: childId }, setEditingResultId: id => { c.owner = id; }, setShowHistoryDrawer: open => { c.historyOpen = open; },
+        reviewJob: { id: childId }, setEditingResult: choice => { c.choice = choice; }, setShowHistoryDrawer: open => { c.historyOpen = open; },
         setBusy: () => assert.fail('session-owned revision must not mutate independently'),
       };
       await handler(generation, name, c)({ id: childId });
-      assert.equal(c.owner, 'original', `${name}: ${childId}`); assert.equal(c.historyOpen, false);
+      assert.equal(c.choice.sourceId, 'original', `${name}: ${childId}`);
+      assert.equal(c.choice.versionId, childId);
+      assert.equal(c.historyOpen, false);
     }
   }
   const c = { editSessionStatus: { current: { original: { childJobIds: ['v1'] } } } };
@@ -497,7 +946,7 @@ test('generation acknowledgement rebaselines the submitted snapshot, not edits t
     createJobInFlightRef: { current: false }, hasMissingTemplateValues: false,
     resolvedPrompt: 'submitted A', selectedProviderCanGenerateDraft: true,
     provider: 'openai_codex_oauth_native', batchReviewSession: undefined, batchReviewPaused: false,
-    jobsRequestRef: { current: 0 }, defaultPrompt: '', defaultPromptLanguage: 'en', item: undefined,
+    jobsRequestRef: { current: 0 }, defaultPrompt: '', promptLanguage: 'en', item: undefined,
     hasTemplateVariables: false, selectedProvider: undefined, aspectRatio: 'auto', quality: 'high',
     imageAttachmentPayload: () => [], setBusy: () => {}, setMessage: value => { c.message = value; },
     setGenerationCountMenuOpen: () => {}, setHistoryReviewJobId: () => {}, invalidateGenerationSetRequest: () => {},
@@ -559,7 +1008,7 @@ test('history focus restores only after the closed drawer has committed', () => 
   const tree = ts.createSourceFile('component.tsx', generation, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let effect;
   function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(tree) === 'useEffect'
+    if (ts.isCallExpression(node) && node.expression.getText(tree) === 'useLayoutEffect'
       && node.arguments[0]?.getText(tree).includes('if (showHistoryDrawer || !historyFocusReturnPendingRef.current)')) effect = node.arguments[0];
     ts.forEachChild(node, visit);
   }
@@ -625,10 +1074,11 @@ test('generation details suppress duplicated prompts but retain distinct histori
     assert.equal(handler(detail, 'hasDistinctGenerationPrompt', { item, selectedImage: { generation_prompt_text: text } }), expected);
   }
   assert.match(detail, /selectedImage\?\.generation_job_id && canGenerate && <button[^>]*generation-history-link/);
-  assert.match(detail, /className="prompt-generate-action"[^\n]*aria-label=\{t\('reusePrompt'\)\} title=\{t\('reusePrompt'\)\}>\{imageGenerateIcon\}<\/button>/);
+  assert.match(detail, /className="prompt-generate-action"[\s\S]*?generateFromSelection\(false\)[\s\S]*?t\('galleryReuse'\)/);
+  assert.match(detail, /selectedImage && <button type="button" className="prompt-reference-action"[\s\S]*?generateFromSelection\(true\)[\s\S]*?t\('galleryReuseImage'\)/);
   assert.doesNotMatch(detail, /prompt-panel-footer|mobile-generate-variant-label/);
   assert.doesNotMatch(detail, /prompt-copy-(?:label|full-label|short-label)/);
-  assert.match(detail, /<span className="prompt-block-actions">[\s\S]*?className="prompt-copy-icon"[\s\S]*?className="prompt-edit-icon"[\s\S]*?className="prompt-generate-action"[\s\S]*?<\/span>/);
+  assert.match(detail, /<span className="prompt-block-actions">[\s\S]*?className="prompt-copy-icon"[\s\S]*?className="prompt-edit-icon"[\s\S]*?<\/span>/);
   assert.doesNotMatch(detail, /<strong>\{t\('cardPrompt'\)\}<\/strong>/);
   const styles = await readFile(new URL('../frontend/src/styles.css', import.meta.url), 'utf8');
   assert.match(styles, /\.detail-side \.prompt-panel-body\{max-height:min\(50dvh,480px\);overflow-y:auto/);
@@ -670,12 +1120,10 @@ test('provider readiness stays loading until the request settles and ignores an 
     let resolve, reject, cleanup;
     const request = new Promise((yes, no) => { resolve = yes; reject = no; });
     const loading = [], providers = [];
-    vm.runInNewContext(code, {
+    vm.runInNewContext(code, { IMAGE_API,
       useEffect: callback => { cleanup = callback(); }, api: { generationProviders: () => request },
       setProvidersLoading: value => loading.push(value), setProviders: value => providers.push(value),
-      setProvider: () => {}, providerCanGenerate: () => true, defaultAiProvider: 'openai_codex_oauth_native',
-      item: undefined, initialJobId: undefined, refreshStatus: () => {},
-      jobsRequestRef: { current: 0 }, statusRefreshRequestRef: { current: 0 }, statusRefreshBusyRef: { current: false },
+      setProvider: () => {}, providerRef: { current: 'openai_codex_oauth_native' }, providerCanGenerate: () => true, defaultAiProvider: 'openai_codex_oauth_native', providerRefreshKey: 0,
     });
     assert.deepEqual(loading, [true]);
     if (outcome === 'unmounted') cleanup();
@@ -685,13 +1133,68 @@ test('provider readiness stays loading until the request settles and ignores an 
     assert.deepEqual(loading, outcome === 'unmounted' ? [true] : [true, false]);
     assert.equal(providers.length, outcome === 'unmounted' ? 0 : 1);
   }
+  const selectedProvider = { current: 'xai_grok_oauth' };
+  const states = [];
+  const dependencyKeys = [];
+  for (const providerRefreshKey of [0, 1]) {
+    vm.runInNewContext(code, { IMAGE_API,
+      useEffect: (callback, dependencies) => {
+        dependencyKeys.push(dependencies[1]);
+        callback();
+      },
+      api: { generationProviders: async () => [
+        { provider: 'openai_codex_oauth_native', available: true },
+        { provider: 'xai_grok_oauth', available: providerRefreshKey > 0 },
+      ] },
+      setProvidersLoading: () => {}, setProviders: value => states.push(value),
+      setProvider: value => { selectedProvider.current = value; }, providerRef: selectedProvider,
+      providerCanGenerate: value => value.available, defaultAiProvider: 'openai_codex_oauth_native', providerRefreshKey,
+    });
+    await new Promise(done => setImmediate(done));
+  }
+  assert.deepEqual(dependencyKeys, [0, 1]);
+  assert.equal(states[0][1].available, false);
+  assert.equal(states[1][1].available, true);
+  assert.equal(selectedProvider.current, 'xai_grok_oauth');
+  const automatic = draftContext();
+  await vm.runInNewContext(code, { IMAGE_API,
+    useEffect: callback => { callback(); },
+    api: { generationProviders: async () => [{ provider: 'xai_grok_oauth', available: true }] },
+    setProvidersLoading: () => {}, setProviders: () => {},
+    setProvider: value => { automatic.provider = value; }, providerRef: { current: automatic.provider },
+    openingDraftRef: automatic.openingDraftRef,
+    providerCanGenerate: value => value.available, defaultAiProvider: automatic.provider, providerRefreshKey: 0,
+  });
+  await new Promise(done => setImmediate(done));
+  assert.equal(automatic.provider, 'xai_grok_oauth');
+  assert.equal(automatic.hasUnsubmittedDraft(), false);
+  const paid = draftContext({ provider: IMAGE_API });
+  await vm.runInNewContext(code, {
+    IMAGE_API, useEffect: callback => { callback(); },
+    api: { generationProviders: async () => [{ provider: 'xai_grok_oauth', available: true }] },
+    setProvidersLoading: () => {}, setProviders: () => {},
+    setProvider: value => { paid.provider = value; }, providerRef: { current: paid.provider },
+    openingDraftRef: paid.openingDraftRef,
+    providerCanGenerate: value => value.available, defaultAiProvider: 'xai_grok_oauth', providerRefreshKey: 0,
+  });
+  await new Promise(done => setImmediate(done));
+  assert.equal(paid.provider, IMAGE_API, 'never switch a parked API draft to an OAuth account');
   assert.match(generation, /const selectedProviderCanGenerate = !providersLoading && providerCanGenerate\(selectedProvider\)/);
-  assert.match(generation, /!providersLoading && !selectedProviderCanGenerateDraft && <div className="generation-provider-status"/);
+  const blocker = generation.match(/const providerBlocker = ([^;\n]+);/)?.[1];
+  assert.ok(blocker);
+  for (const providersLoading of [true, false]) {
+    for (const selectedProviderCanGenerateDraft of [true, false]) {
+      const actual = vm.runInNewContext(blocker, { providersLoading, selectedProviderCanGenerateDraft, compactProviderMessage: 'Reconnect' });
+      assert.equal(actual, !providersLoading && !selectedProviderCanGenerateDraft ? 'Reconnect' : undefined);
+    }
+  }
+  assert.match(generation, /providerBlocker && <div className="generation-provider-status"/);
+  assert.match(generation, /id="generation-provider-blocker" role="status" aria-live="polite">\{providerBlocker\}/);
 });
 
 test('pending generated-image save announces saving instead of an inert save action', () => {
   assert.match(generation, /aria-label=\{t\('saveGeneratedImageAsNew'\)\}\s+aria-busy=\{busy\}/);
-  const expression = generation.match(/onClick=\{acceptAsNew\} disabled=\{busy\}>\{([^\n]+)\}<\/button>/)?.[1];
+  const expression = generation.match(/onClick=\{acceptAsNew\} disabled=\{busy \|\| isSavePanelClosing\}>\{([^\n]+)\}<\/button>/)?.[1];
   assert.ok(expression);
   for (const [busy, hasNext, expected] of [[true, true, 'saving'], [true, false, 'saving'], [false, true, 'saveAndContinue'], [false, false, 'confirmSave']]) {
     assert.equal(vm.runInNewContext(expression, { busy, batchReviewSession: {}, generationReviewNext: () => hasNext, jobs: [], reviewJob: { id: 'job' }, t: key => key }), expected);
@@ -700,20 +1203,31 @@ test('pending generated-image save announces saving instead of an inert save act
 
 test('detail generation cannot leave an unconfirmed prompt edit or pending save', () => {
   const calls = [];
-  const context = { item: { id: 'item' }, copyText: 'saved prompt', prompt: { text: 'saved prompt', language: 'en' }, selectedImage: { id: 'image' }, onGenerate: (...args) => calls.push(args), editingPromptLanguage: 'en', inlineMutationBusy: false };
+  const historyCalls = [];
+  const context = { item: { id: 'item' }, lang: 'en', copyText: 'saved prompt', prompt: { text: 'saved prompt', language: 'en' }, selectedImage: { id: 'image' }, onGenerate: (...args) => calls.push(args), onGenerationHistory: (...args) => historyCalls.push(args), editingPromptLanguage: 'en', inlineLocked: false, canLeaveInlineEditor: () => true };
+  context.canOpenGeneration = handler(detail, 'canOpenGeneration', context);
   const generate = handler(detail, 'generateFromSelection', context);
-  generate(false); generate(true);
+  const history = handler(detail, 'openGenerationHistory', context);
+  generate(false); generate(true); history('saved-job');
   assert.equal(calls.length, 0);
-  context.editingPromptLanguage = undefined; context.inlineMutationBusy = true;
-  generate(false); generate(true);
+  assert.equal(historyCalls.length, 0);
+  context.editingPromptLanguage = undefined; context.inlineLocked = true;
+  generate(false); generate(true); history('saved-job');
   assert.equal(calls.length, 0);
-  context.inlineMutationBusy = false;
-  generate(false); generate(true);
+  assert.equal(historyCalls.length, 0);
+  context.inlineLocked = false;
+  context.canLeaveInlineEditor = () => false;
+  generate(false); generate(true); history('saved-job');
+  assert.equal(calls.length, 0);
+  assert.equal(historyCalls.length, 0);
+  context.canLeaveInlineEditor = () => true;
+  generate(false); generate(true); history('saved-job');
   assert.equal(calls.length, 2);
   assert.equal(calls[0][1].promptText, 'saved prompt');
   assert.equal(calls[0][1].referenceImage, undefined);
   assert.equal(calls[1][1].referenceImage.id, 'image');
-  assert.equal((detail.match(/disabled=\{editingPromptLanguage !== undefined \|\| inlineMutationBusy\}/g) || []).length, 3);
+  assert.deepEqual(historyCalls, [[context.item, 'saved-job', 'image', 'en']]);
+  assert.equal((detail.match(/disabled=\{editingPromptLanguage !== undefined \|\| inlineLocked\}/g) || []).length, 5);
 });
 
 test('failed generated-result save retains metadata and permits a successful retry', async () => {
@@ -814,20 +1328,31 @@ test('failed provider retry and status refresh preserve the composer and result 
 test('prompt save waits for success, retains rejected drafts, and prevents overlapping edits', async () => {
   let finish;
   let requests = 0;
+  const baseline = { id: 'item', prompts: [{ language: 'en', text: 'old' }] };
   const context = {
-    item: { id: 'item', prompts: [{ language: 'en', text: 'old' }] },
-    editingPromptLanguage: 'en', promptDraft: 'new', promptDisplayOrder: ['en', 'zh_hant', 'zh_hans'],
-    inlineMutationBusyRef: { current: false }, t: value => value,
-    api: { updateItem: () => { requests++; return new Promise((resolve, reject) => { finish = { resolve, reject }; }); } },
-    setInlineMutationBusy: value => { context.busy = value; },
+    item: baseline,
+    editingPromptLanguage: 'en', promptDraft: 'new', promptEditBase: { current: baseline },
+    inlineMutationBusyRef: { current: false }, inlineLocked: false, pendingInlineSaveRef: {}, t: value => value,
+    api: {},
+    saveItemEdits: (api, item, edits) => {
+      assert.equal(item, baseline);
+      assert.equal(edits.promptTexts.en, 'new');
+      requests++;
+      return new Promise((resolve, reject) => { finish = { resolve, reject }; });
+    },
+    dirtyItemEdits: (item, edits) => edits,
+    setPendingSave: () => {},
+    setInlineMutationBusy: value => { context.inlineLocked = value; },
     setInlineMutationError: value => { context.error = value; },
     setEditingPromptLanguage: value => { context.editingPromptLanguage = value; },
     setPromptDraft: value => { context.promptDraft = value; },
     setItem: value => { context.item = value; }, onChanged: () => {},
   };
-  for (const name of ['commitInlineUpdate', 'commitPrompt', 'cancelPromptEdit', 'startPromptEdit', 'confirmPromptEdit']) context[name] = handler(detail, name, context);
+  for (const name of ['saveInlineUpdate', 'commitInlineUpdate', 'endPromptEdit', 'cancelPromptEdit', 'startPromptEdit', 'confirmPromptEdit']) {
+    context[name] = handler(detail, name, context);
+  }
   const save = context.confirmPromptEdit();
-  assert.equal(context.busy, true);
+  assert.equal(context.inlineLocked, true);
   assert.equal(context.promptDraft, 'new');
   await context.confirmPromptEdit();
   context.cancelPromptEdit();
@@ -837,11 +1362,11 @@ test('prompt save waits for success, retains rejected drafts, and prevents overl
   finish.reject(new Error('rejected'));
   await save;
   assert.ok(context.error);
-  assert.equal(context.busy, false);
+  assert.equal(context.inlineLocked, false);
   assert.equal(context.editingPromptLanguage, 'en');
   assert.equal(context.promptDraft, 'new');
   const retry = context.confirmPromptEdit();
-  finish.resolve({ ...context.item, prompts: [{ language: 'en', text: 'new' }] });
+  finish.resolve({ status: 'saved', item: { ...context.item, prompts: [{ language: 'en', text: 'new' }] } });
   await retry;
   assert.equal(requests, 2);
   assert.equal(context.editingPromptLanguage, undefined);
@@ -870,7 +1395,7 @@ test('single saved results expose only their own explicit item destination', () 
   for (const id of ['job-A', 'job-B']) {
     const navigations = [];
     const render = handler(generation, 'renderStage', {
-      selectedStageJob: { id, status: 'accepted' }, batchReviewSession: undefined,
+      selectedStageJob: { id, status: 'accepted' }, batchReviewSession: undefined, ResultQuality: 'ResultQuality',
       pendingRetryJobIds: [], acceptedTargets: { 'job-A': { id: 'saved-A', title: 'Saved A' } },
       t: value => value, jobResultUrl: () => 'result.png', isStageFullscreen: false,
       fullscreenFrameRef: {}, resultImageRef: {}, fullscreenCloseRef: {}, X: 'X',
@@ -893,55 +1418,48 @@ test('single saved results expose only their own explicit item destination', () 
 });
 
 test('inline metadata editors keep the draft open until update success', async () => {
-  for (const name of ['InlineEditableField', 'InlineEditableTextArea']) {
-    const start = detail.indexOf(`function ${name}(`);
-    const end = detail.indexOf('\nfunction ', start + 1);
-    const source = detail.slice(start, end > start ? end : detail.indexOf('\nexport default', start));
-    const context = { draft: 'edited', value: 'old', busy: false,
-      onCommit: async () => false,
-      setEditing: value => { context.editing = value; },
-      setDraft: value => { context.draft = value; },
-    };
-    const confirm = handler(source, 'confirm', context);
-    await confirm();
-    assert.equal(context.editing, undefined);
-    assert.equal(context.draft, 'edited');
-    context.busy = true;
-    handler(source, 'cancel', context)();
-    assert.equal(context.draft, 'edited');
-    context.busy = false;
-    context.onCommit = async () => true;
-    await confirm();
-    assert.equal(context.editing, false);
-  }
+  const source = detail.slice(detail.indexOf('function useInlineEditor('), detail.indexOf('function InlineEditableField('));
+  const context = {
+    draft: 'edited', busy: false, baseline: { current: { onCommit: async () => false } },
+    finish: () => { context.finished = true; },
+  };
+  const confirm = handler(source, 'confirm', context);
+  await confirm();
+  assert.equal(context.finished, undefined);
+  assert.equal(context.draft, 'edited');
+  context.busy = true;
+  handler(source, 'cancel', context)();
+  assert.equal(context.draft, 'edited');
+  context.busy = false;
+  context.baseline.current.onCommit = async () => true;
+  await confirm();
+  assert.equal(context.finished, true);
 });
 
-test('clearing translation text does not control or collapse its disclosure', () => {
-  let open;
-  const context = { item: {},
-    initialTraditionalPrompt: () => 'existing translation', promptText: () => '',
-    useState: initial => { open = initial; return [initial, () => {}]; },
-  };
-  // Execute the state initializer that is independent of subsequent field changes.
-  handler(editor, '[translationsOpen, setTranslationsOpen]', context);
-  assert.equal(open, true);
-  assert.match(editor, /open=\{translationsOpen\} onToggle=/);
-  assert.doesNotMatch(editor, /open=\{Boolean\(zhHantPrompt/);
+test('a new form defaults to the UI language while existing works open at their original prompt', () => {
+  const language = handler(editor, 'editorLanguage', { itemOriginalLanguage: item => item?.language });
+  assert.equal(language(undefined, 'zh_hant'), 'zh_hant');
+  assert.equal(language({ language: 'zh_hans' }, 'en'), 'zh_hans');
+  assert.equal(language({ language: 'original' }, 'en'), 'zh_hant');
+  assert.equal(language({ language: 'en' }, 'zh_hant'), 'en');
+  assert.match(editor, /hidden=\{activeLanguage !== field.code\}/);
 });
 
 test('loading a historical draft never claims a clipboard copy or runs a job', () => {
   let message;
   const context = {
+    ...draftContext({ initialJobId: 'job' }),
     provider: 'provider', ensureBatchReviewSession: () => undefined,
     hasUnsubmittedDraft: () => false, setTemplateValues: () => {},
     jobAttachments: () => [{}, {}], restorableJobAttachments: () => [{}],
     jobPrompt: () => 'loaded prompt', jobAspectRatio: () => 'auto', jobQuality: () => 'medium',
-    setPromptText: () => {}, setAspectRatio: () => {}, setQuality: () => {},
+    setPromptText: () => {}, setPromptLanguage: value => { context.promptLanguage = value; }, setAspectRatio: () => {}, setQuality: () => {},
     setProvider: () => {}, setEditAttachments: () => {}, setHistoryReviewJobId: () => {},
     setMessage: value => { message = value; }, t: value => value,
     window: { requestAnimationFrame: () => {} },
   };
-  handler(generation, 'useJobAsDraft', context)({ id: 'job' });
+  handler(generation, 'useJobAsDraft', context)({ id: 'job', prompt_language: 'zh_hant' });
+  assert.equal(context.promptLanguage, 'zh_hant');
   assert.equal(message, 'draftLoaded draftReferencesMissing');
 });
 
@@ -957,11 +1475,11 @@ test('modal focus excludes controls disabled through a fieldset, not only their 
   let prevented = false;
   const container = { querySelectorAll: () => [enabled, inheritedDisabled], contains: () => true };
   const trap = handler(modalFocus, 'handleModalKeyDown', { document, containerRef: { current: container }, FOCUSABLE_SELECTOR: 'button:not(:disabled)' });
-  trap({ key: 'Tab', shiftKey: false, stopPropagation: () => {}, preventDefault: () => { prevented = true; } });
+  trap({ key: 'Tab', nativeEvent: {}, shiftKey: false, stopPropagation: () => {}, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(focused, 1);
   prevented = false;
-  trap({ key: 'Tab', shiftKey: true, stopPropagation: () => {}, preventDefault: () => { prevented = true; } });
+  trap({ key: 'Tab', nativeEvent: {}, shiftKey: true, stopPropagation: () => {}, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(focused, 2);
 });
@@ -992,6 +1510,39 @@ test('starting a pending save moves focus off the newly disabled button into the
   }
 });
 
+test('leaving a generation draft preserves it until the user agrees to replace it', () => {
+  const source = { id: 'A' };
+  const initialDraft = { promptText: 'source text', promptLanguage: 'en' };
+  const draft = { dirty: true, promptText: 'my edits', attachments: [{ id: 'photo' }] };
+  let mayReplace = false;
+  const ctx = {
+    composerDraftRef: { current: { item: source, draft, initialDraft } },
+    generationJobRequestRef: { current: 0 },
+    setGenerationDraft: value => { ctx.initial = value; },
+    setGenerationSourceItem: value => { ctx.source = value; },
+    setRestoredComposerDraft: value => { ctx.restored = value; },
+    setStandaloneGenerationOpen: value => { ctx.open = value; },
+    setFocusedGenerationJobId() {}, cancelPendingEdit() {}, setGenerationQueueOpen() {},
+    setDetailReturnLanguage() {}, normalizePromptLanguage: lang => lang,
+    window: { confirm: () => mayReplace }, t: key => key,
+  };
+  handler(app, 'openStandaloneGeneration', ctx)();
+  assert.equal(ctx.source, source);
+  assert.equal(ctx.initial, initialDraft);
+  assert.equal(ctx.restored, draft);
+  handler(app, 'closeStandaloneGeneration', ctx)();
+  const useAnother = handler(app, 'openGenerationFromDetail', ctx);
+  useAnother({ id: 'B' }, { promptText: 'new' });
+  assert.equal(ctx.open, false);
+  assert.equal(ctx.composerDraftRef.current.draft, draft);
+  mayReplace = true;
+  useAnother({ id: 'B' }, { promptText: 'new' });
+  assert.equal(ctx.open, true);
+  assert.equal(ctx.initial.promptText, 'new');
+  assert.equal(ctx.restored, undefined);
+  assert.equal(ctx.composerDraftRef.current, undefined);
+});
+
 test('return language is preserved for immediate return, reset on close or preference change', () => {
   const c = {
     detailReturnLanguage: undefined, preferredLanguage: 'en',
@@ -999,10 +1550,11 @@ test('return language is preserved for immediate return, reset on close or prefe
     setPreferredLanguage: value => { c.preferredLanguage = value; },
     setDetailId: () => {}, setFocusedGenerationJobId: () => {},
     setGenerationDraft: () => {}, generationJobRequestRef: { current: 0 },
+    composerDraftRef: { current: undefined }, setRestoredComposerDraft: () => {},
     setStandaloneGenerationOpen: () => {}, setGenerationSourceItem: () => {},
     setGenerationQueueOpen: () => {}, cancelPendingEdit: () => {},
     normalizePromptLanguage: value => value,
-    window: { localStorage: { setItem: () => {} } }, PROMPT_LANGUAGE_STORAGE_KEY: 'language',
+    writeUiPreference() {}, PROMPT_LANGUAGE_STORAGE_KEY: 'language',
   };
   const open = handler(app, 'openGenerationFromDetail', c);
   open({ id: 'A' }, { promptLanguage: 'zh_hant' });
@@ -1033,4 +1585,44 @@ test('menu opening prefers checked enabled radio, then falls back to first enabl
     vm.runInNewContext(code, { openControl: 'aspect', controlTriggerRefs: { current: { aspect: { parentElement: { querySelector: () => menu } } } } });
     assert.equal(focused, checked ? '16:9' : 'Auto');
   }
+});
+
+test('queue previews are confined to remote results and retry the original only for the current image', () => {
+  const source = '/media/generation-results/gen_0123456789abcdef/result-0123456789ab.png';
+  function load(hostname, queueSrc = source) {
+    const img = {
+      dataset: { queueSrc }, isConnected: true,
+      getAttribute(key) { return this[key]; },
+      addEventListener(name, listener, options) {
+        assert.equal(name, 'error');
+        assert.equal(options.once, true);
+        this.fail = listener;
+      },
+    };
+    handler(queueDrawer, 'loadQueueImage', { window: { location: { hostname } } })(img);
+    assert.equal(img.dataset.queueSrc, queueSrc);
+    return img;
+  }
+  for (const host of ['127.0.0.1', 'localhost', '[::1]']) {
+    const img = load(host);
+    assert.equal(img.src, source);
+    assert.equal(img.fail, undefined);
+  }
+  for (const other of ['/media/originals/ab/result.png', '/media/generation-references/ref.png', source + '.webp', 'blob:demo']) {
+    const img = load('studio.local', other);
+    assert.equal(img.src, other);
+    assert.equal(img.fail, undefined);
+  }
+  const remote = load('192.168.1.2');
+  assert.equal(remote.src, source + '?preview=queue');
+  remote.fail();
+  assert.equal(remote.src, source);
+  const detached = load('studio.local');
+  detached.isConnected = false;
+  detached.fail();
+  assert.equal(detached.src, source + '?preview=queue');
+  const replaced = load('studio.local');
+  replaced.src = '/media/other.png';
+  replaced.fail();
+  assert.equal(replaced.src, '/media/other.png');
 });

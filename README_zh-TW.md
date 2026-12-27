@@ -3,150 +3,83 @@
 [![CI](https://github.com/EddieTYP/image-prompt-library/workflows/CI/badge.svg)](https://github.com/EddieTYP/image-prompt-library/actions/workflows/ci.yml)
 [![GitHub Pages demo](https://github.com/EddieTYP/image-prompt-library/workflows/Deploy%20GitHub%20Pages%20demo/badge.svg)](https://github.com/EddieTYP/image-prompt-library/actions/workflows/pages.yml)
 [![Release](https://img.shields.io/github/v/release/EddieTYP/image-prompt-library?label=release)](https://github.com/EddieTYP/image-prompt-library/releases/latest)
-[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [English](README.md) · **繁體中文** · [简体中文](README_zh-CN.md)
 
-**Image Prompt Library** 是一個本地優先的圖片與提示詞收藏庫。把圖片、prompt、來源和備註一起保存，透過 collection、tag 和搜尋整理，方便之後找回及重用。
+**記得那張圖，想不起提示詞？** 把圖片、提示詞和來源放在一起。下次搜尋「漁船」，就能從海報找回當時的寫法，複製原文或試做另一個版本。
 
-資料保存在本機 SQLite 和圖片檔案中。保存、搜尋和整理不需要帳號。你也可以選擇連接 ChatGPT 或 Grok 來生成圖片及建議標題；這些請求會由服務供應商的伺服器處理，並非在你的電腦上運行 AI 模型。
+[瀏覽唯讀示範](https://eddietyp.github.io/image-prompt-library/) · [下載穩定版](https://github.com/EddieTYP/image-prompt-library/releases/latest) · [看新版圖解](docs/GUIDE_zh-TW.md)
 
-![本機 Library 的圖片與 prompt 卡片](docs/assets/screenshots/local-app-library-overview.jpg)
+[![紙本外觀的精選作品，包括馬德拉漁船海報、杉木書房和藍帽人像](docs/assets/demo/zh-TW/gallery.jpg)](docs/assets/demo/zh-TW/gallery.jpg)
 
-*本機 app 已載入可選範例資料。新安裝的收藏庫預設是空的。*
+*開發版的「紙本」外觀。[本機版的「暗房」外觀](docs/assets/guide/zh-TW/library.jpg) · [作品來源](docs/assets/guide/CREDITS.md)*
 
-## 版本狀態
+示範使用現成圖片，不會送出生成請求。要管理私人圖庫、編輯或生成圖片，請安裝本機版。
 
-`v0.12.0` 是目前穩定版本，可從 [GitHub Latest](https://github.com/EddieTYP/image-prompt-library/releases/latest) 下載。圖庫內的圖片和剛生成的結果都能直接編輯；可以試改幾個版本，再將喜歡的版本另存新圖，原圖不會被覆寫。詳見 [v0.12.0 更新說明](docs/releases/v0.12.0.md)及[編輯指南](docs/GENERATION.md#edit-a-result-before-saving)。
+## 安裝和啟動
 
-**升級前請先備份：應用程式 rollback 不會撤銷 migration 012，v0.11.2 無法處理升級後的備份。** 從舊版升級仍須留意 [v0.11.3 的 rollback 限制](docs/releases/v0.11.3.md)。[v0.11.2](docs/releases/v0.11.2.md) 的直接 Images 生成，以及 [v0.11.0](docs/releases/v0.11.0.md) 的 Grok、多圖卡片與批量整理功能維持可用。
+`v0.12.0` 是目前穩定版本。[這版有甚麼功能](docs/releases/v0.12.0.md) · [The Studio Update 預覽（v0.13.0）](docs/releases/v0.13.0_zh-TW.md) · [升級須知](docs/releases/unreleased.md)
 
-## 快速開始
+**已有圖庫？** 先用現有版本[備份並驗證](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013)。開發版第一次開啟圖庫時會把資料庫升至 013。若有未完成的匯入，請先停止程式，另外複製整個圖庫，保留 `import-staging`。裝回舊版程式並不會還原資料庫。
+
+請先安裝 **Python 3.10+**。穩定版無須安裝 Node.js。如想查看安裝腳本再執行，請參閱[安裝指南](docs/INSTALLATION.md)。
 
 ### Windows
 
-需要 Windows 10/11、PowerShell 5.1+ 及 **Python 3.10+**。請先安裝 Python；安裝程式不會代為安裝。
+Windows 10 或 11，PowerShell 5.1 或以上
 
 ```powershell
 irm https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts/install.ps1 | iex
 ```
 
-安裝後會在背景啟動 app 並開啟瀏覽器。使用 `image-prompt-library stop` 停止。
+安裝後會自動開啟瀏覽器。關閉分頁後程式仍在運行，可用 `image-prompt-library stop` 停止。
 
 ### macOS、Linux 與 WSL 2
 
-需要 **Python 3.10+** 和 `curl`。使用 release 安裝不需要 Node.js。
+Bash 和 `curl`
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts/install.sh | bash
 image-prompt-library start
 ```
 
-保持終端機開啟，並瀏覽 [http://127.0.0.1:8000](http://127.0.0.1:8000)。在該終端機按 `Ctrl-C` 可停止 server。
+保持終端機開啟，瀏覽 [127.0.0.1:8000](http://127.0.0.1:8000)。要停止程式，在終端機按 `Ctrl+C`。
 
-如希望先檢視安裝程式再執行，或需要更新、回復舊版、解除安裝，請看[安裝說明](docs/INSTALLATION.md)。啟動有問題時，可先執行 `image-prompt-library status` 和 `image-prompt-library doctor`，再參考[疑難排解](docs/TROUBLESHOOTING.md)。
+## 試存第一張圖
 
-### 保存第一個 prompt
+新圖庫是空的。在穩定版按「新增」，開發版則按「新增作品」。加入圖片、標題和提示詞，儲存後試試搜尋提示詞裏的一個詞，例如「漁船」。打開剛新增的作品，選擇語言後按「複製」。
 
-新收藏庫預設是空的。選擇 **+ Add**，加入圖片、prompt 和標題後儲存。Collection、tag、備註和來源連結均可選填。
+想換個風格再試？[跟着海報範例操作](docs/GUIDE_zh-TW.md)，看看怎樣選擇是否附上原圖，或先[編輯再儲存](docs/GENERATION.md#edit-a-result-before-saving)。
 
-想先瀏覽範例，可選擇匯入一個 sample pack：
+## 加入範例作品
 
-```bash
-image-prompt-library sample-data en       # 英文 collection 名稱
-image-prompt-library sample-data zh_hans  # 簡體中文 collection 名稱
-image-prompt-library sample-data zh_hant  # 繁體中文 collection 名稱
-```
+開發版示範先載入 **22 件精選**，可用繁中、簡中或英文搜尋全部 **30 件作品**。[線上示範](https://eddietyp.github.io/image-prompt-library/)可能仍然顯示上一版圖庫。[示範圖片來源](frontend/showcase/README.md)
 
-只需執行偏好語言的指令。原始標題、prompt 及已有語言版本會保留，不會全部重新翻譯。另有較大的繁中範例包：
+| 同一段提示詞，兩個結果 | 棋局修改前後 |
+| --- | --- |
+| [![兩組手繪水獺貼圖](docs/assets/demo/zh-TW/results.jpg)](docs/assets/demo/zh-TW/results.jpg) | [![棋局的原圖和冬夜版本](docs/assets/demo/zh-TW/compare.jpg)](docs/assets/demo/zh-TW/compare.jpg) |
+| 同一段提示詞，水獺的表情有甚麼不同？ | 拖動分隔線，看窗外的夏日變成雪夜。 |
 
-```bash
+兩個範例包可以分開安裝。
+
+```text
+image-prompt-library sample-data zh_hant
 image-prompt-library sample-data zh_hant awesome-gpt-image-2
 ```
 
-## 瀏覽與整理
+執行指令才會下載原版範例。開發版可用配對的[本機清單和 ZIP](sample-data/README.md#local-files)，加上 `--update` 分別補入 29 和 173 件新作品，保留現有修改和刪除紀錄。
 
-- **Explore** 按 collection 展示圖片；**Library** 提供完整卡片列表及編輯工具。
-- 原始 prompt 和翻譯可放在同一卡片，切換語言版本後即可閱讀或複製。
-- 搜尋標題、prompt、tag、collection、來源及備註，亦可組合 `tag:portrait`、`collection:architecture`、`sort:title` 等結構化篩選。
-- 選取多張卡片後，可批量加 tag、移動、收藏、封存或刪除。**Tag** 會建議現有標籤；**Move** 可搜尋 collection，不用輸入完全相同的名稱。
-- 可在同一卡片保存多張圖片。在 **Edit** 選擇封面、調整順序、更改結果圖／參考圖角色，或只刪除其中一張圖片。
+[作品來源及授權](sample-data/ATTRIBUTION.md) · [wuyoscar/gpt_image_2_skill](https://github.com/wuyoscar/GPT-Image2-Skill)（CC BY 4.0，後期改用 MIT）· [freestylefly/awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2)（MIT）。個別作品另有使用條款。
 
-![按 collection 瀏覽的 Explore 畫面](docs/assets/screenshots/local-app-explore.jpg)
+## 私隱和費用
 
-*Explore 用於瀏覽 collection；Library 用於管理個別卡片。*
+圖片和 SQLite 資料庫保存在主機。個人使用請保留預設位址 `127.0.0.1`。開放給其他裝置連線時，程式本身沒有登入保護。
 
-![圖庫圖片詳情：標題上方有編輯圖片的圖示](docs/assets/screenshots/local-app-detail.jpg)
+使用雲端生成或編輯時，所選服務會收到提示詞和所選圖片。建議標題只會傳送提示詞文字。開發版的 OpenAI API 與 Codex 訂閱分開計費。可攜式備份不包含服務金鑰。
 
-*按標題上方的圖片鉛筆圖示可編輯這張圖；prompt 旁邊的按鈕則是用文字生成另一張圖。帆船是原創插畫，截圖使用示範紀錄，並非 AI 即場生成。*
+## 需要幫忙？
 
-## 使用 ChatGPT 或 Grok 生成圖片
+無法啟動時，先執行 `image-prompt-library status` 和 `image-prompt-library doctor`。[故障排解](docs/TROUBLESHOOTING.md) · [安裝及更新](docs/INSTALLATION.md) · [生成及編輯](docs/GENERATION.md) · [備份及還原](docs/BACKUP_AND_RESTORE.md) · [開發](docs/DEVELOPMENT.md) · [參與貢獻](CONTRIBUTING.md) · [開發方向](ROADMAP.md)
 
-圖片生成是可選功能，需要本機安裝及具相應權限的 provider 帳號。**Grok OAuth 屬實驗功能。** 使用權限、配額和費用由 provider 決定；成功連接不代表免費或無限使用。這兩種 OAuth 連接不需要輸入 API key。
-
-1. 開啟 **Config → Providers**，選擇 **ChatGPT / Codex OAuth** 或 **Grok OAuth**，在瀏覽器完成授權。如有提示，回到 app 按 **Check authorization**。
-2. 選擇 **Default AI provider**。偏好會儲存在目前的瀏覽器；生成時仍可暫時轉用另一個 provider，不影響預設。
-3. 開啟 **Generate**，輸入 prompt，可選擇加入參考圖。Prompt 可使用 `{{主體}}` 等變數，生成前先填入內容。
-4. 選擇可用的比例、品質及其他選項。一次生成 1 張或一組 3、5、10 張，再從 **Work queue** 檢視結果。
-5. 選擇 **存到圖庫**（Save to library）保留生成結果，或選 **編輯圖片**（Edit image）先試改。也可附加至未經修改的來源卡片；同一組的後續結果可加入第一張結果建立的卡片。
-
-![編輯器選中版本 1，仍可切換到版本 2，或按 Save as new 另存](docs/assets/screenshots/image-editor-versions.png)
-
-*喜歡第一版？選「版本 1」，再按 **另存新圖**（Save as new）。只有選中的版本會加入圖庫，原圖不變。*
-
-Grok 使用 `grok-imagine-image-2.0`，提供 Low／Medium 品質、1K／2K 解像度，最多三張參考圖。ChatGPT 最多支援四張參考圖，另有自己的品質選項。切換 provider 後會顯示相應控制。
-
-![生成視窗的 provider 選單已選擇 Grok](docs/assets/screenshots/generation-grok-provider.png)
-
-*在生成視窗選擇當次使用的 provider，不會改動 Config 中的預設。*
-
-> **v0.11.2 改動：** ChatGPT 圖片生成改用直接 Images 路徑，因此不再需要選擇 terra／sol／luna 聊天模型。Prompt、參考圖、結果審閱及儲存流程保留；標題建議與 Grok 不變。要求的 quality／尺寸未必等於實際輸出，亦不代表解鎖或確認使用 Image 2.5。詳見[生成指南](docs/GENERATION.md)。
-
-### 建議標題
-
-在 **Add**、**Edit** 或生成結果的儲存表單按 **Suggest title**，即可根據 prompt 文字取得短標題。先檢視建議，再按 **Use title** 套用；原標題不會自動被覆蓋。
-
-一般新增／編輯使用預設 provider；生成結果會使用生成該圖的 provider，並顯示 **via ChatGPT** 或 **via Grok**。如該 provider 已斷線，app 會要求重新連接，不會靜默把 prompt 送到另一間服務。
-
-詳細連接方法、參考圖限制及結果處理，請看[生成指南](docs/GENERATION.md)。
-
-## 線上唯讀 demo
-
-[開啟 demo](https://eddietyp.github.io/image-prompt-library/)，不用安裝即可瀏覽 collections、搜尋範例及複製公開 prompt。
-
-![線上唯讀 demo 的 Explore 畫面](docs/assets/screenshots/public-demo-explore.png)
-
-*線上 demo 使用公開範例資料。編輯、私人收藏庫管理及圖片生成需要本機安裝。*
-
-## Sample data 與 attribution
-
-Demo 及可選範例包保留來源連結和授權資料。當中的 prompt 和圖片並非 Image Prompt Library 原創內容。
-
-| 來源 | 授權 | 範例包 |
-| --- | --- | --- |
-| [wuyoscar/gpt_image_2_skill](https://github.com/wuyoscar/gpt_image_2_skill) | CC BY 4.0 | Starter pack |
-| [freestylefly/awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) | MIT | 較大的 prompt／圖片範例庫 |
-
-範例包詳情及校驗碼見 [sample-data/README.md](sample-data/README.md)。
-
-## 私隱
-
-- 私人 prompt／圖片收藏庫留在你的電腦，沒有託管用戶資料庫或內建雲端同步。
-- 生成圖片時，輸入的 prompt 和所選參考圖會傳送至你選擇的 provider。建議標題只傳送 prompt 文字，不會傳送圖片、現有標題、tag 或備註。
-- Provider 憑證與收藏庫分開儲存，不會包含在可攜式備份或範例匯出中。
-- App 預設只監聽 `127.0.0.1`。除非了解存取風險，否則不要開放至網絡。
-
-## 文件
-
-- [安裝與更新](docs/INSTALLATION.md)
-- [圖片生成及建議標題](docs/GENERATION.md)
-- [備份與還原](docs/BACKUP_AND_RESTORE.md)
-- [疑難排解](docs/TROUBLESHOOTING.md)
-- [開發環境](docs/DEVELOPMENT.md)及[參與開發](CONTRIBUTING.md)
-- [Roadmap](ROADMAP.md)
-
-## 授權
-
-App 程式碼採用 **AGPL-3.0-or-later**，詳見 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。範例資料和第三方資產使用上表所列的獨立授權。
-
-如需在 AGPL 以外的條款下使用，可聯絡維護者洽談商業授權。
+程式採用 [MIT 授權](LICENSE)。[第三方聲明](NOTICE) · [範例來源及授權](sample-data/ATTRIBUTION.md)

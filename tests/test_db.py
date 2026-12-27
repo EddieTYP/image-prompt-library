@@ -30,6 +30,30 @@ def test_init_db_is_idempotent(tmp_path: Path):
         assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == set(MIGRATIONS)
 
 
+def test_concurrent_startup_commits_pending_migration_once(tmp_path: Path, monkeypatch):
+    library = tmp_path / "library"
+    with monkeypatch.context() as old:
+        old.setattr(db_module, "MIGRATIONS", MIGRATIONS[:-1])
+        init_db(library)
+    read_text = Path.read_text
+    started = False
+
+    def read_during_second_start(path, *args, **kwargs):
+        nonlocal started
+        if path.name == MIGRATIONS[-1] and not started:
+            started = True
+            # A second connection finishes while the first holds a stale ledger.
+            init_db(library)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_during_second_start)
+    init_db(library)
+    assert started
+    with connect(library) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == len(MIGRATIONS)
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
 def test_generation_jobs_source_created_index_is_migrated(tmp_path: Path):
     library = tmp_path / "library"
     init_db(library)

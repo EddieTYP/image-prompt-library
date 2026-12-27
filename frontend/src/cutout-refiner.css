@@ -1,0 +1,141 @@
+.cutout-refiner {
+  background: var(--studio-surface, #fff);
+  color: var(--studio-ink, #232621);
+  margin: auto;
+  padding: 0;
+  width: min(1340px, 96vw);
+  max-width: 100vw;
+  height: 94dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  font: 14px/1.4 var(--font-ui, system-ui);
+  border: none;
+  border-radius: 12px;
+}
+.cutout-refiner[open] { display: flex; flex-direction: column; }
+.cutout-refiner::backdrop { background: rgb(0 0 0 / 68%); }
+.cutout-refiner :is(header, footer, .cutout-strip, label, .cutout-strip div) {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.cutout-refiner[open] header { padding: 8px 14px 8px 20px; gap: 14px; }
+.cutout-refiner header h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.cutout-refiner header span { font-size: 13px; color: var(--studio-muted); }
+.cutout-refiner button {
+  background: transparent;
+  color: inherit;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.cutout-refiner :is(.cutout-original, footer button:first-of-type) { margin-left: auto; }
+.cutout-refiner .cutout-original span { color: inherit; }
+.cutout-refiner .cutout-fit { font-variant-numeric: tabular-nums; padding-inline: 4px; }
+.cutout-strip label span { min-width: 50px; text-align: end; font-variant-numeric: tabular-nums; }
+.cutout-sheet[data-original=true][data-pan=false] canvas { cursor: default; }
+.cutout-sheet[data-original=true] .cutout-brush { visibility: hidden; }
+@media (hover:hover) {
+  .cutout-refiner button:not([aria-pressed=true],.cutout-primary,:disabled):hover { background: var(--studio-canvas-deep, #eeefeb); }
+}
+.cutout-refiner button:focus-visible, .cutout-refiner input:focus-visible { outline: 2px solid var(--studio-accent, #266052); }
+.cutout-refiner button[aria-pressed=true], .cutout-refiner .cutout-primary {
+  background: var(--studio-ink, #232621);
+  color: var(--studio-surface, #fff);
+  font-weight: 600;
+}
+.cutout-refiner button:disabled { opacity: .42; cursor: default; }
+.cutout-refiner .cutout-primary { padding-inline: 18px; }
+.cutout-view {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  background: var(--studio-canvas-deep, #eeeeeb);
+  scrollbar-width: thin;
+}
+.cutout-sheet {
+  line-height: 0;
+  margin: auto;
+  position: relative;
+  flex: none;
+  background-color: white;
+  overflow: hidden;
+  user-select: none;
+}
+.cutout-sheet canvas { touch-action: none; cursor: none; display: block; }
+.cutout-sheet[data-pan=true] canvas { cursor: grab; }
+.cutout-sheet[data-pan=true] canvas:active { cursor: grabbing; }
+.cutout-view[data-surface=checker] .cutout-sheet {
+  background-image: conic-gradient(#e6e6e6 25%, transparent 0 50%, #e6e6e6 0 75%, transparent 0);
+  background-size: 24px 24px;
+}
+.cutout-view[data-surface=dark], .cutout-view[data-surface=dark] .cutout-sheet { background: #171819; }
+.cutout-view[data-surface=light] { background: white; }
+.cutout-outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cutout-outline polygon { stroke: #fff; stroke-dasharray: 5 3; stroke-width: 2px; fill: #168b7924; fill-rule: evenodd; filter: drop-shadow(0 1px 1px #000); }
+.cutout-hint { margin: 0; flex: 1 1 180px; text-align: center; font-size: 13px; text-wrap: balance; color: var(--studio-muted); }
+.cutout-hint span + span, .cutout-refiner:has(canvas:focus-visible) .cutout-hint span:first-child { display: none; }
+.cutout-refiner:has(canvas:focus-visible) .cutout-hint span + span { display: inline; }
+.cutout-brush {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  aspect-ratio: 1;
+  box-shadow: inset 0 0 0 1px #fff, 0 0 0 1px #232621;
+  display: none;
+}
+.cutout-sheet[data-pan=false] canvas:is(:hover, :focus-visible) ~ .cutout-brush { display: block; }
+.cutout-strip { border-top: 1px solid var(--studio-hairline); flex-wrap: wrap; justify-content: space-between; padding: 10px 16px 2px; }
+.cutout-strip label { flex: 1 1 170px; max-width: 320px; min-height: 42px; margin-inline: 16px; }
+.cutout-strip input { flex: 1; min-width: 60px; width: 100%; accent-color: var(--studio-ink); }
+.cutout-strip div + label { white-space: nowrap; gap: 10px; }
+.cutout-refiner footer { padding: 6px 16px 14px; flex-wrap: wrap; }
+.cutout-refiner [role=alert] { color: var(--studio-muted); max-width: 64ch; }
+.image-edit-version-row .image-edit-refine { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 14px; }
+@media (max-width: 840px), (max-height: 520px) {
+  .cutout-refiner { width: 100vw; height: 100dvh; border-radius: 0; }
+  .cutout-refiner[open] header { padding: max(5px, env(safe-area-inset-top)) 8px 5px 14px; gap: 10px; }
+  .cutout-refiner header h2 { font-size: 16px; }
+  .cutout-refiner header span { font-size: 12px; }
+  .cutout-refiner footer { padding: 4px 12px max(10px, env(safe-area-inset-bottom)); }
+  .cutout-strip { padding: 6px 10px 2px; justify-content: center; gap: 2px 10px; }
+  .cutout-strip label { padding-inline: 6px; margin: 0; max-width: none; }
+  .cutout-strip div { width: auto; justify-content: center; }
+  .cutout-refiner button { padding-inline: 8px; }
+}
+@media (max-width: 550px) {
+  .cutout-strip label { flex: 1 0 100%; max-width: 410px; box-sizing: border-box; }
+  .cutout-strip div { gap: 1px; }
+  .cutout-strip .cutout-hint { flex: 1 0 100%; min-height: 42px; display: grid; align-items: center; }
+  .cutout-refiner .cutout-original span { display: none; }
+  .cutout-refiner .cutout-primary { flex: 1; }
+  .cutout-refiner [role=alert] { font-size: 12px; }
+}
+@media (max-width: 430px) {
+  .cutout-strip > div:first-child button[aria-pressed] svg { display: none; }
+  .cutout-strip > div:first-child button { padding-inline: 6px; white-space: nowrap; }
+}
+@media (max-height: 520px) {
+  .cutout-refiner[open] { overflow: auto; }
+  .cutout-view { min-height: 120px; }
+  .cutout-refiner :is(header, footer) { padding-block: 3px; }
+}
+@media (max-width: 345px) {
+  .cutout-refiner[open] header { gap: 6px; padding-inline: 8px; }
+  .cutout-refiner header > span { margin-left: 4px; font-size: 11px; }
+  .cutout-strip { padding-inline: 5px; }
+  .cutout-strip button { min-width: 42px; }
+  .cutout-strip > div:first-child button { font-size: 13px; padding-inline: 4px; }
+}

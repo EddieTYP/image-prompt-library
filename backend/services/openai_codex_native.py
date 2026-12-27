@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import errno
 import hashlib
 import json
@@ -14,7 +13,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +22,10 @@ else:
     import fcntl
 
 import httpx
-from PIL import Image, UnidentifiedImageError
 
 from backend.config import resolve_auth_path, resolve_config_path, validate_app_owned_paths
-from backend.services.generation_jobs import GenerationJobConflict, GenerationJobRepository, resolve_generation_input_image_path, sanitize_generation_error
-from backend.services.image_store import MAX_IMAGE_PIXELS
+from backend.services.generation_jobs import GenerationJobConflict, GenerationJobRepository, is_direct_cutout, sanitize_generation_error
+from backend.services.openai_image_render import CODEX_SIZES, MAX_INPUT_IMAGES, image_report, render_image
 
 PROVIDER_ID = "openai_codex_oauth_native"
 AUTH_MODE = "codex_oauth_native"
@@ -43,39 +40,8 @@ CODEX_CHAT_MODEL = "gpt-5.6-terra"
 IMAGE_MODEL = "gpt-image-2"
 DEFAULT_QUALITY = "high"
 QUALITY_ALIASES = {"standard": "medium", "medium": "medium", "high": "high", "low": "low", "auto": "auto"}
-MAX_INPUT_IMAGES = 4
 AUTH_REFRESH_LOCK_POLL_SECONDS = 0.1
 AUTH_REFRESH_LOCK_WAIT_SECONDS = 20.0
-
-
-def _data_url_from_bytes(data: bytes, *, mime_type: str = "image/png") -> str:
-    return f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
-
-
-def _decode_data_url(data_url: str) -> tuple[bytes, str]:
-    header, _, encoded = data_url.partition(",")
-    if not header.startswith("data:image/") or not encoded:
-        raise CodexNativeAuthError("Generation edit input image must be a data URL image")
-    mime_type = header.removeprefix("data:").split(";", 1)[0] or "image/png"
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise CodexNativeAuthError("Generation edit input image contains invalid image data") from exc
-    _validate_input_image_bytes(data)
-    return data, mime_type
-
-
-def _validate_input_image_bytes(data: bytes) -> None:
-    try:
-        with Image.open(BytesIO(data)) as image:
-            width, height = image.size
-            if width * height > MAX_IMAGE_PIXELS:
-                raise CodexNativeAuthError(f"Generation edit input image is too large: {width}x{height}")
-            image.verify()
-    except CodexNativeAuthError:
-        raise
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise CodexNativeAuthError("Generation edit input image contains invalid image data") from exc
 
 
 def _comma_list(value: str) -> list[str]:
@@ -165,44 +131,6 @@ def parse_retry_after_seconds(value: str | None, *, now: datetime | None = None)
 
 
 _parse_retry_after_seconds = parse_retry_after_seconds
-
-SIZES = {
-    "square": "1024x1024",
-    "1:1": "1024x1024",
-    "3:4": "1024x1536",
-    "portrait": "1024x1536",
-    "9:16": "1024x1536",
-    "4:3": "1536x1024",
-    "landscape": "1536x1024",
-    "16:9": "1536x1024",
-}
-CHATGPT_ASPECT_RATIO_OPTIONS = {"1:1", "3:4", "9:16", "4:3", "16:9"}
-ASPECT_RATIO_ALIASES = {
-    "square": "1:1",
-    "portrait": "3:4",
-    "landscape": "4:3",
-}
-
-
-def _normalize_requested_aspect_ratio(value: Any) -> str:
-    aspect = str(value or "auto").strip().lower()
-    if aspect == "auto":
-        return "auto"
-    return ASPECT_RATIO_ALIASES.get(aspect, aspect if aspect in CHATGPT_ASPECT_RATIO_OPTIONS else "1:1")
-
-
-def _aspect_ratio_instruction(aspect_ratio: str) -> str:
-    return f"Make the aspect ratio {aspect_ratio}."
-
-
-def _prompt_with_aspect_ratio_instruction(prompt: str, aspect_ratio: str, enabled: bool) -> tuple[str, str | None]:
-    if not enabled:
-        return prompt, None
-    instruction = _aspect_ratio_instruction(aspect_ratio)
-    if prompt.rstrip().endswith(instruction):
-        return prompt, instruction
-    return f"{prompt.rstrip()}\n\n{instruction}", instruction
-
 
 class CodexNativeAuthError(RuntimeError):
     pass
@@ -768,119 +696,15 @@ class OpenAICodexNativeProvider:
         prompt = (job.edited_prompt_text or job.prompt_text or "").strip()
         if not prompt:
             raise GenerationJobConflict("Generation prompt is required")
-        repo.mark_running(job_id)
+        repo.mark_running(job_id, queued_only=is_direct_cutout(job.parameters))
         try:
             parameters = job.parameters or {}
-            requested_aspect_ratio = _normalize_requested_aspect_ratio(
-                parameters.get("requested_aspect_ratio") or parameters.get("aspect_ratio")
+            image_bytes, metadata = render_image(
+                job, Path(library_path), auth_mode=AUTH_MODE,
+                quality=normalize_codex_quality(parameters.get("quality")),
+                image_model=normalize_codex_image_model(job.model or parameters.get("image_model")),
+                sizes=CODEX_SIZES, collect_image=self._collect_image, allow_ratio_prompt=True,
             )
-            injection_enabled = bool(parameters.get("aspect_ratio_prompt_injection", True)) and requested_aspect_ratio != "auto"
-            size = None if requested_aspect_ratio == "auto" or injection_enabled else SIZES.get(requested_aspect_ratio, SIZES["1:1"])
-            effective_prompt, aspect_ratio_instruction = _prompt_with_aspect_ratio_instruction(
-                prompt,
-                requested_aspect_ratio,
-                injection_enabled,
-            )
-            quality = normalize_codex_quality(parameters.get("quality"))
-            image_model = normalize_codex_image_model(job.model or parameters.get("image_model"))
-            input_images = self._input_image_data_urls(job, Path(library_path))
-            from backend.services.image_edit import validate_edit, prepare_selection, prepare_erase, composite_selection, prepare_notes, composite_notes, prepare_pin_matte
-            validate_edit(parameters, job.provider)
-            edit = parameters.get("image_edit", {})
-            edit_mode = edit.get("mode")
-            selection_context = None
-            notes_context = None
-            original_data = None
-            local_output = None
-            if edit_mode:
-                original_data, _ = _decode_data_url(input_images[0]["image_url"])
-            if edit_mode in ("selection", "erase"):
-                if edit_mode == "erase":
-                    crop, mask, selection_context = prepare_erase(original_data, edit)
-                    input_images = [{"image_url": _data_url_from_bytes(value)} for value in (crop, mask)]
-                    effective_prompt = ("Edit the FIRST clean image. The SECOND image is a position-matched mask: white is the exact area to erase and black is protected. "
-                                        "Remove content only within the white area and inpaint the background. Continue surrounding lines across the hole at their exact angles, "
-                                        "spacing and phase; match local grain, focus and lighting. Keep the protected context pixel-aligned: "
-                                        "no reframing, scale change, texture smoothing or movement. "
-                                        "Return only the clean edited image, never the mask or its colors.")
-                else:
-                    crop, selection_context = prepare_selection(original_data, edit)
-                    input_images = [{"image_url": _data_url_from_bytes(crop)}]
-                    effective_prompt = prompt
-                size = "1024x1024"
-            elif edit_mode == "notes":
-                clean, guide, effective_prompt, notes_context = prepare_notes(original_data, edit)
-                input_images = [{"image_url": _data_url_from_bytes(data)} for data in (clean, guide)]
-                size = None
-            elif edit_mode == "cutout":
-                from backend.services.image_edit_tools import try_flat_cutout
-                local_output = try_flat_cutout(original_data)
-                effective_prompt = ("Return only a grayscale foreground alpha matte for the supplied image, at exactly the same framing and aspect ratio. "
-                                    "White (255) means foreground to keep; black (0) means background to remove; gray is only for soft edges or partial transparency. "
-                                    "Do not redraw, recolor, move, crop, or include the original image, text or a checkerboard. Output only the grayscale matte image.")
-                size = None
-            elif edit_mode == "resize":
-                from backend.services.image_edit_tools import resize
-                local_output = resize(original_data, edit["width"], edit["height"])
-                size = None
-            if local_output is not None:
-                image_bytes = local_output
-                effective_prompt = "Local " + edit_mode
-                reported = {}
-            else:
-                image_b64, reported = self._collect_image(
-                    effective_prompt,
-                    size=size,
-                    quality=quality,
-                    image_model=image_model,
-                    input_images=input_images,
-                )
-                try:
-                    image_bytes = base64.b64decode(image_b64, validate=True)
-                except (binascii.Error, ValueError) as exc:
-                    raise CodexNativeAuthError("Codex response contained invalid image data") from exc
-            if selection_context is not None:
-                image_bytes = composite_selection(image_bytes, selection_context, erase=edit_mode == "erase")
-            if notes_context is not None:
-                matte_bytes = None
-                if notes_context[2]:
-                    from backend.services.image_edit_instances import instance_recolor
-                    matte_reference = guide if instance_recolor(notes_context) else image_bytes
-                    matte_b64, _ = self._collect_image(
-                        prepare_pin_matte(notes_context),
-                        size=None,
-                        quality=quality,
-                        image_model=image_model,
-                        input_images=[{"image_url": _data_url_from_bytes(value)} for value in (original_data, matte_reference)],
-                    )
-                    try:
-                        matte_bytes = base64.b64decode(matte_b64, validate=True)
-                    except (binascii.Error, ValueError) as exc:
-                        raise CodexNativeAuthError("Codex response contained invalid object matte data") from exc
-                image_bytes = composite_notes(image_bytes, notes_context, matte_bytes)
-            if edit_mode == "cutout" and local_output is None:
-                from backend.services.image_edit_tools import apply_matte
-                image_bytes = apply_matte(original_data, image_bytes)
-            with Image.open(BytesIO(image_bytes)) as image:
-                pixel_size = f"{image.width}x{image.height}"
-            metadata = {
-                **reported,
-                "generation_route": "local" if local_output is not None else "images",
-                "pixel_size": pixel_size,
-                "provider": PROVIDER_ID,
-                "auth_mode": AUTH_MODE,
-                "model": image_model,
-                "image_model": image_model,
-                "size": size or "auto",
-                "quality": quality,
-                "requested_aspect_ratio": requested_aspect_ratio,
-                "aspect_ratio_prompt_injection": aspect_ratio_instruction,
-                "effective_prompt": effective_prompt,
-                "native_size_parameter": size,
-                "source_job_id": job_id,
-                "mode": "image_edit" if input_images else "text_to_image",
-                "input_image_count": len(input_images),
-            }
             return repo.stage_result(job_id, image_bytes, "openai-codex-native.png", metadata)
         except GenerationJobConflict as exc:
             repo.mark_failed(job_id, str(exc))
@@ -898,52 +722,6 @@ class OpenAICodexNativeProvider:
         except Exception as exc:
             failed = repo.mark_failed(job_id, str(exc))
             raise CodexNativeAuthError(failed.error or "Codex native generation failed") from exc
-
-    def _input_image_data_urls(self, job, library_path: Path) -> list[dict[str, Any]]:
-        raw_images = job.parameters.get("input_images") if isinstance(job.parameters, dict) else None
-        if not isinstance(raw_images, list):
-            return []
-        if len(raw_images) > MAX_INPUT_IMAGES:
-            raise CodexNativeAuthError(f"Generation edit supports up to {MAX_INPUT_IMAGES} input images")
-        input_images: list[dict[str, Any]] = []
-        repo = GenerationJobRepository(library_path)
-        for index, raw in enumerate(raw_images):
-            if not isinstance(raw, dict):
-                continue
-            name = str(raw.get("name") or f"input-{index + 1}.png")
-            source = str(raw.get("source") or "uploaded")
-            image_id = raw.get("image_id")
-            if source == "library" and isinstance(image_id, str) and image_id:
-                try:
-                    result_path = raw.get("result_path")
-                    if isinstance(result_path, str) and result_path:
-                        image_path, mime_type = resolve_generation_input_image_path(
-                            library_path,
-                            result_path,
-                            allowed_roots={"generation-references"},
-                        )
-                    else:
-                        _, image_path, mime_type = repo.resolve_library_reference(image_id)
-                except GenerationJobConflict as exc:
-                    raise CodexNativeAuthError(str(exc)) from exc
-                input_images.append({"type": "input_image", "image_url": _data_url_from_bytes(image_path.read_bytes(), mime_type=mime_type), "name": name, "source": source, "image_id": image_id})
-                continue
-            data_url = raw.get("data_url")
-            if isinstance(data_url, str) and data_url:
-                try:
-                    data, mime_type = _decode_data_url(data_url)
-                except CodexNativeAuthError:
-                    raise
-                input_images.append({"type": "input_image", "image_url": _data_url_from_bytes(data, mime_type=mime_type), "name": name, "source": source})
-                continue
-            result_path = raw.get("result_path")
-            if isinstance(result_path, str) and result_path:
-                try:
-                    image_path, mime_type = resolve_generation_input_image_path(library_path, result_path)
-                except GenerationJobConflict as exc:
-                    raise CodexNativeAuthError(str(exc)) from exc
-                input_images.append({"type": "input_image", "image_url": _data_url_from_bytes(image_path.read_bytes(), mime_type=mime_type), "name": name, "source": source, "result_path": result_path})
-        return input_images
 
     def suggest_title(self, library_path: Path | str, prompt_text: str) -> str:
         try:
@@ -1019,16 +797,21 @@ class OpenAICodexNativeProvider:
             raise CodexNativeTemporaryError("Title suggestion is temporarily unavailable") from exc
         return "".join(deltas) or completed_text
 
-    def _collect_image(self, prompt: str, *, size: str | None, quality: str, image_model: str, input_images: list[dict[str, Any]] | None = None) -> tuple[str, dict[str, Any]]:
+    def _collect_image(
+        self, prompt: str, *, size: str | None, quality: str, image_model: str,
+        input_images: list[dict[str, Any]] | None = None, transparent: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
         access_token = self.auth_store.read_tokens()["access_token"]
         payload: dict[str, Any] = {
             "prompt": prompt,
             "model": image_model,
             "quality": quality,
             "size": size or "auto",
-            "background": "opaque",
+            "background": "transparent" if transparent else "opaque",
             "n": 1,
         }
+        if transparent:
+            payload["output_format"] = "png"
         endpoint = "images/generations"
         if input_images:
             endpoint = "images/edits"
@@ -1062,10 +845,4 @@ class OpenAICodexNativeProvider:
         result = data[0].get("b64_json")
         if not isinstance(result, str) or not result:
             raise CodexNativeAuthError("Codex Images API response contained no image data")
-        # Keep a small diagnostic allowlist, never the raw response or headers.
-        reported: dict[str, Any] = {}
-        for source, target in (("quality", "reported_quality"), ("size", "reported_size"), ("model", "reported_model")):
-            value = body.get(source)
-            if isinstance(value, str) and value:
-                reported[target] = sanitize_generation_error(value)[:200]
-        return result, reported
+        return result, image_report(data[0], body)

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Search, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Compass, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { ClusterRecord } from '../types';
 import type { Translator } from '../utils/i18n';
-import { restoreFocusAfterMotion } from '../hooks/useModalFocus';
+import { focusDrawerButton, restoreFocusAfterMotion } from '../hooks/useModalFocus';
 
 export default function FiltersPanel({
   open,
@@ -11,6 +11,7 @@ export default function FiltersPanel({
   total,
   selected,
   onSelect,
+  onExplore,
   onClear,
   onClose,
 }: {
@@ -20,6 +21,7 @@ export default function FiltersPanel({
   total?: number;
   selected?: string;
   onSelect: (c: ClusterRecord) => void;
+  onExplore: () => void;
   onClear: () => void;
   onClose: () => void;
 }) {
@@ -40,8 +42,9 @@ export default function FiltersPanel({
 
   const focusableSelector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    drawerRef.current?.toggleAttribute('data-opened', true);
     closeMotionCleanupRef.current?.();
     const activeElement = document.activeElement;
     if (activeElement instanceof HTMLElement && !drawerRef.current?.contains(activeElement)) {
@@ -49,17 +52,14 @@ export default function FiltersPanel({
     }
 
     const focusTarget = searchInputRef.current || closeButtonRef.current;
-    const frame = window.requestAnimationFrame(() => {
-      focusTarget?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
+    focusTarget?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => () => closeMotionCleanupRef.current?.(), []);
 
   const closePanel = () => {
     closeMotionCleanupRef.current?.();
-    const fallbacks = Array.from(document.querySelectorAll<HTMLElement>('.filter-button, .toolbar-search input'));
+    const fallbacks = [document.querySelector<HTMLElement>('.filter-button'), document.querySelector<HTMLElement>('.toolbar-search input')];
     closeMotionCleanupRef.current = restoreFocusAfterMotion(drawerRef.current, [openerRef.current, ...fallbacks]);
     onClose();
   };
@@ -75,6 +75,7 @@ export default function FiltersPanel({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closePanel();
@@ -107,6 +108,7 @@ export default function FiltersPanel({
       aria-label={t('filters')}
       aria-hidden={!open}
       inert={!open}
+      onClickCapture={focusDrawerButton}
       onKeyDown={handleKeyDown}
     >
       <div className="drawer-head filter-drawer-head">
@@ -125,6 +127,9 @@ export default function FiltersPanel({
         </button>
       </div>
 
+      <button type="button" className="filter-explore" onClick={() => { closePanel(); onExplore(); }} tabIndex={open ? 0 : -1}>
+        <Compass size={17} aria-hidden="true" />{t('galleryExplore')}
+      </button>
       <label className="filter-search">
         <Search size={17} />
         <input

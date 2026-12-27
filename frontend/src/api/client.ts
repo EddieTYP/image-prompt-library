@@ -1,6 +1,22 @@
-import type { AppConfig, AppUpdateRequest, AppUpdateResult, AppUpdateStatus, CleanupApplyRequest, CleanupApplyResult, CleanupPreview, ClusterRecord, CodexNativeAuthPollRequest, CodexNativeAuthPollResponse, CodexNativeAuthStart, GenerationJobAcceptAsNewItemPayload, GenerationJobAcceptResult, GenerationJobCreate, GenerationJobList, GenerationJobRecord, GenerationJobRetryResult, GenerationJobSetCreate, GenerationJobSetRecord, GenerationProviderStatus, GrokOAuthPollRequest, ItemBatchRequest, ItemBatchResult, ItemCreate, ItemDetail, ItemImageUpdate, ItemList, ItemSortMode, ItemSummary, ProviderDeviceAuthStart, TagRecord, TitleSuggestionProvider, TitleSuggestionRequest, TitleSuggestionResponse, UploadImageRole } from '../types';
+import type { AppConfig, AppUpdateProgress, AppUpdateRequest, AppUpdateResult, AppUpdateStatus, CleanupPreview, ClusterRecord, CodexNativeAuthPollRequest, CodexNativeAuthPollResponse, CodexNativeAuthStart, GenerationJobAcceptAsNewItemPayload, GenerationJobAcceptResult, GenerationJobCreate, GenerationJobList, GenerationJobRecord, GenerationJobRetryResult, GenerationJobSetCreate, GenerationJobSetRecord, GenerationProviderStatus, GrokOAuthPollRequest, ItemBatchRequest, ItemBatchResult, ItemCreate, ItemDetail, ItemImageUpdate, ItemList, ItemSortMode, ItemSummary, ItemUpdate, ProviderDeviceAuthStart, TagRecord, TitleSuggestionProvider, TitleSuggestionRequest, TitleSuggestionResponse, UploadImageRole } from '../types';
 import { DEFAULT_ITEM_SORT } from '../utils/searchSort';
-import { submitGenerationRequest } from '../utils/generationSubmission';
+import { newRequestId, submitGenerationRequest } from '../utils/generationSubmission';
+
+// A pending File stays in the form after an interrupted upload. A deliberate
+// second attachment receives a fresh ID, even when its contents are identical.
+const pendingUploads = new WeakMap<File, { item: string; role: UploadImageRole; key: string }>();
+
+async function uploadImage(id: string, file: File, role: UploadImageRole = 'result_image') {
+  const previous = pendingUploads.get(file);
+  const key = previous?.item === id && previous.role === role ? previous.key : newRequestId();
+  pendingUploads.set(file, { item: id, role, key });
+  const body = new FormData();
+  body.set('file', file);
+  body.set('role', role);
+  const result = await json(`/api/items/${id}/images`, { method: 'POST', headers: { 'Idempotency-Key': key }, body });
+  if (pendingUploads.get(file)?.key === key) pendingUploads.delete(file);
+  return result;
+}
 
 const API = '';
 const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
@@ -22,10 +38,17 @@ function demoUrl(path: string) {
   return `${base}${path.replace(/^\/+/, '')}`;
 }
 
-async function json<T>(url: string, init?: RequestInit): Promise<T> {
+async function json<T>(url: string, init?: RequestInit, parse?: (response: Response) => Promise<T>): Promise<T> {
   const r = await fetch(API + url, { headers: init?.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' }, ...init });
-  if (!r.ok) throw Object.assign(new Error(await responseError(r)), { status: r.status });
-  return r.json();
+  if (!r.ok) throw Object.assign(new Error(await responseError(r)), {
+    status: r.status, conflict: r.headers.get('X-Library-Conflict'),
+  });
+  return parse ? parse(r) : r.json();
+}
+
+async function versionedItem(response: Response): Promise<ItemDetail> {
+  const item: ItemDetail = await response.json();
+  return { ...item, etag: response.headers.get('ETag') || undefined };
 }
 
 async function demoJson<T>(path: string): Promise<T> {
@@ -34,18 +57,57 @@ async function demoJson<T>(path: string): Promise<T> {
   return r.json();
 }
 
-let demoItemsCache: Promise<ItemSummary[]> | undefined;
-const demoItems = () => demoItemsCache ||= demoJson<ItemSummary[]>('demo-data/items.json');
+let featuredCache: Promise<{ items: ItemDetail[]; total: number }> | undefined;
+export function demoSelection() {
+  return featuredCache ??= demoJson<{ items: ItemDetail[]; total: number }>('demo-data/featured.json').catch(error => {
+    featuredCache = undefined;
+    throw error;
+  });
+}
 
-function normalizeSearchText(item: ItemSummary) {
-  return [
+let demoItemsCache: Promise<ItemDetail[]> | undefined;
+function demoItems() {
+  return demoItemsCache ??= demoJson<ItemDetail[]>('demo-data/items.json').catch(error => {
+    demoItemsCache = undefined;
+    throw error;
+  });
+}
+
+// Opening search gives the full catalog a head start while the keyboard
+// appears. A failed speculative request is retried by the actual query.
+export function prepareDemoSearch() {
+  if (!isDemoMode || demoItemsCache) return;
+  void demoItems().then(items => {
+    // Yield between small batches. Queries can still index any missing row
+    // immediately and both paths reuse the same strings.
+    let next = 0;
+    const warm = () => {
+      const until = performance.now() + 3;
+      while (next < items.length && performance.now() < until) normalizeSearchText(items[next++]);
+      if (next < items.length) window.setTimeout(warm, 0);
+    };
+    window.setTimeout(warm, 0);
+  }).catch(() => {});
+}
+
+const searchIndex = new WeakMap<ItemDetail, string>();
+function normalizeSearchText(item: ItemDetail) {
+  const indexed = searchIndex.get(item);
+  if (indexed) return indexed;
+  // Leave ordinary single spaces alone in the long multilingual prompts.
+  const text = [
     item.title,
+    ...Object.values(item.demo_titles || {}),
+    ...Object.values(item.cluster?.names || {}),
+    item.author,
     item.cluster?.name,
     item.source_name,
     item.model,
     ...item.tags.map(tag => tag.name),
     ...item.prompts.map(prompt => prompt.text),
-  ].filter(Boolean).join('\n').toLowerCase();
+  ].filter(Boolean).map(value => value!.trim().replace(/\s{2,}|[^\S ]/g, ' ')).join('\n').toLowerCase();
+  searchIndex.set(item, text);
+  return text;
 }
 
 function normalizeDemoText(value?: string) {
@@ -53,10 +115,15 @@ function normalizeDemoText(value?: string) {
 }
 
 function demoItemSort(sort: ItemSortMode) {
+  const ui = globalThis.document?.documentElement.lang || 'en';
+  const language = ui === 'zh-Hant' ? 'zh_hant' : ui === 'zh-Hans' ? 'zh_hans' : 'en';
+  const title = (item: ItemSummary) => item.demo_titles?.[language] || item.title;
   if (sort === 'created_desc') return (a: ItemSummary, b: ItemSummary) => b.created_at.localeCompare(a.created_at);
   if (sort === 'created_asc') return (a: ItemSummary, b: ItemSummary) => a.created_at.localeCompare(b.created_at);
-  if (sort === 'title_asc') return (a: ItemSummary, b: ItemSummary) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
-  if (sort === 'title_desc') return (a: ItemSummary, b: ItemSummary) => b.title.localeCompare(a.title, undefined, { sensitivity: 'base' });
+  if (sort === 'title_asc' || sort === 'title_desc') {
+    const collator = new Intl.Collator(ui || 'en', { sensitivity: 'base', numeric: true });
+    return (a: ItemSummary, b: ItemSummary) => collator.compare(title(a), title(b)) * (sort === 'title_desc' ? -1 : 1);
+  }
   if (sort === 'source_asc') return (a: ItemSummary, b: ItemSummary) => (a.source_name || '').localeCompare(b.source_name || '', undefined, { sensitivity: 'base' });
   if (sort === 'model_asc') return (a: ItemSummary, b: ItemSummary) => a.model.localeCompare(b.model, undefined, { sensitivity: 'base' });
   return (a: ItemSummary, b: ItemSummary) => b.updated_at.localeCompare(a.updated_at);
@@ -74,7 +141,8 @@ function demoStructuredSearch(rawQuery: string) {
 
 function demoMatchesStructuredSearch(item: ItemSummary, filters: Record<string, string[]>) {
   if (filters.tag?.some(tag => !item.tags.some(itemTag => normalizeDemoText(itemTag.name).includes(tag) || normalizeDemoText(itemTag.id).includes(tag)))) return false;
-  if (filters.collection?.some(collection => !normalizeDemoText(item.cluster?.name).includes(collection) && !normalizeDemoText(item.cluster?.id).includes(collection))) return false;
+  if (filters.collection?.some(collection => ![item.cluster?.name, item.cluster?.id, ...Object.values(item.cluster?.names || {})]
+    .some(name => normalizeDemoText(name).includes(collection)))) return false;
   if (filters.model?.some(model => !normalizeDemoText(item.model).includes(model))) return false;
   if (filters.source?.some(source => !normalizeDemoText(item.source_name).includes(source))) return false;
   if (filters.has?.includes('image') && !item.first_image) return false;
@@ -87,7 +155,7 @@ function demoMatchesStructuredSearch(item: ItemSummary, filters: Record<string, 
 }
 
 async function demoItemList(params: Record<string, string | number | boolean | undefined>): Promise<ItemList> {
-  const allItems = await demoItems();
+  const allItems = params.featured ? (await demoSelection()).items : await demoItems();
   const structured = demoStructuredSearch(String(params.q || ''));
   const q = structured.q;
   const cluster = String(params.cluster || '').trim();
@@ -96,20 +164,28 @@ async function demoItemList(params: Record<string, string | number | boolean | u
   const limit = Math.max(0, Number(params.limit || 100));
   const offset = Math.max(0, Number(params.offset || 0));
   const filtered = allItems.filter(item => {
+    if (!structured.filters.archived && item.archived) return false;
     if (cluster && item.cluster?.id !== cluster) return false;
     if (tag && !item.tags.some(itemTag => itemTag.name === tag || itemTag.id === tag)) return false;
     if (!demoMatchesStructuredSearch(item, structured.filters)) return false;
     if (q && !normalizeSearchText(item).includes(q)) return false;
     return true;
   });
+  // Fixture dates are intentionally fixed. Break ties in catalog order.
+  if (sort === 'created_asc') filtered.reverse();
   return { items: filtered.sort(demoItemSort(sort)).slice(offset, offset + limit), total: filtered.length, limit, offset };
 }
 
 async function demoItem(id: string): Promise<ItemDetail> {
-  const allItems = await demoItems();
-  const item = allItems.find(candidate => candidate.id === id);
+  const featured = (await featuredCache)?.items.find(candidate => candidate.id === id);
+  const item = featured || (await demoItems()).find(candidate => candidate.id === id);
   if (!item) throw new Error('Demo item not found');
-  return { ...item, images: item.first_image ? [item.first_image] : [], notes: 'Online Read Only Demo sample. Demo images are compressed; run the app locally for your own private full library.', author: (item as ItemDetail).author };
+  return item;
+}
+
+export type DemoStory = 'generate' | 'stickers' | 'winter' | 'poster';
+export function demoStories() {
+  return demoJson<Record<DemoStory, [ItemDetail, ItemDetail]>>('demo-data/stories.json');
 }
 
 function demoReadOnly(): Promise<never> {
@@ -149,18 +225,20 @@ export const mediaUrl = (path?: string) => {
 };
 
 export const api = isDemoMode ? {
-  health: () => Promise.resolve({ ok: true, version: 'demo' }),
+  health: () => Promise.resolve({ ok: true, version: 'demo', trial: false }),
   config: () => Promise.resolve<AppConfig>({ version: 'demo', library_path: 'GitHub Pages read-only sandbox', database_path: 'Static JSON bundle', preferred_prompt_language: 'en', features: { camelot: { percival: true } } }),
   updateStatus: (_refresh = false) => Promise.resolve<AppUpdateStatus>({ current_version: 'demo', latest_version: null, update_available: false, checked_at: new Date().toISOString(), error: null, update_capability: 'command_only', update_reason: 'demo_mode', service_mode: 'not_applicable', active_generation_jobs: { running: 0, queued: 0 }, can_restart: false, requires_manual_restart: true }),
+  updateProgress: (_signal: AbortSignal) => demoReadOnly(),
+  updateHealth: (_signal: AbortSignal) => demoReadOnly(),
   startAppUpdate: (_payload: AppUpdateRequest) => demoReadOnly(),
   cleanupPreview: () => Promise.resolve<CleanupPreview>({ broken_image_records: [], unreferenced_files: [], total_bytes: 0, preview_token: 'demo' }),
-  applyCleanup: (_payload: CleanupApplyRequest) => demoReadOnly(),
   items: demoItemList,
   item: demoItem,
-  createItem: (_payload: ItemCreate) => demoReadOnly(),
-  updateItem: (_id: string, _payload: Partial<ItemCreate>) => demoReadOnly(),
-  deleteItem: (_id: string) => demoReadOnly(),
+  createItem: (_payload: ItemCreate, _key: string) => demoReadOnly(),
+  updateItem: (_id: string, _payload: ItemUpdate, _etag: string) => demoReadOnly(),
+  deleteItem: (_id: string, _etag: string) => demoReadOnly(),
   batchItems: (_payload: ItemBatchRequest) => demoReadOnly(),
+  setFavorite: (_id: string, _favorite: boolean) => demoReadOnly(),
   favorite: (_id: string) => demoReadOnly(),
   uploadImage: (_id: string, _file: File, _role: UploadImageRole = 'result_image') => demoReadOnly(),
   updateImages: (_id: string, _images: ItemImageUpdate[]) => demoReadOnly(),
@@ -231,15 +309,16 @@ export const api = isDemoMode ? {
     generation_sets: [],
     provider_queue_states: [],
   }),
-  generationJob: (_id: string, _signal?: AbortSignal) => demoReadOnly(),
+  localCutout: (_signal: AbortSignal) => Promise.resolve({ subject: false }),
+  generationJob: (_id: string, _signal?: AbortSignal, _waitForLocalEdit?: boolean) => demoReadOnly(),
   createGenerationJob: (_payload: GenerationJobCreate, _signal?: AbortSignal) => demoReadOnly(),
   createGenerationSet: (_payload: GenerationJobSetCreate) => demoReadOnly(),
   generationSet: (_id: string) => demoReadOnly(),
   cancelRemainingGenerationSet: (_id: string) => demoReadOnly(),
   runGenerationJob: (_id: string) => demoReadOnly(),
   uploadGenerationResult: (_id: string, _file: File) => demoReadOnly(),
-  acceptGenerationJob: (_id: string) => demoReadOnly(),
-  acceptGenerationJobIntoItem: (_id: string, _itemId: string) => demoReadOnly(),
+  acceptGenerationJob: (_id: string, _signal?: AbortSignal) => demoReadOnly(),
+  acceptGenerationJobIntoItem: (_id: string, _itemId: string, _signal?: AbortSignal) => demoReadOnly(),
   acceptGenerationJobAsNewItem: (_id: string, _payload?: GenerationJobAcceptAsNewItemPayload, _signal?: AbortSignal) => demoReadOnly(),
   cancelGenerationJob: (_id: string) => demoReadOnly(),
   retryGenerationJob: (_id: string) => demoReadOnly(),
@@ -249,20 +328,31 @@ export const api = isDemoMode ? {
   clusters: () => demoJson<ClusterRecord[]>('demo-data/clusters.json'),
   tags: () => demoJson<TagRecord[]>('demo-data/tags.json'),
 } : {
-  health: () => json<{ok: boolean; version: string}>('/api/health'),
+  health: () => json('/api/health', { cache: 'no-store' }, async r => {
+    const body: { ok: boolean; version: string } = await r.json();
+    return { ...body, trial: r.headers.has('X-IPL-Update') };
+  }),
   config: () => json<AppConfig>('/api/config'),
   updateStatus: (refresh = false) => json<AppUpdateStatus>(refresh ? '/api/update-status?refresh=true' : '/api/update-status'),
+  updateProgress: (signal: AbortSignal) => json<AppUpdateProgress>('/api/app-update/progress', { cache: 'no-store', signal }),
+  updateHealth: (signal: AbortSignal) => json<{ ok: boolean; version: string }>('/api/health', { cache: 'no-store', signal }),
   startAppUpdate: (payload: AppUpdateRequest) => json<AppUpdateResult>('/api/app-update/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cleanupPreview: () => json<CleanupPreview>('/api/cleanup/preview'),
-  applyCleanup: (payload: CleanupApplyRequest) => json<CleanupApplyResult>('/api/cleanup/apply', { method: 'POST', body: JSON.stringify(payload) }),
-  items: (params: Record<string, string | number | boolean | undefined>) => { const qs = new URLSearchParams(); Object.entries(params).forEach(([k,v]) => { if (v !== undefined && v !== '') qs.set(k, String(v)); }); return json<ItemList>(`/api/items?${qs}`); },
-  item: (id: string) => json<ItemDetail>(`/api/items/${id}`),
-  createItem: (payload: ItemCreate) => json<ItemDetail>('/api/items', { method: 'POST', body: JSON.stringify(payload) }),
-  updateItem: (id: string, payload: Partial<ItemCreate>) => json<ItemDetail>(`/api/items/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
-  deleteItem: (id: string) => json<ItemDetail>(`/api/items/${id}`, { method: 'DELETE' }),
+  items: (params: Record<string, string | number | boolean | undefined>, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k,v]) => { if (v !== undefined && v !== '') qs.set(k, String(v)); });
+    return json<ItemList>(`/api/items?${qs}`, { signal });
+  },
+  item: (id: string, signal?: AbortSignal) => json(`/api/items/${id}`, { signal }, versionedItem),
+  createItem: (payload: ItemCreate, key: string) => json('/api/items', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(payload),
+  }, versionedItem),
+  updateItem: (id: string, payload: ItemUpdate, etag: string) => json(`/api/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(payload) }, versionedItem),
+  deleteItem: (id: string, etag: string) => json<ItemDetail>(`/api/items/${id}`, { method: 'DELETE', headers: { 'If-Match': etag } }),
   batchItems: (payload: ItemBatchRequest) => json<ItemBatchResult>('/api/items/batch', { method: 'POST', body: JSON.stringify(payload) }),
-  favorite: (id: string) => json<ItemDetail>(`/api/items/${id}/favorite`, { method: 'POST' }),
-  uploadImage: (id: string, file: File, role: UploadImageRole = 'result_image') => { const fd = new FormData(); fd.set('file', file); fd.set('role', role); return json(`/api/items/${id}/images`, { method: 'POST', body: fd }); },
+  setFavorite: (id: string, favorite: boolean) => json<ItemDetail>(`/api/items/${id}`, { method: 'PATCH', body: JSON.stringify({ favorite }) }),
+  favorite: (id: string) => json(`/api/items/${id}/favorite`, { method: 'POST' }, versionedItem),
+  uploadImage,
   updateImages: (id: string, images: ItemImageUpdate[]) => json<ItemDetail>(`/api/items/${id}/images`, { method: 'PUT', body: JSON.stringify({ images }) }),
   generationProviders: () => json<GenerationProviderStatus[]>('/api/generation-providers'),
   codexNativeAuthStart: () => json<CodexNativeAuthStart>('/api/generation-providers/openai-codex-native/auth/start', { method: 'POST' }),
@@ -273,15 +363,18 @@ export const api = isDemoMode ? {
   grokOAuthAuthDisconnect: () => json<GenerationProviderStatus>('/api/generation-providers/xai-grok-oauth/auth/disconnect', { method: 'POST' }),
   suggestTitle: suggestTitleRequest,
   generationJobs: (params: Record<string, string | number | boolean | undefined> = {}) => { const qs = new URLSearchParams(); Object.entries(params).forEach(([k,v]) => { if (v !== undefined && v !== '') qs.set(k, String(v)); }); return json<GenerationJobList>(`/api/generation-jobs?${qs}`); },
-  generationJob: (id: string, signal?: AbortSignal) => json<GenerationJobRecord>(`/api/generation-jobs/${id}`, { signal }),
+  localCutout: (signal: AbortSignal) => json<{subject: boolean}>('/api/images/local-cutout', { signal }),
+  generationJob: (id: string, signal?: AbortSignal, waitForLocalEdit = false) => json<GenerationJobRecord>(`/api/generation-jobs/${id}`, {
+    signal, ...(waitForLocalEdit ? { headers: { Prefer: 'wait=1' } } : {}),
+  }),
   createGenerationJob: (payload: GenerationJobCreate, signal?: AbortSignal) => submitGenerationRequest('/api/generation-jobs', payload, requestId => json<GenerationJobRecord>('/api/generation-jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId }, body: JSON.stringify(payload), signal })),
   createGenerationSet: (payload: GenerationJobSetCreate) => submitGenerationRequest('/api/generation-jobs/sets', payload, requestId => json<GenerationJobSetRecord>('/api/generation-jobs/sets', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId }, body: JSON.stringify(payload) })),
   generationSet: (id: string) => json<GenerationJobSetRecord>(`/api/generation-jobs/sets/${id}`),
   cancelRemainingGenerationSet: (id: string) => json<GenerationJobSetRecord>(`/api/generation-jobs/sets/${id}/cancel-remaining`, { method: 'POST' }),
   runGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/run`, { method: 'POST' }),
   uploadGenerationResult: (id: string, file: File) => { const fd = new FormData(); fd.set('file', file); return json<GenerationJobRecord>(`/api/generation-jobs/${id}/result`, { method: 'POST', body: fd }); },
-  acceptGenerationJob: (id: string) => json<GenerationJobAcceptResult>(`/api/generation-jobs/${id}/accept`, { method: 'POST' }),
-  acceptGenerationJobIntoItem: (id: string, itemId: string) => json<GenerationJobAcceptResult>(`/api/generation-jobs/${id}/accept-into-item`, { method: 'POST', body: JSON.stringify({ item_id: itemId }) }),
+  acceptGenerationJob: (id: string, signal?: AbortSignal) => json<GenerationJobAcceptResult>(`/api/generation-jobs/${id}/accept?require_matching_prompt=true`, { method: 'POST', signal }),
+  acceptGenerationJobIntoItem: (id: string, itemId: string, signal?: AbortSignal) => json<GenerationJobAcceptResult>(`/api/generation-jobs/${id}/accept-into-item`, { method: 'POST', body: JSON.stringify({ item_id: itemId }), signal }),
   acceptGenerationJobAsNewItem: (id: string, payload: GenerationJobAcceptAsNewItemPayload = {}, signal?: AbortSignal) => json<GenerationJobAcceptResult>(`/api/generation-jobs/${id}/accept-as-new-item`, { method: 'POST', body: JSON.stringify(payload), signal }),
   cancelGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/cancel`, { method: 'POST' }),
   retryGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/retry`, { method: 'POST' }),

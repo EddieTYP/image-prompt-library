@@ -27,7 +27,14 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      - name: Check tracked sample paths
+        run: python scripts/check-sample-distribution.py source
+
+      - name: Check sample redistribution before touching release assets
+        run: python scripts/check-sample-distribution.py installer
+
       - name: Validate tag and source identity
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ github.event.inputs.version }}
@@ -48,6 +55,7 @@ jobs:
             exit 1
           fi
           test "$GITHUB_SHA" = "$HEAD_SHA"
+          python scripts/release-notes.py "$REQUESTED_VERSION" --output "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_OUTPUT"
           IS_PRERELEASE=true
           MAKE_LATEST=false
           if TAG_SHA="$(git rev-parse --verify "refs/tags/$REQUESTED_VERSION^{commit}" 2>/dev/null)"; then
@@ -159,6 +167,7 @@ jobs:
           IMAGE_PROMPT_LIBRARY_SOURCE_SHA="$SOURCE_SHA" scripts/package-release.sh "$VERSION" --skip-build
           python scripts/verify-release-assets.py dist-release "$VERSION" --source-sha "$SOURCE_SHA" --capability posix-shell-v1
           python scripts/verify-release-assets.py dist-release "$VERSION" --source-sha "$SOURCE_SHA" --capability portable-backup-v1
+          python scripts/verify-release-assets.py dist-release "$VERSION" --source-sha "$SOURCE_SHA" --capability managed-update-v1
 
       - name: Create exact release tag after local verification
         if: env.CREATE_TAG == 'true'
@@ -203,7 +212,9 @@ jobs:
           draft: true
           prerelease: ${{ env.IS_PRERELEASE }}
           make_latest: false
-          generate_release_notes: true
+          name: ${{ steps.prepare.outputs.title }}
+          body_path: ${{ steps.prepare.outputs.body_path }}
+          generate_release_notes: ${{ steps.prepare.outputs.body_path == '' }}
           fail_on_unmatched_files: true
           files: |
             dist-release/image-prompt-library-${{ env.VERSION }}.tar.gz
@@ -218,6 +229,7 @@ jobs:
           test -n "$RELEASE_ID"
           mkdir -p dist-release-readback
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$RUNNER_TEMP/release.json"
+          python scripts/release-notes.py "$VERSION" --verify "$RUNNER_TEMP/release.json"
           python - "$RUNNER_TEMP/release.json" "$VERSION" "$RESUME_PUBLISHED" "$IS_PRERELEASE" "$RUNNER_TEMP/assets.tsv" <<'PY'
           import json
           import pathlib
@@ -250,6 +262,7 @@ jobs:
           unset GH_TOKEN
           python scripts/verify-release-assets.py dist-release-readback "$VERSION" --source-sha "$SOURCE_SHA" --capability posix-shell-v1
           python scripts/verify-release-assets.py dist-release-readback "$VERSION" --source-sha "$SOURCE_SHA" --capability portable-backup-v1
+          python scripts/verify-release-assets.py dist-release-readback "$VERSION" --source-sha "$SOURCE_SHA" --capability managed-update-v1
 
       - name: Publish verified release
         env:
@@ -266,18 +279,23 @@ jobs:
           done
           test "$REMOTE_TAG_SHA" = "$SOURCE_SHA"
           RELEASE_ID="$(python -c 'import json, os; print(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "release.json"), encoding="utf-8"))["id"])')"
-          PUBLISHED=0
-          for attempt in 1 2 3 4 5; do
-            if gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-              -F draft=false \
-              -F prerelease="$IS_PRERELEASE" \
-              -f make_latest="$MAKE_LATEST" > "$RUNNER_TEMP/published-release.json"; then
-              PUBLISHED=1
-              break
-            fi
-            sleep "$attempt"
-          done
-          if [ "$PUBLISHED" -ne 1 ]; then echo "GitHub release publication did not complete after retries." >&2; exit 1; fi
+          if [ "$RESUME_PUBLISHED" = "true" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$RUNNER_TEMP/published-release.json"
+          else
+            PUBLISHED=0
+            for attempt in 1 2 3 4 5; do
+              if gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+                -F draft=false \
+                -F prerelease="$IS_PRERELEASE" \
+                -f make_latest="$MAKE_LATEST" > "$RUNNER_TEMP/published-release.json"; then
+                PUBLISHED=1
+                break
+              fi
+              sleep "$attempt"
+            done
+            if [ "$PUBLISHED" -ne 1 ]; then echo "GitHub release publication did not complete after retries." >&2; exit 1; fi
+          fi
+          python scripts/release-notes.py "$VERSION" --verify "$RUNNER_TEMP/published-release.json"
           python - "$RUNNER_TEMP/published-release.json" "$VERSION" "$IS_PRERELEASE" <<'PY'
           import json
           import pathlib

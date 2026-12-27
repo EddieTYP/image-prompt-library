@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -11,7 +12,9 @@ import pytest
 from PIL import Image
 
 from backend.repositories import ItemRepository
+from backend.schemas import ItemCreate, ItemUpdate, PromptIn
 from backend.services.import_sample_bundle import import_sample_bundle
+from backend.services.library_archives import backup_library, restore_library
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_RUNTIME_KEYS = {
@@ -43,8 +46,8 @@ def nested_keys(value):
             yield from nested_keys(child)
 
 
-def test_sample_data_manifests_are_localized_and_truthful():
-    manifest_dir = ROOT / "sample-data" / "manifests"
+def test_sample_data_manifests_are_localized_and_truthful(private_catalog):
+    manifest_dir = private_catalog
     manifests = {lang: json.loads((manifest_dir / f"{lang}.json").read_text(encoding="utf-8")) for lang in ("en", "zh_hans", "zh_hant")}
 
     assert set(manifests) == {"en", "zh_hans", "zh_hant"}
@@ -86,14 +89,14 @@ def assert_v2_prompt_provenance(manifest: dict):
                 assert provenance.get("derived_from") in {"en", "zh_hant", "zh_hans"}
 
 
-def test_sample_data_manifests_use_schema_v2_prompt_provenance():
-    manifest_dir = ROOT / "sample-data" / "manifests"
+def test_sample_data_manifests_use_schema_v2_prompt_provenance(private_catalog):
+    manifest_dir = private_catalog
     for lang in ("en", "zh_hans", "zh_hant"):
         assert_v2_prompt_provenance(json.loads((manifest_dir / f"{lang}.json").read_text(encoding="utf-8")))
 
 
-def test_sample_data_manifests_exclude_private_runtime_fields():
-    manifest_dir = ROOT / "sample-data" / "manifests"
+def test_sample_data_manifests_exclude_private_runtime_fields(private_catalog):
+    manifest_dir = private_catalog
 
     for path in manifest_dir.rglob("*.json"):
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -255,13 +258,14 @@ def test_install_sample_data_script_supports_local_zip_override_without_system_u
     library = tmp_path / "library"
     result = subprocess.run(
         [bash_path, str(ROOT / "scripts" / "install-sample-data.sh"), "en"],
-        cwd=ROOT,
+        cwd=tmp_path,
         env={
             "PATH": str(tool_bin),
             "IMAGE_PROMPT_LIBRARY_PATH": str(library),
             "PYTHON": sys.executable,
-            "SAMPLE_DATA_MANIFEST": str(manifest),
-            "SAMPLE_DATA_IMAGE_ZIP": str(zip_path),
+            "SAMPLE_DATA_MANIFEST": manifest.name,
+            "SAMPLE_DATA_IMAGE_ZIP": zip_path.name,
+            "SAMPLE_DATA_WORK_DIR": "./local cache",
         },
         text=True,
         capture_output=True,
@@ -270,3 +274,75 @@ def test_install_sample_data_script_supports_local_zip_override_without_system_u
 
     assert "Imported 1 items" in result.stdout
     assert ItemRepository(library).list_items(limit=5).total == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell coverage runs on POSIX CI")
+def test_custom_manifest_requires_local_images_or_explicit_download(tmp_path):
+    manifest = tmp_path / "custom.json"
+    manifest.write_text(json.dumps({"schema_version": 2, "language": "en", "collections": [], "items": []}))
+    work = tmp_path / "local cache"
+    work.mkdir()
+    archive = work / "image-prompt-library-sample-images-v1.zip"
+    env = {"PATH": os.environ["PATH"], "IMAGE_PROMPT_LIBRARY_PATH": str(tmp_path / "library"),
+           "PYTHON": sys.executable, "SAMPLE_DATA_MANIFEST": manifest.name, "SAMPLE_DATA_WORK_DIR": work.name}
+    cmd = ["bash", str(ROOT / "scripts" / "install-sample-data.sh"), "en"]
+    missing = subprocess.run(cmd, cwd=tmp_path, env=env, text=True, capture_output=True)
+    assert missing.returncode == 1 and "Missing local images" in missing.stderr
+    assert "Downloading" not in missing.stdout
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("image.txt", "example")
+    env["SAMPLE_DATA_IMAGE_ZIP_SHA256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    cached = subprocess.run(cmd, cwd=tmp_path, env=env, text=True, capture_output=True)
+    assert cached.returncode == 0 and "Imported 0 items" in cached.stdout, cached.stderr
+    assert "Downloading" not in cached.stdout
+
+
+def test_sample_reinstall_preserves_manually_created_slug_and_edited_sample(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    Image.new("RGB", (16, 12), "red").save(assets / "sample.png")
+    manifest = tmp_path / "manifest.json"
+    manifest_data = {
+        "schema_version": 2,
+        "id": "safe-sample",
+        "source": {"name": "sample publisher"},
+        "collections": [],
+        "items": [
+            {
+                "id": "conflict", "title": "Sample conflicts", "slug": "manual",
+                "image": "sample.png", "prompts": [{"language": "en", "text": "Overwrite me"}],
+            },
+            {
+                "id": "owned", "title": "Sample fixture", "slug": "sample-fixture",
+                "image": "sample.png", "prompts": [{"language": "en", "text": "Sample prompt"}],
+            },
+        ],
+    }
+    manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+    library = tmp_path / "library"
+    repo = ItemRepository(library)
+    manual = repo.create_item(ItemCreate(
+        title="Manual title", slug="manual", notes="Manual notes",
+        prompts=[PromptIn(language="en", text="Manual prompt", is_original=True)],
+    ))
+
+    first = import_sample_bundle(manifest, assets, library)
+    assert first.item_count == 1
+    assert repo.get_item(manual.id) == manual
+
+    sample = next(item for item in repo.list_items().items if item.slug == "sample-fixture")
+    edited = repo.update_item(sample.id, ItemUpdate(
+        title="My edited sample", source_url="https://example.test/mine", notes="My notes",
+        prompts=[PromptIn(language="en", text="My non-sample prompt", is_original=True)],
+    ))
+    manifest_data["items"][1]["title"] = "Upstream updated sample"
+    manifest_data["items"][1]["prompts"][0]["text"] = "Upstream changed prompt"
+    manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    archive = backup_library(library, tmp_path / "edited-samples.tar.gz")
+    restored_library = restore_library(archive, tmp_path / "restored", confirm=True)
+    repo = ItemRepository(restored_library)
+    reinstalled = import_sample_bundle(manifest, assets, restored_library)
+    assert reinstalled.item_count == reinstalled.image_count == 0
+    assert repo.get_item(manual.id) == manual
+    assert repo.get_item(sample.id) == edited

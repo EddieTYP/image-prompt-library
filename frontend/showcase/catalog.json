@@ -1,0 +1,704 @@
+{
+  "stories": {
+    "generate": [
+      "call-a",
+      "call-b"
+    ],
+    "stickers": [
+      "otter-a",
+      "otter-b"
+    ],
+    "winter": [
+      "chess",
+      "winter"
+    ],
+    "poster": [
+      "tea",
+      "lightbox"
+    ]
+  },
+  "works": [
+    {
+      "id": "harbour",
+      "category": "poster",
+      "title": {
+        "en": "Madeira in vermilion",
+        "zh_hant": "馬德拉的紅漁船",
+        "zh_hans": "马德拉的红渔船"
+      },
+      "prompt": {
+        "en": "Vintage screen printed travel poster for the island of Madeira, portrait 2:3 full bleed. Huge tall ivory letters MADEIRA across the very top. A scarlet wooden fishing boat tied to a stone pier in the foreground, zigzag terracotta roofs rising against emerald volcanic cliffs, turquoise cove with a few white sails, dark banana leaves framing the right edge. Three quarter elevated view. Sunlit gouache texture with imperfect ink edges. No other words.",
+        "zh_hant": "畫一張直幅 2:3 的馬德拉島復古絲網印刷旅遊海報。頂端用高身象牙白大字寫 MADEIRA。前景是停在石碼頭的朱紅木漁船，赤陶屋頂沿翠綠火山峭壁蜿蜒而上，碧藍海灣有幾片白帆，右側以深綠芭蕉葉框景。斜俯視，日光下的水粉質感，保留油墨邊緣的細微缺口。不要其他文字。",
+        "zh_hans": "画一张直幅 2:3 的马德拉岛复古丝网印刷旅游海报。顶端用高身象牙白大字写 MADEIRA。前景是停在石码头的朱红木渔船，赤陶屋顶沿翠绿火山峭壁蜿蜒而上，碧蓝海湾有几片白帆，右侧以深绿芭蕉叶框景。斜俯视，日光下的水粉质感，保留油墨边缘的细微缺口。不要其他文字。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "cfc84647ba5be1ce180a9dd344e6e7ad2508358243a765ea610a09e349f66d54"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "baa7504a636ff8f5009e4639fb253286667a34c0e7e5d07ad446c869f80177ae"
+      }
+    },
+    {
+      "id": "cedar",
+      "category": "space",
+      "title": {
+        "en": "Afternoon in the cedar room",
+        "zh_hant": "杉木書房的午後",
+        "zh_hans": "杉木书房的午后"
+      },
+      "prompt": {
+        "en": "Landscape 3:2 architectural photograph of a quiet Japanese cedar reading room with floor cushions, a single open art book on a long low oak table and a warm paper lamp. A broad square opening frames a moss garden with a bright red maple. Shot from seated eye level, asymmetrical composition, beautiful late afternoon sunlight and long shadows on the tatami. Natural wood grain, subtle film texture. No people, logos or visible text.",
+        "zh_hant": "以坐下時的視線拍攝橫幅 3:2 日式杉木書房。長矮橡木桌上攤開一本畫冊，旁邊放坐墊和暖光紙燈。寬闊的方窗框住苔園與一棵紅楓。下午斜陽在榻榻米上投下長影，構圖不對稱，木紋自然，帶淡淡菲林顆粒。不要人物、商標或可辨文字。",
+        "zh_hans": "以坐下时的视线拍摄横幅 3:2 日式杉木书房。长矮橡木桌上摊开一本画册，旁边放坐垫和暖光纸灯。宽阔的方窗框住苔园与一棵红枫。下午斜阳在榻榻米上投下长影，构图不对称，木纹自然，带淡淡菲林颗粒。不要人物、商标或可辨文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 720,
+        "sha256": "c6fb4b42df683743f2986ea8e6cb24ea866bb526334881753b6793c454633ab8"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 320,
+        "sha256": "604ef4c9860a662d611941255bdd9323ec3f5b61d6b6ab94d233133894de3214"
+      }
+    },
+    {
+      "id": "portrait",
+      "category": "art",
+      "title": {
+        "en": "The cobalt brim",
+        "zh_hant": "鈷藍帽簷",
+        "zh_hans": "钴蓝帽簷"
+      },
+      "prompt": {
+        "en": "Vertical 2:3 editorial art print of a fictional adult woman in profile with a broad cobalt hat, red orange scarf and an oversized white earring. Dramatic close crop, her face in warm umber and charcoal against one flat saffron yellow background. Hard-edged cut paper abstraction, elegant overlapping shapes with slightly fibrous edges, bold negative space. No words, no logos.",
+        "zh_hant": "直幅 2:3 的雜誌藝術版畫。虛構成年女子側面特寫，寬簷鈷藍帽、橙紅圍巾和大白耳環。以赭石和炭黑表現臉部，襯單色藏紅花黃背景。用輪廓俐落的剪紙幾何色塊互相交疊，邊緣透出紙纖維，保留大膽留白。不要文字或標誌。",
+        "zh_hans": "直幅 2:3 的杂志艺术版画。虚构成年女子侧面特写，宽簷钴蓝帽、橙红围巾和大白耳环。以赭石和炭黑表现脸部，衬单色藏红花黄背景。用轮廓俐落的剪纸几何色块互相交叠，边缘透出纸纤维，保留大胆留白。不要文字或标志。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "fbb8558465ec1bdebf3e7f473f12f7670f2f91dae03b94da944b2c9722479a40"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "b06b3c5c387edec4e54b1d7cce032f826c4754949dd7fb32afc1c300bc71ad75"
+      }
+    },
+    {
+      "id": "ocean",
+      "category": "craft",
+      "title": {
+        "en": "A sea in stitches",
+        "zh_hant": "藍染鯨群",
+        "zh_hans": "蓝染鲸群"
+      },
+      "prompt": {
+        "en": "Wide 4:3 photograph of intricate sashiko embroidery in thick ivory and faded blue thread on indigo canvas. A pod of two humpback whales traversing a swirling night current beneath a crescent moon. Tiny coral orange buoy, close focus on plush individual stitches casting shadows, graphic full-bleed composition, no letters.",
+        "zh_hant": "橫幅 4:3 近拍靛藍帆布上的刺子繡。以粗象牙色和褪色藍線縫出兩條座頭鯨，在新月下游過旋轉的夜潮，旁邊有一顆珊瑚橙浮標。清晰呈現飽滿針腳和投影，圖案鋪滿畫面，不加文字。",
+        "zh_hans": "横幅 4:3 近拍靛蓝帆布上的刺子绣。以粗象牙色和褪色蓝线缝出两条座头鲸，在新月下游过旋转的夜潮，旁边有一颗珊瑚橙浮标。清晰呈现饱满针脚和投影，图案铺满画面，不加文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 810,
+        "sha256": "c6dd60fdf9d6ba87495d7148d4c5616406a651038ecf800d8f2f4b55cbcfbf65"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 360,
+        "sha256": "e47f5c7cd8779e9d7eaf4c921dfa567b2e52e5632cb9b661059b86d961b45655"
+      }
+    },
+    {
+      "id": "flame",
+      "category": "photo",
+      "title": {
+        "en": "A portrait by candlelight",
+        "zh_hant": "燭火側影",
+        "zh_hans": "烛火侧影"
+      },
+      "prompt": {
+        "en": "Vertical full bleed cinematic portrait photograph of a fictional adult man with dark skin and short curls wearing a copper satin jacket, side lit from below by a single candle. Looking away, eyes in soft shadow, tiny flame sharp in the lower left. Deep burgundy walls fade to almost black. A rich amber glint on the cheekbone and the edge of the jacket, shallow focus, subtle film grain. No writing.",
+        "zh_hant": "電影感直幅人像，虛構的成年深膚色男子留短鬈髮，穿銅色緞面外套。左下方一支蠟燭從側下方照亮輪廓。他望向別處，眼睛隱入柔和暗影。深酒紅牆面漸入黑暗，顴骨和衣邊閃出琥珀光，淺景深、細微顆粒，不加文字。",
+        "zh_hans": "电影感直幅人像，虚构的成年深肤色男子留短鬈发，穿铜色缎面外套。左下方一支蜡烛从侧下方照亮轮廓。他望向别处，眼睛隐入柔和暗影。深酒红墙面渐入黑暗，颧骨和衣边闪出琥珀光，浅景深、细微颗粒，不加文字。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "f7f38a26ccabff04bcf66d18a9f33b7a57bc71cf276c0be1a75ead5998edfb3d"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "101e3b93ca26f10ac7ed041dc0a82f4470019e6e643a6039752b8aebae9f3a96"
+      }
+    },
+    {
+      "id": "observatory",
+      "category": "craft",
+      "title": {
+        "en": "The tide laboratory",
+        "zh_hant": "潮汐研究所",
+        "zh_hans": "潮汐研究所"
+      },
+      "prompt": {
+        "en": "Landscape 4:3 miniature diorama photographed on a misty morning. A tiny vermilion tidal research cabin on stilts, a spinning weather vane and a winding yellow walkway above shallow glacial blue water. A single researcher in white oilskins. Low raking light, gentle ripples, painted plywood details and shallow depth of field. No labels.",
+        "zh_hant": "橫幅 4:3 微縮模型攝影。霧晨中，朱紅色潮汐研究小屋架在冰藍淺水之上，風向標轉動，黃色步道蜿蜒而來，只有一名穿白雨衣的研究員。以低角度側光帶出漣漪、上色夾板的細節和淺景深。不要標籤。",
+        "zh_hans": "横幅 4:3 微缩模型摄影。雾晨中，朱红色潮汐研究小屋架在冰蓝浅水之上，风向标转动，黄色步道蜿蜒而来，只有一名穿白雨衣的研究员。以低角度侧光带出涟漪、上色夹板的细节和浅景深。不要标签。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 810,
+        "sha256": "0e3d6e247516c4d17c86ffed00ce16b07a6a9ad0a99cc6ba9fb928084bbcd197"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 360,
+        "sha256": "a5e68e74ec34f9f95af74dee11e99a7921943626dd55b3278a215532f8c03b44"
+      }
+    },
+    {
+      "id": "courtyard",
+      "category": "space",
+      "title": {
+        "en": "Star courtyard",
+        "zh_hant": "星形天井",
+        "zh_hans": "星形天井"
+      },
+      "prompt": {
+        "en": "Vertical 3:4 architectural photograph looking straight up in an ochre concrete atrium. Four sculptural flights of stairs frame a star-shaped slice of intense blue sky. A lone tiny person with a yellow umbrella on one walkway casts a crisp angular shadow. Extreme scale, warm terracotta and deep ultramarine planes. No text.",
+        "zh_hant": "直幅 3:4 建築攝影，站在赭色混凝土中庭向正上方拍攝。四道雕塑感樓梯圍出一片星形的湛藍天空，撐黃傘的小人站在連廊上，投下俐落斜影。用暖陶色與群青平面強調尺度差，不加文字。",
+        "zh_hans": "直幅 3:4 建筑摄影，站在赭色混凝土中庭向正上方拍摄。四道雕塑感楼梯围出一片星形的湛蓝天空，撑黄伞的小人站在连廊上，投下俐落斜影。用暖陶色与群青平面强调尺度差，不加文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "b7b9f332bd6f394d3efa0429b9f75faf4e33e3239f37845eb50ad81a4638904e"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "961fed6d3a2d267e7f96094af93e4e7e00935a0ad626ae23135ba2af1f38b04a"
+      }
+    },
+    {
+      "id": "iris",
+      "category": "still",
+      "title": {
+        "en": "Iris in glass",
+        "zh_hant": "鳶尾與水光",
+        "zh_hans": "鸢尾与水光"
+      },
+      "prompt": {
+        "en": "Portrait 3:4 art-directed perfume still life photograph. Clear rectangular fluted glass bottle with a solid mint green spherical stopper and pale green liquid on a limestone shelf. A single large white iris arcs over the bottle. Refracted ribbons of sunlight on a seafoam plaster wall, droplets on the stone, pin-sharp glass caustics. Restrained, precise, tactile. No label or text.",
+        "zh_hant": "直幅 3:4 香水靜物攝影。石灰岩架上放一個有坑紋的透明長方瓶，裝淡綠色液體，配薄荷綠球形瓶蓋。一朵白鳶尾從瓶上方彎過。海沫綠灰泥牆上有折射的光帶，石面留水珠，清晰捕捉玻璃聚光紋。不加標籤或文字。",
+        "zh_hans": "直幅 3:4 香水静物摄影。石灰岩架上放一个有坑纹的透明长方瓶，装淡绿色液体，配薄荷绿球形瓶盖。一朵白鸢尾从瓶上方弯过。海沫绿灰泥墙上有折射的光带，石面留水珠，清晰捕捉玻璃聚光纹。不加标签或文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "18672a9adec1788c80542fa64a9f7912a32ef8924a656a98d550332ddedd2ea5"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "f6d99acaacc7e7a751ce17982ad3287ca08bf2503024bdf4a0134d965cf23b94"
+      }
+    },
+    {
+      "id": "tram",
+      "category": "poster",
+      "title": {
+        "en": "Tram in the rain",
+        "zh_hant": "雨中的叮叮",
+        "zh_hans": "雨中的叮叮"
+      },
+      "prompt": {
+        "en": "Vertical 3:4 risograph poster of a double decker Hong Kong tram winding between dense buildings in the rain. Black electric cables cross at sharp diagonals above it. Rich red tram reflected in the wet street, cyan blue shadows, warm ivory paper showing through, visible halftone dots and slight ink misregistration. No lettering or logos.",
+        "zh_hant": "直幅 3:4 孔版印刷海報。香港雙層電車在雨中穿過密集樓房，黑色架空電纜斜向交錯。深紅車身映在濕路面，配青藍陰影、象牙色紙底、可見網點和輕微套印偏移。不要文字或標誌。",
+        "zh_hans": "直幅 3:4 孔版印刷海报。香港双层电车在雨中穿过密集楼房，黑色架空电缆斜向交错。深红车身映在湿路面，配青蓝阴影、象牙色纸底、可见网点和轻微套印偏移。不要文字或标志。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "a79ec6e18849efb138dd2395bf3e5437e57376f4da9ad2d684b9fc572ecee2c8"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "e3bb8c344458cfbae6a30161bb3de93323f8037515ff89a7b1680ff4bc5cb942"
+      }
+    },
+    {
+      "id": "bloom",
+      "category": "photo",
+      "title": {
+        "en": "Under the magnolias",
+        "zh_hant": "木蘭花下的回眸",
+        "zh_hans": "木兰花下的回眸"
+      },
+      "prompt": {
+        "en": "Portrait 4:5 analog fashion photograph, a fictional East Asian woman in her thirties in a vivid red trench coat looks back at the camera beneath a white flowering magnolia tree on a quiet street. Short black bob lifted by the wind. Soft pink blossom bokeh in the foreground and pale blue spring sky. Candid expression, gentle halation, light grain. No lettering.",
+        "zh_hant": "直幅 4:5 菲林時裝照。一位虛構的三十多歲東亞女子穿鮮紅風衣，在安靜街道的白木蘭花下回眸，風吹起黑色短髮。前景有粉紅花朵散景，背景是淡藍春日天空。表情自然，柔和暈光和輕微顆粒，沒有文字。",
+        "zh_hans": "直幅 4:5 菲林时装照。一位虚构的三十多岁东亚女子穿鲜红风衣，在安静街道的白木兰花下回眸，风吹起黑色短发。前景有粉红花朵散景，背景是淡蓝春日天空。表情自然，柔和晕光和轻微颗粒，没有文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1350,
+        "sha256": "24cca4aab15030d2a1a834b666f4f1572adcb0c8791cb18743eda843fb9dc004"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 600,
+        "sha256": "74303614e77d8b4103409a8965e3edbf1f27fef137dbf0a267ea55e5ae30c19e"
+      }
+    },
+    {
+      "id": "journal",
+      "category": "still",
+      "title": {
+        "en": "Ginkgo field notes",
+        "zh_hant": "銀杏手記",
+        "zh_hans": "银杏手记"
+      },
+      "prompt": {
+        "en": "Horizontal 4:3 overhead editorial photograph of a naturalist’s open, weathered sketchbook. Delicate transparent watercolor studies of a golden ginkgo leaf, seeds and twigs, next to a real pressed leaf and a graphite pencil. Late autumn sun filtered through branches, tiny scattered pigment tests. No lettering.",
+        "zh_hant": "橫幅 4:3 俯拍自然學家攤開的舊速寫簿。以透明水彩細描金色銀杏葉、種子和枝條，一旁放真實的壓乾葉片與鉛筆。晚秋陽光穿過樹枝，紙上散落小塊試色，沒有文字。",
+        "zh_hans": "横幅 4:3 俯拍自然学家摊开的旧速写簿。以透明水彩细描金色银杏叶、种子和枝条，一旁放真实的压干叶片与铅笔。晚秋阳光穿过树枝，纸上散落小块试色，没有文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 810,
+        "sha256": "1cef58007a3e776007769e76289908f67442919a56dbd9da03374d3861450831"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 360,
+        "sha256": "6fd95152272b8bb8200f1de944150ea5c8dea8568e5543177989e234cbcc8f46"
+      }
+    },
+    {
+      "id": "wave",
+      "category": "poster",
+      "title": {
+        "en": "Tide in type",
+        "zh_hant": "浪尖上的字",
+        "zh_hans": "浪尖上的字"
+      },
+      "prompt": {
+        "en": "Vertical 3:4 typographic surf poster. The single word TIDE in huge ivory block capitals, tightly spaced and spanning the width, partially obscured by the lip of one enormous deep teal breaking wave. A tiny surfer on a red board below the crest. Aerial photography meets offset print texture. No other text.",
+        "zh_hant": "直幅 3:4 海報。以緊密排列、橫跨整頁的象牙白大楷寫 TIDE，深青色巨浪的浪唇遮過部分字面。浪峰下方有一名站在紅板上的小衝浪者。航拍視角結合柯式印刷質感，不加其他文字。",
+        "zh_hans": "直幅 3:4 海报。以紧密排列、横跨整页的象牙白大楷写 TIDE，深青色巨浪的浪唇遮过部分字面。浪峰下方有一名站在红板上的小冲浪者。航拍视角结合柯式印刷质感，不加其他文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "239419df7bfa92851e6aa51c44aed50ac7336980d476753622448ec8016311fd"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "6c502de9d4241ca0d7ce21e6a3580f65de27e9aa63efa92b8ab75481ea97c33b"
+      }
+    },
+    {
+      "id": "four",
+      "category": "art",
+      "title": {
+        "en": "Four cities in colour",
+        "zh_hant": "四城四色",
+        "zh_hans": "四城四色"
+      },
+      "prompt": {
+        "en": "Wide horizontal 16:9 graphic travel print, four equal vertical landscapes side by side edge to edge without borders. Lisbon yellow tram on a hill, Hong Kong midnight ferry skyline, Kyoto vermilion gate in green woods, Reykjavik white church in snow. Color blocked minimal paper cuts, unified inky blue shadows and vivid local color. No text, captions, logos or frames.",
+        "zh_hant": "16:9 橫幅旅遊版畫，由四個等寬直幅無縫並排。里斯本山坡的黃電車、香港午夜渡輪和天際線、京都樹林裡的朱紅鳥居、雷克雅未克雪中的白教堂。簡潔剪紙色塊，以墨藍陰影統一各地鮮明色彩。不加字、標誌或外框。",
+        "zh_hans": "16:9 横幅旅游版画，由四个等宽直幅无缝并排。里斯本山坡的黄电车、香港午夜渡轮和天际线、京都树林里的朱红鸟居、雷克雅未克雪中的白教堂。简洁剪纸色块，以墨蓝阴影统一各地鲜明色彩。不加字、标志或外框。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 608,
+        "sha256": "df2d0ba6db61861563ce5475f9dbd08a7794d8dc909842044f32b065377ee0be"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 270,
+        "sha256": "bab93a3f89eb2b9c456546b45e2cfae2dc57cdfb86e26cc7a8df833c1c3edcf6"
+      }
+    },
+    {
+      "id": "cherry",
+      "category": "still",
+      "title": {
+        "en": "Cherry soda contact sheet",
+        "zh_hant": "櫻桃汽水九格",
+        "zh_hans": "樱桃汽水九格"
+      },
+      "prompt": {
+        "en": "Square commercial still life contact sheet in an exact 3 by 3 grid with slim white gutters. Nine lively macro studies of a red cherry soda can decorated only with a simple pair of illustrated cherries. Alternate the whole can, ring pull closeup, water droplets, fresh cherries and a fizzy pour over ice. Scarlet, pink, cream and hard noon sun. No written words.",
+        "zh_hant": "以纖細白邊分隔正方形三乘三攝影接觸印樣。九張微距照片圍繞一罐只印兩顆櫻桃的紅汽水。交替展示整罐、拉環特寫、水珠、鮮櫻桃和汽水倒在冰上的氣泡。用猩紅、粉紅、奶白和正午硬光，沒有文字。",
+        "zh_hans": "以纤细白边分隔正方形三乘三摄影接触印样。九张微距照片围绕一罐只印两颗樱桃的红汽水。交替展示整罐、拉环特写、水珠、鲜樱桃和汽水倒在冰上的气泡。用猩红、粉红、奶白和正午硬光，没有文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1080,
+        "sha256": "a9a941c29d0ae6c6287ba254a43b8ac168371bbca61a210518076ee627a995e8"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 480,
+        "sha256": "7a8e850be8d8654d3595d7eafebe0690b50bc87228619fc6bdf3ba835cb30067"
+      }
+    },
+    {
+      "id": "crochet",
+      "category": "craft",
+      "title": {
+        "en": "The knitted traveller",
+        "zh_hant": "背包小旱獺",
+        "zh_hans": "背包小旱獭"
+      },
+      "prompt": {
+        "en": "Wide landscape 3:2 macro photograph of a handmade crochet marmot in mustard overalls and a miniature blue wool backpack sitting on a rough oak stool, nose up and bead eyes shining. A small knitted carrot on its lap. Golden late sunlight against a softly blurred green garden. Clearly resolved yarn loops and fuzzy fibers. No text.",
+        "zh_hant": "橫幅 3:2 微距攝影。手鈎小旱獺穿芥末黃工人褲、背藍色羊毛背包，坐在粗木凳上仰起鼻子，珠子眼睛閃亮，懷中抱着一根小毛線胡蘿蔔。黃昏金光照在柔焦綠園前，清晰呈現線圈與絨毛，不加文字。",
+        "zh_hans": "横幅 3:2 微距摄影。手钩小旱獭穿芥末黄工人裤、背蓝色羊毛背包，坐在粗木凳上仰起鼻子，珠子眼睛闪亮，怀中抱着一根小毛线胡萝卜。黄昏金光照在柔焦绿园前，清晰呈现线圈与绒毛，不加文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 720,
+        "sha256": "19622190d9916288c417804ae5859b1b32bb90a9e7a5f0bc6534a409932cf3d9"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 320,
+        "sha256": "dbaf035f71280901280f61d40398a9335aa3c404846a84e5420d51bcc3c9d83c"
+      }
+    },
+    {
+      "id": "portal",
+      "category": "art",
+      "title": {
+        "en": "Moonlit boathouse",
+        "zh_hant": "月光船屋",
+        "zh_hans": "月光船屋"
+      },
+      "prompt": {
+        "en": "Portrait 2:3 atmospheric gouache illustration. Looking through a dark, arch-shaped boathouse doorway toward a luminous turquoise ocean and a distant island at dusk. A single red kayak rests diagonally in deep shadow, the path of a golden moon crosses the water. Deep blue washes, dry brush detail, cinematic scale. No lettering.",
+        "zh_hant": "直幅 2:3 水粉畫，從昏暗船屋的拱門望向暮色裡明亮的藍綠海面和遠島。紅色獨木舟斜放在深影中，金色月光在海面上留下一條光路。深藍色暈染配乾筆細節，電影感構圖，無字。",
+        "zh_hans": "直幅 2:3 水粉画，从昏暗船屋的拱门望向暮色里明亮的蓝绿海面和远岛。红色独木舟斜放在深影中，金色月光在海面上留下一条光路。深蓝色晕染配干笔细节，电影感构图，无字。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "4c0ea36bc9bb417a2e7ebb92cbff7922c917b9e7c97f6373f74d96eb2637fb9b"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "b5a8353f6369a3da416cbb6d8f1861e33f3dc1299d08578603b4d0c713113586"
+      }
+    },
+    {
+      "id": "drop",
+      "category": "photo",
+      "title": {
+        "en": "Village in a dewdrop",
+        "zh_hant": "露珠裡的山村",
+        "zh_hans": "露珠里的山村"
+      },
+      "prompt": {
+        "en": "Landscape 4:3 surreal macro photograph of a crystal clear droplet hanging beneath the edge of a curved fern. Inside the droplet the upside down reflection of an alpine hamlet with ochre rooftops and a white church. Dark moss and forest bokeh, pin-sharp rim, tiny dew highlights. No text.",
+        "zh_hant": "橫幅 4:3 超現實微距攝影。一顆晶瑩露珠掛在彎曲蕨葉邊緣，倒映阿爾卑斯山村的赭色屋頂和白教堂。深色苔蘚和森林散景襯托清晰水滴邊緣與小亮點，無字。",
+        "zh_hans": "横幅 4:3 超现实微距摄影。一颗晶莹露珠挂在弯曲蕨叶边缘，倒映阿尔卑斯山村的赭色屋顶和白教堂。深色苔藓和森林散景衬托清晰水滴边缘与小亮点，无字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 810,
+        "sha256": "134c07f8918b5593bf31e2526c6f7860ca3545b64798ccf11f55a50c9d777eb6"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 360,
+        "sha256": "d4e39bd2eea70a279a9101ec7a151b5c61180310b9dac2247a397a1401e7ad76"
+      }
+    },
+    {
+      "id": "porto",
+      "category": "art",
+      "title": {
+        "en": "Porto after rain",
+        "zh_hant": "波爾圖雨巷",
+        "zh_hans": "波尔图雨巷"
+      },
+      "prompt": {
+        "en": "Vertical 4:5 travel sketch in indigo watercolor on cream cotton paper. View uphill along a narrow stepped lane of Porto toward a tiled church. A single small distant figure with a dark umbrella, rain reflected in the cobblestones. Delicate fountain pen lines under loose pools of blue and irregular pigment blooms. Asymmetric white paper margins, no writing.",
+        "zh_hant": "直幅 4:5，奶油色棉紙上的靛藍水彩遊記。沿波爾圖狹窄石階巷往上看向瓷磚教堂，遠方一個小小身影撐着深色雨傘。石板路泛着雨光。細鋼筆線條覆以鬆散藍色水漬與顏料暈痕，紙邊留白不對稱，無字。",
+        "zh_hans": "直幅 4:5，奶油色棉纸上的靛蓝水彩游记。沿波尔图狭窄石阶巷往上看向瓷砖教堂，远方一个小小身影撑着深色雨伞。石板路泛着雨光。细钢笔线条覆以松散蓝色水渍与颜料晕痕，纸边留白不对称，无字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1350,
+        "sha256": "194594034d8a02c28a5e4ebe49372f33b7300dfb2041e87601b3dd13a840a05c"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 600,
+        "sha256": "98387e046bead89c3d36e61028511585851f6bff00650a1a90d9b465960d9751"
+      }
+    },
+    {
+      "id": "lake",
+      "category": "craft",
+      "title": {
+        "en": "Snow lake jacquard",
+        "zh_hant": "雪湖織景",
+        "zh_hans": "雪湖织景"
+      },
+      "prompt": {
+        "en": "Vertical 3:4 jacquard tapestry, snow-covered lake in deep pine forest, a tiny amber cabin reflected on still midnight blue water and two swans in the foreground. Delicate embroidered borders of pine needles, dense woven threads visible, ivory snow contrasting with dark navy and ochre. Fill the whole frame, straight-on view, no letters.",
+        "zh_hant": "直幅 3:4 提花壁毯。深松林包圍雪湖，琥珀色小屋倒映在靜止的午夜藍水面，前景有兩隻天鵝。松針刺繡邊飾，織線清晰密集，象牙白雪與海軍藍和赭色對比。正面滿版構圖，無字。",
+        "zh_hans": "直幅 3:4 提花壁毯。深松林包围雪湖，琥珀色小屋倒映在静止的午夜蓝水面，前景有两只天鹅。松针刺绣边饰，织线清晰密集，象牙白雪与海军蓝和赭色对比。正面满版构图，无字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "073f115b5514f0fe110c61bfa2cd27bcd741fb175dce4682a2c63418302d28a7"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "94279a51525e891fd6552c0fd42c7968b39660030f7e03905f0cfcbb5f531af0"
+      }
+    },
+    {
+      "id": "taro",
+      "category": "poster",
+      "title": {
+        "en": "Taro in motion",
+        "zh_hant": "芋香飛濺",
+        "zh_hans": "芋香飞溅"
+      },
+      "prompt": {
+        "en": "Vertical 2:3 contemporary beverage campaign. Large cream condensed letters TARO at the top, one tall straight transparent cup with purple taro milk swirling into black tea and black tapioca pearls. Dynamic splash curling out of the rim, droplets suspended in midair. Bright lavender studio, high speed flash, diagonal shadows and mirror reflection. No other text, brand or logo.",
+        "zh_hant": "直幅 2:3 現代飲品廣告，頂部以奶白色窄體大字寫 TARO。透明直身杯裡的紫芋奶旋入紅茶和黑珍珠，杯口濺起弧形水花，液滴凝在半空。淡紫色影樓、高速閃光、斜影和鏡面反射，不加其他文字或標誌。",
+        "zh_hans": "直幅 2:3 现代饮品广告，顶部以奶白色窄体大字写 TARO。透明直身杯里的紫芋奶旋入红茶和黑珍珠，杯口溅起弧形水花，液滴凝在半空。淡紫色影楼、高速闪光、斜影和镜面反射，不加其他文字或标志。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "3107690d0b4f9d085cb912ac7a31f56ea205e2783554780cee1b469888376388"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "f66bbc0cd0c10a97ce1130e561837158a59c2c07892109239342c512da0f27a6"
+      }
+    },
+    {
+      "id": "gorge",
+      "category": "art",
+      "title": {
+        "en": "A ferry in the gorge",
+        "zh_hant": "一舟入峽",
+        "zh_hans": "一舟入峡"
+      },
+      "prompt": {
+        "en": "Vertical Chinese ink landscape on warm rice paper, 2:3. Tall fractured cliffs dissolve into mist, a sliver of river flows down into generous blank space in the lower third. A tiny vermilion ferry with one boatman beneath an old leaning pine. Fine dry brush against layered translucent ink washes, strong atmospheric depth. No calligraphy, signatures or seals.",
+        "zh_hant": "暖色宣紙上的直幅 2:3 水墨山水。高聳碎岩隱入霧中，一線江水流入下方三分之一的大片留白。老松下有一艘極小的朱紅渡船，船上只有一位船夫。乾筆細節疊上半透明墨色，營造深遠空間。不加題字、署名或印章。",
+        "zh_hans": "暖色宣纸上的直幅 2:3 水墨山水。高耸碎岩隐入雾中，一线江水流入下方三分之一的大片留白。老松下有一艘极小的朱红渡船，船上只有一位船夫。干笔细节叠上半透明墨色，营造深远空间。不加题字、署名或印章。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "5a7999be671914b6421bedf821545313fca8851d2d5183349dfc45a6d60a7154"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 720,
+        "sha256": "720e353d0e198573fda3ffab9133110915ca5e72e5bd7c286855fe6317f880bd"
+      }
+    },
+    {
+      "id": "ridge",
+      "category": "poster",
+      "title": {
+        "en": "Ridge at twilight",
+        "zh_hant": "山脊上的微光",
+        "zh_hans": "山脊上的微光"
+      },
+      "prompt": {
+        "en": "Vertical 3:4 outdoor adventure poster. At blue hour a tiny intensely orange tent glows on the dark edge of a high mountain ridge. Beyond it a vast snow peak is lit pink by the very last sunlight. Deep navy sky, first stars. Crisp editorial landscape photography with the large widely spaced white word RIDGE across the upper sky. Only that word, no logos or fine print.",
+        "zh_hant": "直幅 3:4 戶外海報。藍調時刻，橙色小帳篷在暗色山脊邊緣發光，遠方巨大的雪峰映着最後一抹粉紅夕照。深藍天空浮現初星，頂部橫排大幅寬字距白字 RIDGE。清晰風景攝影，不加其他文字或標誌。",
+        "zh_hans": "直幅 3:4 户外海报。蓝调时刻，橙色小帐篷在暗色山脊边缘发光，远方巨大的雪峰映着最后一抹粉红夕照。深蓝天空浮现初星，顶部横排大幅宽字距白字 RIDGE。清晰风景摄影，不加其他文字或标志。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "294fc3625f50a8cee507f2ffd7ac6348c0a97fcc742423c42393e938337524be"
+      },
+      "thumb": {
+        "width": 480,
+        "height": 640,
+        "sha256": "a6074f479bc76d633b8360e805424299a5fb9e12eeae0d25dc122edbfd739333"
+      }
+    },
+    {
+      "id": "call-a",
+      "category": "photo",
+      "title": {
+        "en": "Studio call I",
+        "zh_hant": "陶藝室連線（一）",
+        "zh_hans": "陶艺室连线（一）"
+      },
+      "prompt": {
+        "en": "Candid vertical photograph taken over a designer’s shoulder at dusk. On a laptop screen an adult curly haired woman in ochre knitwear holds a turquoise ceramic cup toward her webcam during a video call. A tiny self-view of an adult man and a few simple circular controls. Beside the laptop a sketchbook of cup silhouettes, a warm desk lamp and scattered glaze chips. Natural perspective, faint screen reflections, no branding or legible writing.",
+        "zh_hant": "黃昏時從設計師肩後拍攝直幅生活照。手提電腦的視像通話畫面裡，一位穿赭黃色針織衫的成年鬈髮女子把綠松石色陶杯舉向鏡頭。小視窗有成年男子的自拍畫面和幾個圓形控制鍵。桌邊有畫着杯子輪廓的速寫簿、暖燈和釉色樣片。保留自然透視和輕微反光，沒有品牌或可辨文字。",
+        "zh_hans": "黄昏时从设计师肩后拍摄直幅生活照。手提电脑的视像通话画面里，一位穿赭黄色针织衫的成年鬈发女子把绿松石色陶杯举向镜头。小视窗有成年男子的自拍画面和几个圆形控制键。桌边有画着杯子轮廓的速写簿、暖灯和釉色样片。保留自然透视和轻微反光，没有品牌或可辨文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1182,
+        "sha256": "472f2209d875b094e355c28bcdefe40f8fc24f49972b7382d84ebb87782cea06"
+      }
+    },
+    {
+      "id": "call-b",
+      "category": "photo",
+      "title": {
+        "en": "Studio call II",
+        "zh_hant": "陶藝室連線（二）",
+        "zh_hans": "陶艺室连线（二）"
+      },
+      "prompt": {
+        "en": "Candid vertical photograph taken over a designer’s shoulder at dusk. On a laptop screen an adult curly haired woman in ochre knitwear holds a turquoise ceramic cup toward her webcam during a video call. A tiny self-view of an adult man and a few simple circular controls. Beside the laptop a sketchbook of cup silhouettes, a warm desk lamp and scattered glaze chips. Natural perspective, faint screen reflections, no branding or legible writing.",
+        "zh_hant": "黃昏時從設計師肩後拍攝直幅生活照。手提電腦的視像通話畫面裡，一位穿赭黃色針織衫的成年鬈髮女子把綠松石色陶杯舉向鏡頭。小視窗有成年男子的自拍畫面和幾個圓形控制鍵。桌邊有畫着杯子輪廓的速寫簿、暖燈和釉色樣片。保留自然透視和輕微反光，沒有品牌或可辨文字。",
+        "zh_hans": "黄昏时从设计师肩后拍摄直幅生活照。手提电脑的视像通话画面里，一位穿赭黄色针织衫的成年鬈发女子把绿松石色陶杯举向镜头。小视窗有成年男子的自拍画面和几个圆形控制键。桌边有画着杯子轮廓的速写簿、暖灯和釉色样片。保留自然透视和轻微反光，没有品牌或可辨文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1440,
+        "sha256": "95f907b016c9e1f333ec7b9937bf2a14a3b93ba4deec8ffa9a1a56c8a86347fc"
+      }
+    },
+    {
+      "id": "otter-a",
+      "category": "art",
+      "title": {
+        "en": "Otter days I",
+        "zh_hant": "水獺的日常（一）",
+        "zh_hans": "水獭的日常（一）"
+      },
+      "prompt": {
+        "en": "Make a square sheet of nine original hand-drawn stickers in three clear rows of three on white. The same chubby brown river otter with a sky blue sailor scarf in each pose. Waving, having tea, sleeping, startled, cheering, reading, sulking, laughing and hugging a golden fish. Warm textured crayon shading with a dark ink contour. Keep generous white space between stickers. No text or symbols.",
+        "zh_hant": "在白色正方形畫布上畫九枚手繪貼圖，排成三行三列。同一隻圓滾滾的棕色水獺繫着天藍色水手領巾，分別揮手、喝茶、睡覺、受驚、歡呼、看書、鬧彆扭、大笑和抱着金魚。用深色墨線勾邊和暖色蠟筆上色，各貼圖之間充分留白，不加文字或符號。",
+        "zh_hans": "在白色正方形画布上画九枚手绘贴图，排成三行三列。同一只圆滚滚的棕色水獭系着天蓝色水手领巾，分别挥手、喝茶、睡觉、受惊、欢呼、看书、闹别扭、大笑和抱着金鱼。用深色墨线勾边和暖色蜡笔上色，各贴图之间充分留白，不加文字或符号。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1080,
+        "sha256": "945394eba436a5840e93d9d399c1fc81630acfdda089c7eaf9edefd8507b8e5d"
+      }
+    },
+    {
+      "id": "otter-b",
+      "category": "art",
+      "title": {
+        "en": "Otter days II",
+        "zh_hant": "水獺的日常（二）",
+        "zh_hans": "水獭的日常（二）"
+      },
+      "prompt": {
+        "en": "Make a square sheet of nine original hand-drawn stickers in three clear rows of three on white. The same chubby brown river otter with a sky blue sailor scarf in each pose. Waving, having tea, sleeping, startled, cheering, reading, sulking, laughing and hugging a golden fish. Warm textured crayon shading with a dark ink contour. Keep generous white space between stickers. No text or symbols.",
+        "zh_hant": "在白色正方形畫布上畫九枚手繪貼圖，排成三行三列。同一隻圓滾滾的棕色水獺繫着天藍色水手領巾，分別揮手、喝茶、睡覺、受驚、歡呼、看書、鬧彆扭、大笑和抱着金魚。用深色墨線勾邊和暖色蠟筆上色，各貼圖之間充分留白，不加文字或符號。",
+        "zh_hans": "在白色正方形画布上画九枚手绘贴图，排成三行三列。同一只圆滚滚的棕色水獭系着天蓝色水手领巾，分别挥手、喝茶、睡觉、受惊、欢呼、看书、闹别扭、大笑和抱着金鱼。用深色墨线勾边和暖色蜡笔上色，各贴图之间充分留白，不加文字或符号。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 1080,
+        "sha256": "8e5a78d10f561b9c8a36181769736eb57cbd4df7eaa97c55d225ca30a4e6d986"
+      }
+    },
+    {
+      "id": "chess",
+      "category": "photo",
+      "title": {
+        "en": "Summer chess",
+        "zh_hant": "窗前的夏日棋局",
+        "zh_hans": "窗前的夏日棋局"
+      },
+      "prompt": {
+        "en": "An original still life photograph, landscape 3:2. A sunlit small wooden chessboard with hand turned ivory and ebony chessmen mid game, a tall black knight in crisp focus left of a single central ivory queen, on a broad terracotta windowsill. Beyond the window a quiet hillside town with a bell tower and cypress trees. Side lighting casts chess-piece shadows over the squares. Low oblique camera, lens close to pieces, fine grain, handmade textures, warm June morning. No people, no text, no branding. Full bleed.",
+        "zh_hant": "原創靜物攝影，3:2 橫幅。陽光下的赤陶窗台上有一盤木製西洋棋，象牙白與烏木色棋子對弈至中局。黑馬在中央白后左方，清晰對焦。窗外是山城、鐘樓與柏樹。側光將影子投向棋格。貼近棋子的低角度斜拍，溫暖六月早晨，木紋與細顆粒質感。畫面滿版，無人物或文字。",
+        "zh_hans": "原创静物摄影，3:2 横幅。阳光下的赤陶窗台上有一盘木制西洋棋，象牙白与乌木色棋子对弈至中局。黑马在中央白后左方，清晰对焦。窗外是山城、钟楼与柏树。侧光将影子投向棋格。贴近棋子的低角度斜拍，温暖六月早晨，木纹与细颗粒质感。画面满版，无人物或文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 720,
+        "sha256": "93cc12bc1c527f5ac0054d9bfae1e47b8595b668466c55431b939670a4ccae2d"
+      }
+    },
+    {
+      "id": "winter",
+      "category": "photo",
+      "title": {
+        "en": "Winter chess",
+        "zh_hant": "窗前的冬夜棋局",
+        "zh_hans": "窗前的冬夜棋局"
+      },
+      "prompt": {
+        "en": "Keep this exact 3:2 chess photo aligned, same chessmen, pot, window frame, perspective and crop. Change the summer hillside outside to a snowy winter night with windows glowing golden, deep indigo sky, falling snow and frost on the sill. Relight the chessmen with amber lamplight on the left and a cool blue edge on the right. No new chessmen or lettering.",
+        "zh_hant": "保持這張 3:2 棋局照片的棋子、花盆、窗框、角度和裁切。把窗外夏日山城改成飄雪冬夜，窗戶透出金光，天空深藍，窗台有霜。左側以琥珀色燈光照亮棋子，右側補冷藍輪廓光。不加棋子或文字。",
+        "zh_hans": "保持这张 3:2 棋局照片的棋子、花盆、窗框、角度和裁切。把窗外夏日山城改成飘雪冬夜，窗户透出金光，天空深蓝，窗台有霜。左侧以琥珀色灯光照亮棋子，右侧补冷蓝轮廓光。不加棋子或文字。"
+      },
+      "image": {
+        "width": 1080,
+        "height": 720,
+        "sha256": "c247856ae2483a760c62a8b9e774a4cf6c7091e1a467d233ac907c4fcd3dacdd"
+      },
+      "edit_of": "chess"
+    },
+    {
+      "id": "tea",
+      "category": "poster",
+      "title": {
+        "en": "Osmanthus pear tea",
+        "zh_hant": "桂花梨茶海報",
+        "zh_hans": "桂花梨茶海报"
+      },
+      "prompt": {
+        "en": "Original vertical 2:3 commercial poster. Very large elegant serif title \"MIST\" centered across the top. One slender clear tumbler of amber iced osmanthus tea, small golden petals suspended among translucent ice blocks, delicate slice of pear at rim, tilted shaft of sunlight and elongated sharp shadow on a pale sage backdrop. Dramatic low angle product photo fills most of the page. Stylized graphic crop of a dark leaf crosses upper right. Use no other words, no branding marks, no outside frame.",
+        "zh_hant": "設計直幅 2:3 海報。上方置中以大型優雅襯線字寫 MIST。一杯琥珀色桂花冰茶，金色花瓣懸在透明冰塊間，杯沿有薄梨片。淺鼠尾草綠背景上有斜陽和修長清晰的陰影。低角度產品照佔滿大部分畫面，右上角切入深色葉片。不加其他文字或外框。",
+        "zh_hans": "设计直幅 2:3 海报。上方置中以大型优雅衬线字写 MIST。一杯琥珀色桂花冰茶，金色花瓣悬在透明冰块间，杯沿有薄梨片。浅鼠尾草绿背景上有斜阳和修长清晰的阴影。低角度产品照占满大部分画面，右上角切入深色叶片。不加其他文字或外框。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "25e3ecfd10d29eb765bf933568fd03585efd7d57f3b6edc7eb77d0472360355a"
+      }
+    },
+    {
+      "id": "lightbox",
+      "category": "poster",
+      "title": {
+        "en": "Tea on the platform",
+        "zh_hant": "月台上的桂花梨茶",
+        "zh_hans": "月台上的桂花梨茶"
+      },
+      "prompt": {
+        "en": "Present this MIST tea poster unchanged as a backlit lightbox filling most of the frame on a dark green glazed tile subway wall at night. One out-of-focus commuter passing on the far right, faint reflections on the floor. Straight-on photograph, very slim brushed metal border, realistic light falloff, keep MIST legible and the pear and glass intact. Portrait 2:3, no new writing.",
+        "zh_hant": "將這張 MIST 茶飲海報原樣放進背光燈箱，佔滿畫面大部分。地鐵站夜裡的深綠釉面磚牆，右側一名虛焦途人經過，地面略有反光。正面拍攝，拉絲金屬窄邊框，光線自然衰減。保留清晰的 MIST、梨片和玻璃杯。直幅 2:3，不加新文字。",
+        "zh_hans": "将这张 MIST 茶饮海报原样放进背光灯箱，占满画面大部分。地铁站夜里的深绿釉面砖墙，右侧一名虚焦途人经过，地面略有反光。正面拍摄，拉丝金属窄边框，光线自然衰减。保留清晰的 MIST、梨片和玻璃杯。直幅 2:3，不加新文字。"
+      },
+      "image": {
+        "width": 1024,
+        "height": 1536,
+        "sha256": "3a8ae55663765647e8bb4259a8c6295e5a8e6d8f8cbed0d189e1ef8ff72617ee"
+      },
+      "edit_of": "tea"
+    }
+  ]
+}

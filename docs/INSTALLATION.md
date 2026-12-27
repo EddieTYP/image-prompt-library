@@ -1,10 +1,34 @@
 # Installation and Runtime Guide
 
-This guide keeps operational details out of the main README.
+Choose [Windows](#native-windows-powershell-v080) or [macOS, Linux and WSL 2](#unix-and-wsl-2). Already installed? [Back up your library](BACKUP_AND_RESTORE.md#upgrading-to-migration-013) before you update.
+
+## Update from the app
+
+In the [next release](releases/unreleased.md), open the installed app **on the host** at its local address, for example `http://localhost:8000`. Go to **Config → Data & updates → Update and restart**. Save any edits in other tabs first. LAN browsers can see the version. Only a direct local browser can start installation.
+
+- If jobs are running, choose **Update when finished** and leave the panel open. Closing the panel cancels the wait. A submitted paid request must finish.
+- The app checks the release, briefly goes offline, makes and verifies a library backup, then restarts. The tab reconnects automatically. Finish unsaved edits before reloading.
+- If the new app fails its startup check, the updater attempts to restore the previous app and its library together. If reconnection fails, [check the update record](TROUBLESHOOTING.md#interrupted-in-app-update) before retrying.
+
+**Coming from v0.12.0?** [Keep a pre-upgrade copy](BACKUP_AND_RESTORE.md#upgrading-to-migration-013). Choose by the computer running the app.
+
+| Host | First upgrade |
+| --- | --- |
+| macOS, Linux or WSL | Use the existing update button. If prompted to restart, stop the running app and run `image-prompt-library start` from the same installation. Refresh the tab and check the version in Config. |
+| Native Windows with the command on PATH and an ASCII-only installation path | Run the PowerShell command shown in Config on the host, then run `image-prompt-library start`. The v0.12.0 updater leaves this first upgrade stopped so it cannot launch an older app against a newer database. |
+| Native Windows with a non-ASCII path, a [stale record](#windows-reports-a-stale-record-while-the-app-is-open) or a command kept off PATH | Use the [updated installer](#keep-a-windows-installation-off-path) with the original installation folder and `-SkipPath`. |
+
+On WSL 2, the Windows browser may take a moment to reach the restarted app. If the first refresh says “Connection refused”, wait a few seconds and reload the same tab. Check the version before running the update again.
+
+The updated Windows installer checks the running app's version and library before stopping it. If the library differs, compare the path in **Config** with `IMAGE_PROMPT_LIBRARY_PATH` in the installation's `.env` file. A setting in the shell that started the app can override that file. Confirm which library to keep before retrying.
+
+The installer restarts a running host automatically. If the first launch fails after migration 013, it checks that the new process has exited and no new write receipts exist before reversing the migration. It verifies both version pointers before restarting the previous app. If it cannot verify recovery, leave the app stopped and [check the update record](TROUBLESHOOTING.md#interrupted-in-app-update).
+
+After this upgrade, start the app through the installed launcher to use **Update and restart** for later compatible releases. A phone connected over LAN or VPN can check the version. Start updates on the host itself. Source checkouts stay manual.
 
 ## Native Windows PowerShell (v0.8.0+)
 
-Native Windows support begins with v0.8.0. The Windows controller and rollback behavior remain unchanged in v0.8.2.
+Native Windows support begins with v0.8.0.
 
 ### Prerequisites
 
@@ -16,7 +40,7 @@ The installer does not install Python. If Python is missing or too old, install 
 
 ### Install
 
-In PowerShell, run:
+For a new installation, open PowerShell and run the command below. To leave your user PATH unchanged, [follow the separate steps](#keep-a-windows-installation-off-path) instead.
 
 ```powershell
 irm https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts/install.ps1 | iex
@@ -28,22 +52,48 @@ Without `-Version`, the installer selects the newest compatible stable release, 
 
 The public bare command resolves to `%LOCALAPPDATA%\ImagePromptLibrary\bin\image-prompt-library.cmd`. The CMD shim launches its differently named internal PowerShell delegate with `-NoProfile -ExecutionPolicy Bypass -File`, so normal commands continue to work when the caller's Windows PowerShell execution policy is `Restricted`.
 
-To inspect the script before running it:
+To review the installer before running it, download it in PowerShell and open it in a text editor.
 
 ```powershell
 $installer = Join-Path $env:TEMP "image-prompt-library-install.ps1"
 Invoke-WebRequest https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts/install.ps1 -OutFile $installer
 notepad $installer
+```
+
+After reviewing the file, run the command below for a standard installation. To select a particular release, append `-Version v0.12.0`.
+
+```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
-To choose a released version, use the downloaded script:
+### Keep a Windows installation off PATH
+
+Download and review the script in [Install](#install). Skip the standard installation command. Use the same PowerShell window and set `$prefix` to the installation folder. Your pictures live in a separate folder. The example uses the default app folder.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version v0.11.2
+$prefix = Join-Path $env:LOCALAPPDATA "ImagePromptLibrary"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Prefix $prefix -SkipPath
 ```
 
-Development and CI release overrides accept literal local directories, `file:` URLs, and loopback HTTP servers. Non-loopback remote release sources must use HTTPS.
+Check which app and library opened. Use this full command path whenever a bare command would select a different installation.
+
+```powershell
+$ipl = Join-Path $prefix "bin\image-prompt-library.cmd"
+& $ipl status
+& $ipl doctor
+```
+
+`-SkipPath` leaves existing entries untouched. The v0.12.0 updater can register an installation even if you originally skipped PATH. Use the downloaded installer with `-SkipPath` for the first upgrade from that version. Once the new controller described in [Unreleased](releases/unreleased.md) is installed, `& $ipl update` preserves the registration. Downloading the script alone does not upgrade the controller.
+
+For local development, the installer accepts release files from local directories, `file:` URLs and loopback HTTP servers. Remote sources require HTTPS.
+
+### Windows reports a stale record while the app is open
+
+On v0.12.0, Windows PowerShell can misread an installation path containing characters such as `圖庫` or `é`. The browser can still reach the app while `status` reports `stale runtime record`. Never delete `server.json` or stop a process based only on its PID.
+
+Once the [updated installer and release](releases/unreleased.md) are available, finish active jobs and [verify a pre-upgrade backup](BACKUP_AND_RESTORE.md#upgrading-to-migration-013). If `stop` fails and you need a backup, restart Windows after saving your work and make the backup before starting the app again.
+
+Use the [downloaded installer](#keep-a-windows-installation-off-path) with the **same installation folder** and `-SkipPath` for this upgrade. The old `update` command still uses the old installer. The updated installer checks the running process before switching versions and reuses its host and port. If you later launch v0.12.0 again, its original path issue can return.
 
 ### Layout and private data
 
@@ -76,20 +126,34 @@ The current logs are `%LOCALAPPDATA%\ImagePromptLibrary\logs\app.out.log` and `a
 
 ### Update, rollback, sample data, and uninstall
 
-```powershell
-image-prompt-library update
-image-prompt-library update --version v0.11.2  # pin a specific release
-image-prompt-library rollback
-image-prompt-library backup
-image-prompt-library verify-backup C:\path\to\backup.tar.gz
-image-prompt-library restore C:\path\to\backup.tar.gz --yes
-image-prompt-library sample-data en
-image-prompt-library sample-data zh_hans
-image-prompt-library sample-data zh_hant awesome-gpt-image-2
-image-prompt-library uninstall
-```
+**Before uninstalling**, [save and verify your backup outside the app folder](BACKUP_AND_RESTORE.md#supported-commands). The v0.12.0 default backup folder is inside the installation. Even a normal uninstall can remove it.
 
-Update, rollback, start, stop, and uninstall operations share one per-prefix transaction lock. Backup and restore additionally share the active-library lock with the running app, so run `stop` first. An update switches version pointers transactionally and restores the prior version and runtime after a handled setup, switch, or health failure. A retry also reconciles exact installer-owned `.staging-<GUID>` and `<version>.backup` remnants while preserving near-match or ambiguous paths; `doctor` reports any exact remnants that still need attention. This is not durable power-loss recovery: an OS or power interruption can still require `image-prompt-library doctor` followed by a retry or rollback. `rollback` validates the previous payload and version-local Python before changing either pointer. Default uninstall removes only the app state and preserves `%USERPROFILE%\ImagePromptLibrary`; use `image-prompt-library uninstall --delete-library` only to remove the private library too, and add `--yes` for non-interactive use. See [`BACKUP_AND_RESTORE.md`](BACKUP_AND_RESTORE.md) before the first restore.
+1. Use the account that started the app. Check the version and library with `image-prompt-library status`. Clear any shell overrides that point elsewhere.
+2. Wait for jobs and saves to finish. [Back up your library and any pending imports](BACKUP_AND_RESTORE.md#upgrading-to-migration-013). Keep that copy until you no longer need the older version.
+3. Run `image-prompt-library update` or [use the installer with `-SkipPath`](#keep-a-windows-installation-off-path). Recheck the library path and open an existing picture.
+
+| Task | Windows command |
+| --- | --- |
+| Install a particular version | `image-prompt-library update --version v0.12.0` |
+| Select the previous app version | `image-prompt-library rollback` |
+| Add the starter pack | `image-prompt-library sample-data en` |
+| Add the second pack | `image-prompt-library sample-data zh_hant awesome-gpt-image-2` |
+| Remove the app and keep your library | `image-prompt-library uninstall` |
+
+**Rolling back the app leaves the database at its newer version.** To return to an older database, [restore the earlier backup](BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with the matching app.
+
+**Existing library.** Omit `-LibraryPath` when rerunning the installer. It reuses the location in the installation’s `.env`. A relative path or a conflicting argument cancels the update while the running app stays open. To move a library, stop the app, back it up, move the entire folder and set `IMAGE_PROMPT_LIBRARY_PATH` to its full path in `.env`. Check `status` before updating.
+
+**Interrupted update.** For an update from Config, [check the in-app recovery record](TROUBLESHOOTING.md#interrupted-in-app-update) first. For a command-line update, run `image-prompt-library doctor` and `image-prompt-library status`. Check the selected version and database before starting again. If the original version is still selected and the database is unchanged, `image-prompt-library start` can reopen it. Retry the installer with the original prefix and options when ready. If the selected version or database is unclear, keep both copies and review the [recovery steps](TROUBLESHOOTING.md).
+
+<details>
+<summary>What the installer can recover</summary>
+
+Updates, rollback, startup, shutdown and uninstall share a lock for each installation. Backup and restore require the app to stop first. The installer can restore the previous application and runtime after a handled setup, switch or health failure. A retry checks exact installer-owned `.staging-<GUID>` and `<version>.backup` paths and preserves ambiguous matches. `doctor` lists remnants. These checks do not guarantee durable recovery from power loss. Rollback validates the previous app and its Python runtime before switching versions.
+
+</details>
+
+**Deleting the library.** [Check your backup location first](#uninstall). Only use `image-prompt-library uninstall --delete-library` if you intend to remove your pictures and database as well. It asks for confirmation unless you pass `--yes`.
 
 ## Unix and WSL 2
 
@@ -185,15 +249,14 @@ That data directory is separate from app code, so updates or rollbacks should no
 
 ## Portable backup and restore (v0.9.0+)
 
-Stop the app, then use the installed command on Windows, macOS, or Linux:
+Stop the app. Use an absolute path outside the installation and the library. [See the Windows and Unix examples](BACKUP_AND_RESTORE.md#supported-commands).
 
 ```text
-image-prompt-library backup
+image-prompt-library backup --output <archive>
 image-prompt-library verify-backup <archive>
-image-prompt-library restore <archive> --yes
 ```
 
-Backup and restore fail if the same library is in use by the app or another archive operation. Restore validates and stages the complete archive before replacement and keeps the previous library as a sibling for review. It does not automatically stop or restart the app. See [`BACKUP_AND_RESTORE.md`](BACKUP_AND_RESTORE.md) for the payload, credential boundary, legacy-format behavior, and recovery limits.
+`image-prompt-library restore <archive> --yes` replaces the active library after validation and keeps the previous folder for review. Check [version compatibility](BACKUP_AND_RESTORE.md#upgrading-to-migration-013) before restoring.
 
 ## Sample data
 
@@ -210,10 +273,17 @@ image-prompt-library sample-data zh_hans
 image-prompt-library sample-data zh_hant
 ```
 
-Larger Traditional Chinese sample package:
+For the larger collection, use the following command. In v0.12.0 the second pack uses Traditional Chinese.
 
 ```bash
 image-prompt-library sample-data zh_hant awesome-gpt-image-2
+```
+
+The development build downloads the original prompts and pictures only when you request a sample pack. Some originals in the second pack have Chinese prompts only. With the [matching local manifest and ZIP](../sample-data/README.md#local-files), these commands add only new cards and preserve edits and deletions. They work offline without the original pack.
+
+```bash
+image-prompt-library sample-data en --update
+image-prompt-library sample-data en awesome-gpt-image-2 --update
 ```
 
 ## Health check
@@ -226,6 +296,8 @@ image-prompt-library doctor
 `image-prompt-library status` prints a short local summary. `image-prompt-library doctor` prints deeper diagnostics for the installed app, library path, database, and generation provider state.
 
 ## Update and rollback
+
+Before upgrading from v0.12.0, [protect unfinished imports and keep a rollback copy](BACKUP_AND_RESTORE.md#upgrading-to-migration-013).
 
 Update to the latest release:
 
@@ -249,7 +321,7 @@ image-prompt-library rollback
 
 Install, update, and rollback share a per-prefix lock. The updater keeps the selected old runtime available until the candidate payload, version-local Python, and an offline health check pass. It publishes `current` and `previous` with atomic symlink replacements and restores their prior values after a handled error, `HUP`, `INT`, or `TERM`. Exact installer-owned staging and backup remnants are reconciled on retry; ambiguous names, symlinks, or paths outside `app/versions` are retained and rejected.
 
-This is deliberately not a durable journal. `SIGKILL`, an OS crash, or power loss between the two pointer replacements can still require `image-prompt-library doctor`, followed by a normal update retry or a validated rollback. The updater never treats a similarly named user directory as safe cleanup work.
+These command-line operations have no durable journal. For updates started in Config, [check the in-app recovery record](TROUBLESHOOTING.md#interrupted-in-app-update). `SIGKILL`, an OS crash, or power loss between the two pointer replacements can still require `image-prompt-library doctor`, followed by a normal update retry or a validated rollback. The updater never treats a similarly named user directory as safe cleanup work.
 
 When a POSIX rollback target is exactly `v0.8.0`, v0.8.2 first checks the legacy files and runtime. A first migration is allowed only when `scripts/load-env.sh` is absent and the three public v0.8.0 management scripts match their shipped SHA256 fingerprints; an existing migration is allowed only when its marker and file hashes prove a valid complete or safely resumable state. The controller then overlays only the four installed-command management scripts (`scripts/install.sh`, `scripts/load-env.sh`, `scripts/install-sample-data.sh`, and `scripts/appctl.sh`). Writes stay anchored to already-open physical directories, use no-follow same-directory temporaries and atomic replacement, and replace `appctl.sh` last. A `prepared` marker is fsynced before the first overlay write so an interrupted migration can safely reconcile on retry; it becomes `complete` only after all four files are durable. The app backend, frontend, `VERSION`, `.venv`, private library, auth/config files, and `current`/`previous` pointers are unchanged by this compatibility migration. The literal allow-listed environment loader prevents controller `.env` values from being evaluated as shell code. Other incomplete, modified, or ambiguous targets fail closed, and the migration does not copy `backup.sh` or development-only scripts.
 
@@ -280,7 +352,11 @@ If the `image-prompt-library` command is not found, add `~/.local/bin` to your s
 
 ## Uninstall
 
-Keep your private library and uninstall only the app:
+**Check your backups first.** Older installations use a `backups` directory inside the app folder. Copy those files to a private location outside the installation and library. [Verify them](BACKUP_AND_RESTORE.md#supported-commands) there. A v0.12.0 uninstaller can remove its backup folder.
+
+The [development build](releases/unreleased.md) checks for possible archives before removal. If it stops, inspect the reported file and verify a safe copy before moving the file out of the installation. Even `--yes` keeps this check. Fresh installs with the new installer use a sibling folder ending in `.backups`. After an upgrade, the new controller redirects the old default to the sibling folder for new backups. It leaves previous archives and your `.env` in place.
+
+To keep your library, run
 
 ```bash
 image-prompt-library uninstall
@@ -288,7 +364,7 @@ image-prompt-library uninstall
 
 This removes the app files but keeps your prompts and images in `~/ImagePromptLibrary`, so you can reinstall later.
 
-Delete everything, including your private library, only when you are sure:
+To also delete the private library, use the following command only after confirming the path and verifying an external backup.
 
 ```bash
 image-prompt-library uninstall --delete-library

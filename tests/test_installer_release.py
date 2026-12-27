@@ -3,7 +3,10 @@ import hashlib
 import io
 import json
 import os
+import posixpath
+import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -341,7 +344,8 @@ def test_backup_refuses_external_resolving_library_storage_root(tmp_path):
     assert not list(backup_dir.glob("*.tar.gz"))
 
 
-def test_posix_controller_backup_verify_restore_round_trip(tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_posix_controller_backup_verify_restore_round_trip(tmp_path, relative):
     library = tmp_path / "library"
     init_db(library)
     for root in ("originals", "thumbs", "previews", "generation-results", "generation-references"):
@@ -362,19 +366,22 @@ def test_posix_controller_backup_verify_restore_round_trip(tmp_path):
         "BACKUP_DIR": str(tmp_path / "backups"),
     }
     gc.collect()
+    target = archive.name if relative else str(archive)
+    controller = str(ROOT / "scripts/appctl.sh")
 
     backup = subprocess.run(
-        ["bash", "scripts/appctl.sh", "backup", "--output", str(archive)],
-        cwd=ROOT,
+        ["bash", controller, "backup", "--output", target],
+        cwd=tmp_path,
         env=env,
         text=True,
         capture_output=True,
         timeout=60,
     )
     assert backup.returncode == 0, backup.stdout + backup.stderr
+    assert archive.is_file()
     verified = subprocess.run(
-        ["bash", "scripts/appctl.sh", "verify-backup", str(archive)],
-        cwd=ROOT,
+        ["bash", controller, "verify-backup", target],
+        cwd=tmp_path,
         env=env,
         text=True,
         capture_output=True,
@@ -384,8 +391,8 @@ def test_posix_controller_backup_verify_restore_round_trip(tmp_path):
 
     (library / "originals" / "originals.txt").write_text("mutated", encoding="utf-8")
     restored = subprocess.run(
-        ["bash", "scripts/appctl.sh", "restore", str(archive), "--yes"],
-        cwd=ROOT,
+        ["bash", controller, "restore", target, "--yes"],
+        cwd=tmp_path,
         env=env,
         text=True,
         capture_output=True,
@@ -525,6 +532,7 @@ def test_release_assets_workflow_builds_and_uploads_candidate_artifacts():
     assert "dist-release-readback" in workflow
     assert "scripts/verify-release-assets.py" in workflow
     assert workflow.count("--capability portable-backup-v1") == 2
+    assert workflow.count("--capability managed-update-v1") == 2
     assert "draft=false" in workflow
     assert "cancel-in-progress: false" in workflow
     assert "RESUME_PUBLISHED" in workflow
@@ -581,7 +589,7 @@ def test_package_release_creates_manifest_and_excludes_private_runtime_data(tmp_
     assert manifest["name"] == "image-prompt-library"
     assert manifest["version"] == "v9.9.9-test"
     assert manifest["artifact"] == tarball_path.name
-    assert manifest["capabilities"] == ["windows-powershell-v1", "posix-shell-v1", "portable-backup-v1"]
+    assert manifest["capabilities"] == ["windows-powershell-v1", "posix-shell-v1", "portable-backup-v1", "managed-update-v1"]
     assert manifest["schema_version"] == 2
     assert len(manifest["source_sha"]) == 40
     assert manifest["sha256"] in checksum_path.read_text(encoding="utf-8")
@@ -595,6 +603,21 @@ def test_package_release_creates_manifest_and_excludes_private_runtime_data(tmp_
     assert "frontend/dist/index.html" in listing
     with tarfile.open(tarball_path, "r:gz") as archive:
         index_html = archive.extractfile("frontend/dist/index.html").read().decode("utf-8")
+        members = set(archive.getnames())
+        source = f"https://github.com/EddieTYP/image-prompt-library/blob/{manifest['source_sha']}/"
+        for name in ("README.md", "sample-data/ATTRIBUTION.md"):
+            text = archive.extractfile(name).read().decode("utf-8")
+            for link in re.findall(r"\]\(([^)]+)\)", text):
+                if link.startswith(("https://", "#")):
+                    continue
+                target = posixpath.join(posixpath.dirname(name), link.split("#")[0])
+                assert posixpath.normpath(target) in members, (name, link)
+            if name == "README.md":
+                for guide in ("INSTALLATION", "BACKUP_AND_RESTORE", "GUIDE", "GUIDE_zh-CN", "GUIDE_zh-TW"):
+                    assert f"{source}docs/{guide}.md" in text
+                assert "--update" in text and "ZIP" in text
+            else:
+                assert f"{source}frontend/showcase/README.md" in text
     assert '/image-prompt-library/assets/' not in index_html
     assert '/assets/' in index_html
     assert "frontend/dist/assets/" in listing
@@ -644,10 +667,11 @@ def test_package_release_creates_manifest_and_excludes_private_runtime_data(tmp_
         "backend/services/import_gpt_image_2_skill.py",
     ):
         assert maintenance_module not in listing
-    assert "sample-data/manifests/en.json" in listing
-    assert "sample-data/manifests/zh_hant.json" in listing
-    assert "sample-data/manifests/zh_hans.json" in listing
-    assert "sample-data/manifests/awesome-gpt-image-2/zh_hant.json" in listing
+    assert "sample-data/manifests" not in listing
+    assert "demo-data/" not in listing
+    assert "sample-data/ATTRIBUTION.md" in listing
+    assert "sample-data/licenses/freestylefly-awesome-gpt-image-2-LICENSE" in listing
+    assert "backend/services/sample_packs.py" in listing
     assert "pyproject.toml" in listing
     assert "README.md" in listing
     assert "LICENSE" in listing
@@ -753,6 +777,21 @@ def test_release_verifier_rejects_tamper_traversal_and_private_members(tmp_path)
     leaked_env = run_release_verifier(env_local)
     assert leaked_env.returncode != 0
     assert "forbidden private/runtime" in leaked_env.stderr
+
+
+def test_managed_update_claim_requires_installed_restart_support(tmp_path):
+    write_synthetic_release(tmp_path)
+    assert run_release_verifier(tmp_path).returncode == 0
+
+    path = tmp_path / "image-prompt-library-v1.2.3.manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["capabilities"].append("managed-update-v1")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = run_release_verifier(tmp_path)
+    assert result.returncode != 0
+    assert "backend/update_runner.py" in result.stderr
+    assert "backend/services/update_install.py" in result.stderr
 
 
 def test_release_manifest_v2_requires_source_sha_but_legacy_v1_remains_readable(tmp_path):
@@ -941,7 +980,7 @@ def test_installer_supports_file_release_base_and_installs_without_git(tmp_path)
     assert env_file.exists()
     env_text = env_file.read_text(encoding="utf-8")
     assert f"IMAGE_PROMPT_LIBRARY_PATH={git_bash_arg(library)}" in env_text
-    assert f"BACKUP_DIR={git_bash_arg(prefix)}/backups" in env_text
+    assert f"BACKUP_DIR={git_bash_arg(prefix)}.backups" in env_text
     assert "BACKEND_PORT=8000" in env_text
     assert "IMAGE_PROMPT_LIBRARY_AUTH_PATH" not in env_text
     assert "IMAGE_PROMPT_LIBRARY_CONFIG_PATH" not in env_text
@@ -1856,52 +1895,31 @@ def test_installed_start_flags_override_env_host_and_port(tmp_path):
     fake_python = tmp_path / "fake-python"
     fake_python.write_text(
         "#!/usr/bin/env sh\n"
-        "printf '%s\\n' \"$@\"\n",
+        "printf '%s\\n' \"$@\" \"$BACKEND_HOST\" \"$BACKEND_PORT\"\n",
         encoding="utf-8",
     )
     fake_python.chmod(0o755)
-    start = subprocess.run(
-        [
-            "bash",
-            str(prefix / "app" / "current" / "scripts" / "appctl.sh"),
-            "start",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8123",
-        ],
-        cwd=tmp_path,
-        env={**env, "PYTHON": str(fake_python)},
-        text=True,
-        capture_output=True,
-        timeout=30,
-    )
-
-    assert start.returncode == 0, start.stdout + start.stderr
-    assert "--host\n0.0.0.0" in start.stdout
-    assert "--port\n8123" in start.stdout
-
-    missing_host = subprocess.run(
-        ["bash", str(prefix / "app" / "current" / "scripts" / "appctl.sh"), "start", "--host"],
-        cwd=tmp_path,
-        env={**env, "PYTHON": str(fake_python)},
-        text=True,
-        capture_output=True,
-        timeout=30,
-    )
-    assert missing_host.returncode == 2
-    assert "Missing value for --host" in missing_host.stderr
-
-    missing_port = subprocess.run(
-        ["bash", str(prefix / "app" / "current" / "scripts" / "appctl.sh"), "start", "--port"],
-        cwd=tmp_path,
-        env={**env, "PYTHON": str(fake_python)},
-        text=True,
-        capture_output=True,
-        timeout=30,
-    )
-    assert missing_port.returncode == 2
-    assert "Missing value for --port" in missing_port.stderr
+    selected = prefix / "app" / "current"
+    versioned = prefix / "app" / "versions" / "v9.9.3-test"
+    # Git Bash can materialize ln -s as a directory copy. A copy is not
+    # a managed version and must not take ownership of installed updates.
+    copied = os.name == "nt" and not selected.samefile(versioned)
+    for root in (selected, versioned) if copied else (selected,):
+        start = subprocess.run(
+            ["bash", str(root / "scripts" / "appctl.sh"), "start", "--host", "0.0.0.0", "--port", "8123"],
+            cwd=tmp_path,
+            env={**env, "PYTHON": str(fake_python)},
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        assert start.returncode == 0, start.stdout + start.stderr
+        args = start.stdout.strip().splitlines()
+        assert args[-2:] == ["0.0.0.0", "8123"]
+        if copied and root == selected:
+            assert args[:-2] == ["-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8123"]
+        else:
+            assert args[:-2] == ["-m", "backend.update_runner", "start"]
 
 
 def test_installed_doctor_reports_paths_db_and_provider_state_without_sensitive_values(tmp_path):
@@ -1933,6 +1951,7 @@ def test_installed_doctor_reports_paths_db_and_provider_state_without_sensitive_
     assert install.returncode == 0, install.stdout + install.stderr
 
     appctl = prefix / "app" / "current" / "scripts" / "appctl.sh"
+    init_db(library)
     doctor = subprocess.run(
         git_bash_cmd(appctl, "doctor"),
         cwd=tmp_path,
@@ -1989,6 +2008,7 @@ def test_installed_status_reports_short_local_summary(tmp_path):
     assert install.returncode == 0, install.stdout + install.stderr
 
     appctl = prefix / "app" / "current" / "scripts" / "appctl.sh"
+    init_db(library)
     status = subprocess.run(
         git_bash_cmd(appctl, "status"),
         cwd=tmp_path,
@@ -2214,6 +2234,12 @@ def test_installed_uninstall_removes_app_but_keeps_library_by_default(tmp_path):
     (library / "keep.txt").write_text("private data", encoding="utf-8")
     appctl = prefix / "app" / "current" / "scripts" / "appctl.sh"
 
+    (prefix / "backups").mkdir(exist_ok=True)
+    (prefix / "backups" / ".image-prompt-library-backup-output.lock").touch()
+    outside = tmp_path / "prefix.backups"
+    outside.mkdir()
+    saved = outside / "archive.tar.gz"
+    saved.write_bytes(b"keep")
     uninstall = subprocess.run(
         ["bash", str(appctl), "uninstall"],
         cwd=tmp_path,
@@ -2225,6 +2251,7 @@ def test_installed_uninstall_removes_app_but_keeps_library_by_default(tmp_path):
 
     assert uninstall.returncode == 0, uninstall.stdout + uninstall.stderr
     assert "Private library kept" in uninstall.stdout
+    assert saved.read_bytes() == b"keep"
     assert not prefix.exists()
     assert (library / "keep.txt").read_text(encoding="utf-8") == "private data"
 
@@ -2273,6 +2300,76 @@ def test_installed_uninstall_can_delete_library_with_explicit_flag(tmp_path):
     assert "Private library deleted" in uninstall.stdout
     assert not prefix.exists()
     assert not library.exists()
+
+
+@pytest.mark.parametrize("relative", [
+    "backups/old", "backups/2025/save", "private/renamed", "other/manual.tar.gz", "old/export",
+    "library/copy", "other/no-extension", "app/downloads/v1.0.0/image-prompt-library-v1.0.0.tar.gz",
+])
+def test_posix_uninstall_stops_before_removing_backups_or_shim(tmp_path, relative):
+    prefix = tmp_path / "app prefix"
+    prefix.mkdir()
+    library = tmp_path / "library"
+    library.mkdir()
+    archive = library / "copy" if relative == "library/copy" else prefix / relative
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if relative == "private/renamed":
+        (archive.parent / ".image-prompt-library-backup-output.lock").touch()
+    if relative in {"private/renamed", "other/no-extension", "library/copy"} or "downloads" in relative:
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.addfile(tarfile.TarInfo("manifest.json"))
+        if "downloads" in relative:
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".gz.sha256").write_text(f"{checksum}  {archive.name}\n", encoding="ascii")
+    else:
+        archive.write_bytes(b"partial recovery copy")
+    before = archive.read_bytes()
+    home = tmp_path / "home"
+    shim = home / ".local/bin/image-prompt-library"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(f"{git_bash_path(prefix)}/app/current", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "scripts/appctl.sh", "uninstall", "--delete-library", "--yes"],
+        cwd=ROOT, text=True, capture_output=True, timeout=30,
+        env={**os.environ, "HOME": str(home), "PYTHON": sys.executable, "BACKUP_DIR": str(prefix / "old"),
+             "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix), "IMAGE_PROMPT_LIBRARY_PATH": str(library)},
+    )
+    assert result.returncode != 0
+    assert "backup" in result.stderr.lower() and "outside" in result.stderr.lower()
+    assert archive.read_bytes() == before
+    assert not (prefix / ".transaction.lock").exists()
+    assert shim.exists() and library.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX relative paths are covered in the Ubuntu job")
+def test_posix_uninstall_handles_relative_library_from_callers_directory(tmp_path):
+    prefix = tmp_path / "app"
+    prefix.mkdir()
+    library = tmp_path / "library"
+    library.mkdir()
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/appctl.sh"), "uninstall", "--delete-library", "--yes"],
+        cwd=tmp_path, text=True, capture_output=True, timeout=30,
+        env={**os.environ, "HOME": str(tmp_path / "home"), "PYTHON": sys.executable,
+             "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix), "IMAGE_PROMPT_LIBRARY_PATH": "./library"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not prefix.exists() and not library.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The shell lock checks the native POSIX process id")
+def test_posix_uninstall_respects_in_progress_backup(tmp_path):
+    prefix = tmp_path / "prefix"
+    owner = prefix / ".transaction.lock" / "owner"
+    owner.parent.mkdir(parents=True)
+    owner.write_text(str(os.getpid()), encoding="ascii")
+    result = subprocess.run(
+        ["bash", "scripts/appctl.sh", "uninstall"], cwd=ROOT, text=True, capture_output=True, timeout=30,
+        env={**os.environ, "HOME": str(tmp_path / "home"), "PYTHON": sys.executable,
+             "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix), "IMAGE_PROMPT_LIBRARY_PATH": str(tmp_path / "library")},
+    )
+    assert result.returncode != 0 and "already running" in result.stderr
+    assert owner.read_text(encoding="ascii") == str(os.getpid())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX prefix symlinks are covered by the Ubuntu CI job")
@@ -2388,6 +2485,32 @@ def test_posix_uninstall_refuses_library_containing_user_home(tmp_path):
     assert result.returncode != 0
     assert "unsafe private library" in result.stderr.lower()
     assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_posix_update_preserves_configured_library_path(tmp_path, override):
+    prefix = tmp_path / "installation"
+    scripts = prefix / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("appctl.sh", "load-env.sh"):
+        (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    (scripts / "install.sh").write_text('printf "%s\\n" "$@"\n', encoding="utf-8")
+    configured = git_bash_path(tmp_path / "Custom Library")
+    selected = git_bash_path(tmp_path / "Session Library")
+    (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={configured}\n", encoding="utf-8")
+    env = {**os.environ, "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix)}
+    env.pop("IMAGE_PROMPT_LIBRARY_PATH", None)
+    if override:
+        env["IMAGE_PROMPT_LIBRARY_PATH"] = selected
+    result = subprocess.run(
+        ["bash", str(scripts / "appctl.sh"), "update", "--version", "v1.2.3"],
+        cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = result.stdout.splitlines()
+    assert args[args.index("--library-path") + 1] == (selected if override else configured)
+    assert args[args.index("--version") + 1] == "v1.2.3"
+    assert "--no-shim" in args
 
 
 def test_posix_appctl_treats_env_values_as_literal_data(tmp_path):
@@ -2547,3 +2670,67 @@ def test_installed_sample_data_script_imports_into_installer_library_by_default(
     assert "Imported 1 items" in result.stdout
     assert git_bash_arg(library) in result.stdout
     assert ItemRepository(library).list_items(limit=5).total == 1
+
+
+@pytest.mark.parametrize("command", ["status", "doctor"])
+def test_posix_diagnostics_never_recreate_a_missing_library_during_recovery(tmp_path, command):
+    prefix = tmp_path / "prefix"
+    (prefix / "app").mkdir(parents=True)
+    (prefix / "app/update.active").write_text("a" * 32, encoding="ascii")
+    library = tmp_path / "library"
+    preserved = tmp_path / ".library.pre-restore-example"
+    preserved.mkdir()
+    (preserved / "db.sqlite").write_bytes(b"preserve me")
+    (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={library}\n", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/appctl.sh"), command], cwd=tmp_path, text=True, capture_output=True,
+        env={**os.environ, "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix), "IMAGE_PROMPT_LIBRARY_PATH": str(library),
+             "PYTHON": sys.executable}, timeout=60,
+    )
+    assert "missing" in result.stdout.lower() or "unavailable" in result.stdout.lower(), result.stdout + result.stderr
+    assert not library.exists()
+    assert (preserved / "db.sqlite").read_bytes() == b"preserve me"
+
+
+@pytest.mark.parametrize("kind", ["integrity_error", "unreadable"])
+def test_posix_doctor_returns_failure_for_corrupt_database(tmp_path, kind):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    library = tmp_path / "library"
+    library.mkdir()
+    (prefix / ".env").write_text(f"IMAGE_PROMPT_LIBRARY_PATH={library}\n", encoding="utf-8")
+    database = library / "db.sqlite"
+    if kind == "integrity_error":
+        with sqlite3.connect(database) as conn:
+            conn.executescript("""
+                CREATE TABLE items (rating INTEGER CHECK (rating >= 0));
+                PRAGMA ignore_check_constraints = ON;
+                INSERT INTO items VALUES (-1);
+            """)
+            conn.execute("PRAGMA ignore_check_constraints = OFF")
+            assert conn.execute("SELECT COUNT(*) FROM items").fetchone() == (1,)
+            assert conn.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+    else:
+        database.write_bytes(b"not a SQLite database: private fixture")
+    before = database.read_bytes()
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "appctl.sh"), "doctor"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHON": sys.executable,
+            "IMAGE_PROMPT_LIBRARY_PREFIX": str(prefix),
+            "IMAGE_PROMPT_LIBRARY_AUTH_PATH": str(tmp_path / "auth.json"),
+            "IMAGE_PROMPT_LIBRARY_CONFIG_PATH": str(tmp_path / "config.json"),
+        },
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ERROR Database integrity:" in result.stdout
+    assert "OK Database integrity:" not in result.stdout
+    assert "Library has saved references" not in result.stdout
+    assert "private fixture" not in result.stdout + result.stderr
+    assert database.read_bytes() == before

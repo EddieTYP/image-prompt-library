@@ -5,39 +5,74 @@ import math
 import re
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
-from .image_edit_contour import is_recolor_only, refine_contour
+from .image_edit_pixels import checked_edit_frame, convert_rgb, open_edit_image, provider_grid, provider_png
+from .image_edit_contour import is_recolor_only, paired_recolor, refine_contour
 from .image_edit_instances import contrast_key, instance_recolor, recolor_instance
 
 
 def validate_edit(parameters, provider):
     if "image_edit" not in parameters:
         return
-    if provider != "openai_codex_oauth_native":
+    if provider not in {"openai_codex_oauth_native", "openai_images_api"}:
         raise ValueError("Image editor requires the native OpenAI provider")
     edit = parameters["image_edit"]
     images = parameters.get("input_images")
-    if not isinstance(edit, dict) or edit.get("mode") not in ("whole", "selection", "notes", "erase", "resize", "cutout"):
+    if not isinstance(edit, dict) or edit.get("mode") not in ("whole", "selection", "notes", "erase", "resize", "cutout", "refine", "local_cutout"):
         raise ValueError("Invalid image edit mode")
-    if not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict):
+    if edit["mode"] == "refine":
+        if provider != "openai_codex_oauth_native":
+            raise ValueError("Cutout refinement is local only")
+        if (not isinstance(images, list) or len(images) != 2
+                or not all(isinstance(spec, dict) and spec.get("source") == "generated"
+                           and isinstance(spec.get("result_path"), str) and spec["result_path"]
+                           and "data_url" not in spec and "image_id" not in spec for spec in images)):
+            raise ValueError("Refinement requires a cutout and its own original snapshot")
+    elif not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict):
         raise ValueError("Image editor requires exactly one image")
     if images[0].get("data_url") or not (images[0].get("image_id") or images[0].get("result_path")):
         raise ValueError("Image editor requires a library image or generation result")
     if any(key in images[0] and not isinstance(images[0][key], str) for key in ("image_id", "result_path")):
         raise ValueError("Invalid editor image reference")
-    if edit["mode"] in ("whole", "cutout"):
+    if edit["mode"] == "cutout":
+        if "method" in edit and edit != {"mode": "cutout", "method": "direct"}:
+            raise ValueError("Unknown cloud cutout method")
         return
+    if edit["mode"] == "refine" and "method" in edit:
+        if edit != {"mode": "refine", "method": "overlay"}:
+            raise ValueError("Unknown cutout refinement")
+        return
+    if edit["mode"] == "whole":
+        if "protect" not in edit:
+            return
+        if any(parameters.get(key) not in (None, "", "auto") for key in ("requested_aspect_ratio", "aspect_ratio")):
+            raise ValueError("Protected areas require the original aspect ratio")
+    if edit["mode"] == "local_cutout":
+        if provider != "openai_codex_oauth_native":
+            raise ValueError("Local cutouts cannot use a paid provider")
+        if edit.get("method") in ("solid", "subject") and "strokes" not in edit:
+            return
+        if edit.get("method") != "manual":
+            raise ValueError("Unknown local cutout method")
     if edit["mode"] == "resize":
         from backend.services.image_edit_tools import validate_resize
         validate_resize(edit.get("width"), edit.get("height"))
         return
     is_notes = edit["mode"] == "notes"
-    strokes = edit.get("notes" if is_notes else "strokes")
+    # A radius of zero is a one-pixel local repair. Preserve the AI mask limits.
+    min_radius = 0 if edit["mode"] in ("refine", "local_cutout") else .001
+    strokes = edit.get("notes" if is_notes else "protect" if edit["mode"] == "whole" else "strokes")
     if not isinstance(strokes, list) or not 1 <= len(strokes) <= (12 if is_notes else 200):
         raise ValueError("Select an area to edit")
     total = 0
+    outlines = 0
     for stroke in strokes:
         if not isinstance(stroke, dict):
             raise ValueError("Invalid selection")
+        if edit["mode"] in ("refine", "local_cutout") and stroke.get("action") not in ("hide", "restore", "keep"):
+            raise ValueError("Unknown cutout brush")
+        if edit["mode"] in ("whole", "erase") and "action" in stroke:
+            if edit["mode"] != "erase" or stroke["action"] != "subtract" or total == 0:
+                raise ValueError("Invalid selection operation")
         radius = stroke.get("radius")
         points = stroke.get("points")
         if is_notes:
@@ -48,7 +83,7 @@ def validate_edit(parameters, provider):
         if is_notes and stroke["kind"] == "pin":
             if radius is not None and (type(radius) not in (int, float) or not math.isfinite(radius)):
                 raise ValueError("Invalid pin radius")
-        elif type(radius) not in (int, float) or not math.isfinite(radius) or not .001 <= radius <= .25:
+        elif type(radius) not in (int, float) or not math.isfinite(radius) or not min_radius <= radius <= .25:
             raise ValueError("Invalid brush size")
         if not isinstance(points, list) or not points:
             raise ValueError("Invalid selection points")
@@ -60,26 +95,69 @@ def validate_edit(parameters, provider):
         for point in points:
             if not isinstance(point, list) or len(point) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in point):
                 raise ValueError("Selection is outside the image")
+        if edit["mode"] == "whole" and "shape" in stroke:
+            if (stroke["shape"] != "box" or len(points) != 2 or points[0][0] == points[1][0]
+                    or points[0][1] == points[1][1]):
+                raise ValueError("Draw a rectangle to protect")
+        if edit["mode"] in ("refine", "local_cutout") and stroke["action"] == "keep":
+            # A tap or an unfinished line must never wipe the image.
+            area = sum(x * points[i-1][1] - y * points[i-1][0] for i, (x, y) in enumerate(points))
+            if len(points) < 3 or abs(area) < 1e-8:
+                raise ValueError("Draw around the area to keep")
+            outlines += 1
+            if outlines > 8:
+                raise ValueError("Selection is too complex")
 
 
-def open_edit_image(data):
-    with Image.open(BytesIO(data)) as source:
-        if source.width * source.height > 16_000_000 or max(source.size) > 8192:
-            raise ValueError("Image editor supports up to 16 megapixels and 8192 pixels per side")
-        return ImageOps.exif_transpose(source).convert("RGBA")
+def _brush_mask(base, strokes, *, boxes=False, subtract=False):
+    mask = Image.new("L", base.size)
+    draw = ImageDraw.Draw(mask)
+    for stroke in strokes:
+        radius = max(1, round(stroke["radius"] * min(base.size)))
+        points = [(round(x * (base.width - 1)), round(y * (base.height - 1))) for x, y in stroke["points"]]
+        if boxes and stroke.get("shape") == "box":
+            (x0, y0), (x1, y1) = points
+            draw.rectangle((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), fill=255)
+            continue
+        colour = 0 if subtract and stroke.get("action") == "subtract" else 255
+        if len(points) > 1:
+            draw.line(points, fill=colour, width=2 * radius + 1)
+        for x, y in points:
+            draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=colour)
+    return mask
+
+
+def prepare_whole(data, edit):
+    base = open_edit_image(data)
+    context = None
+    if "protect" in edit:
+        mask = _brush_mask(base, edit["protect"], boxes=True)
+        if mask.getextrema() == (255, 255):
+            raise ValueError("Whole image is protected. Leave some of the image editable.")
+        context = (base, mask)
+    return provider_png(base), context
+
+
+def composite_whole(data, context):
+    base, protected = context
+    patch = checked_edit_frame(data, base).resize(base.size, Image.Resampling.LANCZOS)
+    # Feather only into the editable side. Even the last painted pixel is exact.
+    feather = protected.filter(ImageFilter.GaussianBlur(max(1, min(10, min(base.size)*.004))))
+    protected = ImageChops.lighter(protected, feather)
+    # A partly missing proposal cannot reveal hidden RGB by becoming opaque.
+    coverage = base.getchannel("A")
+    editable = ImageChops.multiply(ImageOps.invert(protected), patch.getchannel("A"))
+    editable = ImageChops.multiply(editable, coverage.point([0] + [255] * 255))
+    patch.putalpha(coverage)
+    result = Image.composite(patch, base, editable)
+    out = BytesIO()
+    result.save(out, format="PNG")
+    return out.getvalue()
 
 
 def prepare_selection(data, edit):
     base = open_edit_image(data)
-    mask = Image.new("L", base.size)
-    draw = ImageDraw.Draw(mask)
-    for stroke in edit["strokes"]:
-        radius = max(1, round(stroke["radius"] * min(base.size)))
-        points = [(round(x * (base.width - 1)), round(y * (base.height - 1))) for x, y in stroke["points"]]
-        if len(points) > 1:
-            draw.line(points, fill=255, width=2 * radius + 1)
-        for x, y in points:
-            draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=255)
+    mask = _brush_mask(base, edit["strokes"], subtract=edit.get("mode") == "erase")
     bounds = mask.getbbox()
     if bounds is None:
         raise ValueError("Select an area to edit")
@@ -97,11 +175,9 @@ def prepare_selection(data, edit):
     content_size = (max(1, round(crop.width*scale)), max(1, round(crop.height*scale)))
     offset = ((side-content_size[0])//2, (side-content_size[1])//2)
     square = Image.new("RGBA", (side, side), (128, 128, 128, 255))
-    square.paste(crop.resize(content_size, Image.Resampling.LANCZOS), offset)
-    out = BytesIO()
-    square.save(out, format="PNG")
+    square.paste(convert_rgb(crop.resize(content_size, Image.Resampling.LANCZOS)), offset)
     content_box = (*offset, offset[0]+content_size[0], offset[1]+content_size[1])
-    return out.getvalue(), (base, alpha, box, side, content_box)
+    return provider_png(square, grid=provider_grid(square.size)), (base, alpha, box, side, content_box)
 
 
 def _align_erase_patch(patch, reference, alpha):
@@ -152,10 +228,19 @@ def composite_selection(data, context, *, erase=False):
     output = open_edit_image(data)
     if abs(output.width / output.height - 1) > .02:
         raise ValueError("Image editor received an incompatible crop aspect ratio; the previous image is unchanged")
+    output = convert_rgb(output, base.info.get("icc_profile"))
+    if not output.getchannel("A").getbbox():
+        raise ValueError("Image editor received an empty result")
     square = ImageOps.fit(output, (side, side), method=Image.Resampling.LANCZOS)
     patch = square.crop(content_box).resize((box[2]-box[0], box[3]-box[1]), Image.Resampling.LANCZOS)
     if erase:
-        patch = _align_erase_patch(patch, base.crop(box), alpha)
+        reference = base.crop(box)
+        patch = _align_erase_patch(patch, reference, alpha)
+        # Erase fills the background, it never reveals transparent source pixels.
+        coverage = reference.getchannel("A")
+        alpha = ImageChops.multiply(alpha, patch.getchannel("A"))
+        alpha = ImageChops.multiply(alpha, coverage.point([0] + [255] * 255))
+        patch.putalpha(coverage)
     base = base.copy()
     base.paste(patch, box[:2], alpha)
     out = BytesIO()
@@ -170,12 +255,73 @@ def prepare_erase(data, edit):
     mask.paste(alpha.point(lambda value: 255 if value else 0).resize(
         (content_box[2]-content_box[0], content_box[3]-content_box[1]), Image.Resampling.NEAREST), content_box[:2])
     out = BytesIO()
+    grid = provider_grid(mask.size)
+    if grid != mask.size:
+        mask = mask.resize(grid, Image.Resampling.NEAREST)
+    if not mask.getbbox():
+        raise ValueError("Select an area to edit")
     mask.save(out, format="PNG")
     return clean, out.getvalue(), context
 
 
+def _mark_box(base, notes):
+    """Spend the model's resolution on a small edit, with context on every side."""
+    full = (0, 0, *base.size)
+    if min(base.size) < 384 or any(re.search(
+            r"\b(?:match|same as|copy|refer to|elsewhere|like (?:the|that)|other side)\b|參照|参照|參考|参考|比照|另一|照住|一樣|一样|相同",
+            note["text"], re.I) for note in notes):
+        return full
+    left, top, right, bottom = base.width, base.height, 0, 0
+    for note in notes:
+        radius = max(1, round(note["radius"] * min(base.size)))
+        for x, y in note["points"]:
+            px, py = round(x * (base.width-1)), round(y * (base.height-1))
+            left, top = min(left, px-radius), min(top, py-radius)
+            right, bottom = max(right, px+radius+1), max(bottom, py+radius+1)
+    side = max(320, 3 * max(right-left, bottom-top))
+    if side > min(base.size) * .8:
+        return full
+    x = max(0, min(base.width-side, (left + right - side)//2))
+    y = max(0, min(base.height-side, (top + bottom - side)//2))
+    return (x, y, x+side, y+side)
+
+
+def prepare_marks(data, edit):
+    original = open_edit_image(data)
+    box = _mark_box(original, edit["notes"])
+    focused = box != (0, 0, *original.size)
+    frame = original.crop(box) if focused else original
+    clean, guide, prompt, (_, mask, _) = _note_guide(frame, edit, original.size, box[:2])
+    if focused:
+        prompt = ("This is a detail crop. Position words can refer to the full picture. "
+                  "Use the numbered outline in this crop to locate the exact target. " + prompt)
+    return clean, guide, prompt, (original, box, mask)
+
+
+def composite_marks(data, context):
+    original, box, mask = context
+    reference = original.crop(box)
+    output = checked_edit_frame(data, reference)
+    patch = output.resize(reference.size, Image.Resampling.LANCZOS)
+    patch = _align_erase_patch(patch, reference, mask)
+    # Only soften the inside edge. Never allow the model's surrounding
+    # redraw, or a later alignment correction, to cross the drawn outline.
+    softness = min(2, min(mask.size) / 640)
+    if softness >= .5:
+        mask = ImageChops.multiply(mask, mask.filter(ImageFilter.GaussianBlur(softness)))
+    result = original.copy()
+    result.paste(patch, box[:2], mask)
+    out = BytesIO()
+    result.save(out, format="PNG")
+    return out.getvalue()
+
+
 def prepare_notes(data, edit):
     base = open_edit_image(data)
+    return _note_guide(base, edit, base.size, (0, 0))
+
+
+def _note_guide(base, edit, source_size, offset):
     union = Image.new("L", base.size)
     guide = base.copy()
     guide_draw = ImageDraw.Draw(guide)
@@ -185,8 +331,10 @@ def prepare_notes(data, edit):
     for ordinal, note in enumerate(edit["notes"], 1):
         mask = Image.new("L", base.size)
         draw = ImageDraw.Draw(mask)
-        radius = max(1, round(note.get("radius", .01) * min(base.size))) if note["kind"] == "mark" else 0
-        points = [(round(x * (base.width - 1)), round(y * (base.height - 1))) for x, y in note["points"]]
+        radius = max(1, round(note.get("radius", .01) * min(source_size))) if note["kind"] == "mark" else 0
+        # Round once on the original grid, then translate by integer pixels.
+        points = [(round(x * (source_size[0]-1))-offset[0], round(y * (source_size[1]-1))-offset[1])
+                  for x, y in note["points"]]
         if note["kind"] == "mark" and len(points) >= 3:
             draw.polygon(points, fill=255)
         if len(points) > 1:
@@ -216,9 +364,6 @@ def prepare_notes(data, edit):
         else:
             instructions.append(f"{ordinal}. Region {ordinal}, bounds ({bounds[0]/base.width:.4f}, {bounds[1]/base.height:.4f}) to ({bounds[2]/base.width:.4f}, {bounds[3]/base.height:.4f}), normalized from top-left: {note['text'].strip()}. Hard bound: change only the marked area.")
     alpha = union
-    clean_bytes, guide_bytes = BytesIO(), BytesIO()
-    base.save(clean_bytes, format="PNG")
-    guide.save(guide_bytes, format="PNG")
     prompt = ("Edit the FIRST, clean image. The SECOND image is a numbered location guide only; never reproduce its labels, outlines or colors. "
               "Apply every numbered instruction to its matching region in one result. Preserve geometry, framing and all other pixels. "
               "Return only the edited clean image at the same aspect ratio.\n" + "\n".join(instructions))
@@ -227,7 +372,8 @@ def prepare_notes(data, edit):
                    "pinned item including disconnected folds. Overlapping or underneath items are separate: keep their "
                    "prints, trim and pigments unchanged even if they share the source colour. Do not harmonise surrounding "
                    "colours, tint shadows on other objects, or move the original outlines.")
-    return clean_bytes.getvalue(), guide_bytes.getvalue(), prompt, (base, alpha, pins)
+    grid = provider_grid(base.size)
+    return provider_png(base, grid=grid), provider_png(guide, grid=grid), prompt, (base, alpha, pins)
 
 
 def prepare_pin_matte(context):
@@ -442,8 +588,14 @@ def _edge_coverage(pixel, backdrop, surface):
 
 def _surface_confidence(base, patch, point, permission):
     """Keep uncertain boundaries inward unless a coherent recolor corroborates them."""
-    margin = max(1, round(min(base.size) * .004))
-    safe = permission.filter(ImageFilter.MinFilter(2*margin+1))
+    left, top, right, bottom = permission.getbbox()
+    margin = max(1, min(round(min(base.size) * .004), min(right-left, bottom-top) // 12))
+    # Include a real guard band when available. At the image edge Pillow
+    # replicates the last source pixel instead of inventing an exclusion.
+    tile = (max(0, left-margin), max(0, top-margin), min(base.width, right+margin), min(base.height, bottom+margin))
+    inner = permission.crop(tile).filter(ImageFilter.MinFilter(2*margin+1))
+    safe = Image.new("L", base.size)
+    safe.paste(inner, tile[:2])
     if not safe.getpixel(point) or safe.histogram()[255] < permission.histogram()[255] * .5:
         raise ValueError("Semantic surface boundary is uncertain; mark the editable region more precisely")
     def displacement(x, y):
@@ -512,12 +664,45 @@ def _surface_confidence(base, patch, point, permission):
     return safe
 
 
+def _pin_components(base, patch, matte, marks, pins, uncertain_edges):
+    # Label each connected surface once, even if several pins point at it.
+    labels = matte.copy()
+    groups = {}
+    for ordinal, note in pins:
+        x, y = note["points"][0]
+        point = (round(x * (base.width-1)), round(y * (base.height-1)))
+        label = labels.getpixel(point)
+        if not label:
+            raise ValueError("Semantic pin is not covered by the object matte")
+        if label == 255:
+            label = ordinal
+            ImageDraw.floodfill(labels, point, label)
+        groups.setdefault(label, []).append((point, note))
+    orphan = ImageChops.subtract(labels.point(lambda value: 255 if value == 255 else 0), marks)
+    count = orphan.histogram()[255]
+    if count <= max(4, base.width * base.height * .00001):
+        return labels, groups, False
+    if (uncertain_edges and count <= matte.histogram()[255] * .001
+            and count <= base.width * base.height * .0001
+            and not orphan.filter(ImageFilter.MinFilter(3)).getbbox()):
+        return labels, groups, False
+    if len(pins) == 1 and not marks.getbbox():
+        label, note = pins[0]
+        anchor = labels.point(lambda value: 255 if value == label else 0)
+        if paired_recolor(note["text"], base, patch, anchor, orphan):
+            labels.paste(label, (0, 0, *labels.size), orphan)
+            return labels, groups, True
+    raise ValueError("Semantic matte contains an unanchored region; mark a region covering both the original object and destination, then try again")
+
+
 def composite_notes(data, context, matte_data=None):
+    return composite_note_frame(checked_edit_frame(data, context[0]), context, matte_data)
+
+
+def composite_note_frame(output, context, matte_data):
+    """Composite a proposal already validated against this original by checked_edit_frame."""
     base, alpha, pins = context
-    output = open_edit_image(data)
-    if abs((output.width / output.height) / (base.width / base.height) - 1) > .02:
-        raise ValueError("Image editor received an incompatible image aspect ratio; the previous image is unchanged")
-    patch = output.resize(base.size, Image.Resampling.LANCZOS)
+    patch = output if output.size == base.size else output.resize(base.size, Image.Resampling.LANCZOS)
     if pins:
         if matte_data is None:
             raise ValueError("Semantic pins require an object matte; the previous image is unchanged")
@@ -528,7 +713,8 @@ def composite_notes(data, context, matte_data=None):
         if spec:
             x,y = pins[0][1]["points"][0]
             point = round(x*(base.width-1)),round(y*(base.height-1))
-            result = recolor_instance(base,patch,model.resize(base.size,Image.Resampling.LANCZOS),point,spec)
+            witness = convert_rgb(model, base.info.get("icc_profile"))
+            result = recolor_instance(base, patch, witness.resize(base.size, Image.Resampling.LANCZOS), point, spec)
             out = BytesIO()
             result.save(out,format="PNG")
             return out.getvalue()
@@ -555,6 +741,7 @@ def composite_notes(data, context, matte_data=None):
             histogram = matte.point(lambda value: 255 if value >= threshold else 0).histogram()
         if not sum(histogram[:17]) or not sum(histogram[239:]) or sum(histogram[17:239]) > base.width * base.height * .35:
             raise ValueError("Semantic pins received an ambiguous object matte")
+        tone = matte if threshold == 128 else None
         matte = matte.point(lambda value: 255 if value >= threshold else 0)
         if matte.histogram()[255] > base.width * base.height * .95:
             raise ValueError("Semantic pins received an ambiguous near-full object matte")
@@ -563,34 +750,17 @@ def composite_notes(data, context, matte_data=None):
             vertical = ImageChops.difference(matte.crop((0, 0, base.width, base.height-1)), matte.crop((0, 1, base.width, base.height)))
             if horizontal.histogram()[255] + vertical.histogram()[255] > base.width * base.height * .5:
                 raise ValueError("Semantic pins received a noisy object matte")
-        anchored = matte.copy()
-        for _, note in pins:
-            x, y = note["points"][0]
-            point = (round(x * (base.width-1)), round(y * (base.height-1)))
-            if not matte.getpixel(point):
-                raise ValueError("Semantic pin is not covered by the object matte")
-            ImageDraw.floodfill(anchored, point, 128)
-        orphan = ImageChops.subtract(anchored.point(lambda value: 255 if value == 255 else 0), alpha)
-        orphan_count = orphan.histogram()[255]
-        soft_edge_noise = (uncertain_edges and orphan_count <= matte.histogram()[255] * .001
-                           and orphan_count <= base.width * base.height * .0001
-                           and not orphan.filter(ImageFilter.MinFilter(3)).getbbox())
-        if orphan_count > max(4, base.width * base.height * .00001) and not soft_edge_noise:
-            raise ValueError("Semantic matte contains an unanchored region; mark a region covering both the original object and destination, then try again")
-        matte = anchored.point(lambda value: 255 if value == 128 else 0)
+        labels, groups, paired = _pin_components(base, patch, matte, alpha, pins, uncertain_edges)
+        matte = labels.point(lambda value: 255 if 0 < value < 255 else 0)
         refined = Image.new("L", base.size)
         proposed_patch = patch
-        for _, note in pins:
-            x, y = note["points"][0]
-            point = (round(x * (base.width-1)), round(y * (base.height-1)))
-            if not matte.getpixel(point):
-                raise ValueError("Semantic pin is not covered by the object matte")
-            local = matte.copy()
-            ImageDraw.floodfill(local, point, 128)
-            local = local.point(lambda value: 255 if value == 128 else 0)
-            permission = local
+        for label, group in groups.items():
+            point, note = group[0]
+            shared = len(group) > 1
+            permission = labels.point(lambda value: 255 if value == label else 0)
+            local = permission
             flat_recovered = False
-            if _whole_target_recolor(note["text"]):
+            if not shared and _whole_target_recolor(note["text"]):
                 recolored = _flat_recolor(base, proposed_patch, point, local, note["text"])
                 if recolored is not None:
                     _, local = recolored
@@ -627,15 +797,13 @@ def composite_notes(data, context, matte_data=None):
                     flat_recovered = True
             elif uncertain_edges:
                 local = _surface_confidence(base, proposed_patch, point, permission)
-            # Conflicting instructions on the same component use the existing compositor.
-            shared = any(other is not note and permission.getpixel((
-                round(other["points"][0][0]*(base.width-1)), round(other["points"][0][1]*(base.height-1))
-            )) for _,other in pins)
-            if not shared and is_recolor_only(note["text"]):
-                if uncertain_edges and not flat_recovered:
+            # Multiple pins may identify the same component. Respect their
+            # combined edit, but keep source opacity for colour-only requests.
+            if paired or all(is_recolor_only(member["text"]) for _, member in group):
+                if not shared and uncertain_edges and not flat_recovered:
                     if _whole_target_recolor(note["text"]):
                         local = _surface_confidence(base, proposed_patch, point, permission)
-                    local,tile = refine_contour(base,proposed_patch,point,permission,local)
+                    local, tile = refine_contour(base, proposed_patch, point, permission, local, paired=paired, tone=tone)
                     # Never borrow another pinned component or overwrite an explicit mark.
                     local = ImageChops.subtract(local,ImageChops.subtract(matte,permission))
                     if tile is not None:
@@ -645,8 +813,9 @@ def composite_notes(data, context, matte_data=None):
                         patch.paste(colours,box,replace)
                 # Colour is not coverage. This also applies to weak shifts and flat colours.
                 source_alpha = base.getchannel("A")
-                local = ImageChops.multiply(local,source_alpha.point(lambda v:255 if v else 0))
-                retain_alpha = ImageChops.subtract(local,alpha)
+                local = ImageChops.multiply(local, source_alpha.point(lambda v: 255 if v else 0))
+                local = ImageChops.multiply(local, proposed_patch.getchannel("A").point(lambda v: 255 if v else 0))
+                retain_alpha = ImageChops.subtract(local.point(lambda v: 255 if v else 0), alpha)
                 patch = patch.copy()
                 patch.putalpha(Image.composite(source_alpha,patch.getchannel("A"),retain_alpha))
             refined = ImageChops.lighter(refined, local)

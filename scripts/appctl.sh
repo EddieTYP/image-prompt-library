@@ -43,7 +43,7 @@ load_env() {
   if [ -n "$INCOMING_ALLOWED_HOSTS" ]; then export IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS="$INCOMING_ALLOWED_HOSTS"; fi
   export BACKEND_HOST="${INCOMING_BACKEND_HOST:-${BACKEND_HOST:-127.0.0.1}}"
   export BACKEND_PORT="${INCOMING_BACKEND_PORT:-${BACKEND_PORT:-8000}}"
-  export BACKUP_DIR="${INCOMING_BACKUP_DIR:-${BACKUP_DIR:-$APP_PREFIX/backups}}"
+  export BACKUP_DIR="${INCOMING_BACKUP_DIR:-${BACKUP_DIR:-$APP_PREFIX.backups}}"
 }
 
 is_wsl() {
@@ -115,6 +115,10 @@ WSL_HINT
   fi
   PYTHON_BIN="$(python_bin)"
   cd "$APP_ROOT"
+  if [ -f "$APP_ROOT/backend/update_runner.py" ] && [ "$APP_ROOT" = "$APP_PREFIX/app/versions/$(print_version)" ]; then
+    export IMAGE_PROMPT_LIBRARY_PREFIX="$APP_PREFIX"
+    exec "$PYTHON_BIN" -m backend.update_runner start
+  fi
   exec "$PYTHON_BIN" -m uvicorn backend.main:app --host "$BACKEND_HOST" --port "$BACKEND_PORT"
 }
 
@@ -154,20 +158,37 @@ print("## Library")
 print(f"OK Library path: {library_path}")
 
 item_count = None
+missing_database = False
 try:
-    library_path.mkdir(parents=True, exist_ok=True)
     db_path = library_path / "db.sqlite"
-    if not db_path.exists():
-        from backend.db import init_db
-        init_db(library_path)
-    with sqlite3.connect(db_path) as conn:
-        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-        item_count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+    if not db_path.is_file():
+        raise FileNotFoundError("Library database is missing")
+    # mode=rw refuses to create a missing database. Older SQLite builds
+    # skip CHECK constraints in integrity_check on mode=ro connections.
+    with sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", uri=True) as conn:
+        conn.execute("PRAGMA query_only = ON")
+        if conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]:
+            item_count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     print()
     print("## Database")
     print(f"OK Database path: {db_path}")
-    print(f"OK Database integrity: {integrity}")
-    print(f"OK Item count: {item_count}")
+    if item_count is None:
+        print("ERROR Database integrity: check failed")
+    else:
+        print("OK Database integrity: ok")
+        print(f"OK Item count: {item_count}")
+except FileNotFoundError:
+    print()
+    print("## Database")
+    print("WARN Database missing. Check the library path before starting the app.")
+    if (app_prefix / "app/update.active").exists():
+        print("ERROR Incomplete update. Preserve the update records and the library backup.")
+    elif (library_path.parent / f".{library_path.name}.library-update.active").exists():
+        print("ERROR A library update requires attention. Check the original installation.")
+    else:
+        # Like the Windows doctor, report a missing database distinctly from corruption.
+        # Never initialize a Library in a diagnostic command.
+        missing_database = True
 except Exception as exc:
     print()
     print("## Database")
@@ -208,6 +229,8 @@ if versions_dir.is_dir():
         print(f"WARN Installer backup remnants: {', '.join(backups)}; retry update or inspect before manual cleanup")
     if staging:
         print(f"WARN Installer staging remnants: {', '.join(staging)}; retry update to reconcile")
+if (app_prefix / "app/update.active").exists():
+    print("WARN Update in progress or interrupted. See app/update.json before restarting.")
 lock_dir = app_prefix / ".transaction.lock"
 if lock_dir.exists() or lock_dir.is_symlink():
     print("WARN Update transaction lock is present; wait for the active operation or retry after it exits")
@@ -230,11 +253,13 @@ print()
 print("## Next steps")
 if item_count == 0:
     print("WARN Empty library: add a prompt in the app, or run image-prompt-library sample-data en")
-else:
+elif item_count is not None:
     print("OK Library has saved references.")
 if generation_optional:
     print("OK Generation is optional. Connect ChatGPT / Codex OAuth in Config only if you want local generation.")
 print("OK For a shorter summary, run image-prompt-library status")
+if item_count is None and not missing_database:
+    sys.exit(1)
 PY
 }
 
@@ -264,10 +289,9 @@ print(f"URL: http://{backend_host}:{backend_port}/")
 
 try:
     db_path = library_path / "db.sqlite"
-    if not db_path.exists():
-        from backend.db import init_db
-        init_db(library_path)
-    with sqlite3.connect(db_path) as conn:
+    if not db_path.is_file():
+        raise FileNotFoundError("Library database is missing")
+    with sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True) as conn:
         item_count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     print(f"Items: {item_count}")
 except Exception as exc:
@@ -298,6 +322,7 @@ PY
 }
 
 update_app() {
+  load_env
   VERSION_ARG="latest"
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -312,7 +337,7 @@ update_app() {
     esac
   done
   PYTHON_BIN="$(python_bin)"
-  PYTHON="$PYTHON_BIN" bash "$SCRIPT_DIR/install.sh" --prefix "$APP_PREFIX" --version "$VERSION_ARG" --no-shim
+  PYTHON="$PYTHON_BIN" bash "$SCRIPT_DIR/install.sh" --prefix "$APP_PREFIX" --version "$VERSION_ARG" --library-path "$IMAGE_PROMPT_LIBRARY_PATH" --no-shim
 }
 
 library_archive_app() {
@@ -326,8 +351,12 @@ library_archive_app() {
   lock_update_transaction
   trap 'unlock_update_transaction' EXIT
   trap 'exit 130' HUP INT TERM
+  local caller="$PWD"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) caller="$(cygpath -m "$caller")" ;;
+  esac
   cd "$APP_ROOT"
-  "$PYTHON_BIN" "$SCRIPT_DIR/library-archive.py" "$@" || status=$?
+  _IPL_ARCHIVE_CWD="$caller" IMAGE_PROMPT_LIBRARY_PREFIX="$APP_PREFIX" "$PYTHON_BIN" "$SCRIPT_DIR/library-archive.py" "$@" || status=$?
   trap - EXIT HUP INT TERM
   unlock_update_transaction
   return "$status"
@@ -340,7 +369,25 @@ ROLLBACK_COMMITTED=0
 ROLLBACK_OLD_CURRENT=""
 ROLLBACK_OLD_PREVIOUS=""
 
+check_settings_update() {
+  if [ -e "$APP_PREFIX/app/update.active" ] || [ -L "$APP_PREFIX/app/update.active" ]; then
+    if [ -z "${IMAGE_PROMPT_LIBRARY_UPDATE_OWNER:-}" ] || [ "$(cat "$APP_PREFIX/app/update.active")" != "$IMAGE_PROMPT_LIBRARY_UPDATE_OWNER" ]; then
+      echo "Settings update in progress or interrupted. Check app/update.json before retrying." >&2
+      exit 1
+    fi
+  fi
+}
+
 lock_update_transaction() {
+  acquire_update_transaction
+  # Settings can reserve the installation between dispatch and lock acquisition.
+  if ! (check_settings_update); then
+    unlock_update_transaction
+    exit 1
+  fi
+}
+
+acquire_update_transaction() {
   local lock_dir="$APP_PREFIX/.transaction.lock" pid
   assert_physical_managed_path "$lock_dir"
   if mkdir "$lock_dir" 2>/dev/null; then
@@ -813,6 +860,7 @@ health_check_rollback_runtime() {
   ROLLBACK_HEALTH_DIR="$APP_PREFIX/.rollback-health-$nonce"
   mkdir "$ROLLBACK_HEALTH_DIR"
   IMAGE_PROMPT_LIBRARY_PATH="$ROLLBACK_HEALTH_DIR/library" \
+  IMAGE_PROMPT_LIBRARY_OFFLINE_PROBE="$ROLLBACK_HEALTH_DIR/library" \
   IMAGE_PROMPT_LIBRARY_AUTH_PATH="$ROLLBACK_HEALTH_DIR/auth.json" \
   IMAGE_PROMPT_LIBRARY_CONFIG_PATH="$ROLLBACK_HEALTH_DIR/config.json" \
   "$target/.venv/bin/python" - "$target" "$expected" <<'PY'
@@ -872,6 +920,13 @@ rollback_app() {
   fi
   current_target="$(resolve_installed_pointer "$current_link" "$versions_dir")"
   previous_target="$(resolve_installed_pointer "$previous_link" "$versions_dir")"
+  if [ -n "${IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM:-}" ] && {
+    [ "$current_target" != "$versions_dir/$IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM" ] ||
+    [ "$previous_target" != "$versions_dir/$IMAGE_PROMPT_LIBRARY_ROLLBACK_TO" ]
+  }; then
+    echo "Selected version changed before recovery." >&2
+    exit 1
+  fi
   if [ "$current_target" = "$previous_target" ]; then
     echo "Current and previous point to the same version; refusing a no-op rollback." >&2
     exit 1
@@ -883,10 +938,22 @@ rollback_app() {
   fi
   validate_rollback_runtime "$previous_target"
   health_check_rollback_runtime "$previous_target"
+  if [ -f "$current_target/backend/migrations/013_item_write_receipts.sql" ] && [ ! -f "$previous_target/backend/migrations/013_item_write_receipts.sql" ]; then
+    echo "Warning: rollback switches the app only. The older app cannot back up a Library upgraded to schema 013. Preserve the upgraded Library separately and use your pre-upgrade backup for full recovery. Keep verified copies outside the installation before uninstalling an older version." >&2
+  fi
   ROLLBACK_OLD_CURRENT="$(readlink "$current_link")"
   ROLLBACK_OLD_PREVIOUS="$(readlink "$previous_link")"
   ROLLBACK_MUTATED=1
-  atomic_installed_pointer "$previous_link" "$current_target"
+  if [ -n "${IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM:-}" ]; then
+    if [ -n "${IMAGE_PROMPT_LIBRARY_ROLLBACK_PREVIOUS:-}" ]; then
+      [[ "$IMAGE_PROMPT_LIBRARY_ROLLBACK_PREVIOUS" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+      atomic_installed_pointer "$previous_link" "$versions_dir/$IMAGE_PROMPT_LIBRARY_ROLLBACK_PREVIOUS"
+    else
+      unlink "$previous_link"
+    fi
+  else
+    atomic_installed_pointer "$previous_link" "$current_target"
+  fi
   atomic_installed_pointer "$current_link" "$previous_target"
   ROLLBACK_COMMITTED=1
   trap - EXIT HUP INT TERM
@@ -984,6 +1051,90 @@ for part in target.parts[1:]:
 PY
 }
 
+assert_no_installed_backups() {
+  "$(python_bin)" -I -B - "$APP_PREFIX" "$BACKUP_DIR" "$APP_ROOT" "$DELETE_LIBRARY" "$LIBRARY_TO_DELETE" <<'PY'
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+
+prefix, backup_dir, app_root = map(Path, sys.argv[1:4])
+roots = [prefix]
+if sys.argv[4] == "1":
+    library = Path(sys.argv[5])
+    physical = Path(os.path.abspath(library))
+    if library.resolve() != physical:
+        raise SystemExit("Refusing ambiguous or linked library removal.")
+    roots.append(physical)
+configured = Path(os.path.abspath(app_root / backup_dir.expanduser()))
+protected = {prefix / "backups"}
+if any(root in configured.parents for root in roots):
+    protected.add(configured)
+
+
+def link(info):
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def release_cache(path, source):
+    version = path.parent.name
+    if path.parent.parent != prefix / "app/downloads" or path.name != f"image-prompt-library-{version}.tar.gz":
+        return False
+    checksum = path.with_name(path.name + ".sha256")
+    try:
+        meta = checksum.lstat()
+        if link(meta) or not stat.S_ISREG(meta.st_mode) or meta.st_size > 4096:
+            return False
+        expected = checksum.read_bytes().split()[0].lower()
+        # A portable backup starts with manifest.json even if someone renamed
+        # it to match a release asset and copied its checksum alongside.
+        source.seek(0)
+        with gzip.GzipFile(fileobj=source, mode="rb") as stream:
+            if stream.read(16).split(b"\0")[0] not in (b"VERSION", b"LICENSE"):
+                return False
+    except (EOFError, OSError, IndexError):
+        return False
+    source.seek(0)
+    digest = hashlib.sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest.hexdigest().encode() == expected
+
+
+for root in roots:
+    if not os.path.lexists(root):
+        continue
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        if link(folder.lstat()) or folder.resolve() != folder:
+            raise SystemExit(f"Refusing to inspect linked uninstall path: {folder}")
+        for path in folder.iterdir():
+            info = path.lstat()
+            if not link(info) and stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+                continue
+            reason = "Possible backup"
+            if not link(info) and stat.S_ISREG(info.st_mode):
+                if path.name == ".image-prompt-library-backup-output.lock" and info.st_size <= 1:
+                    continue
+                if not protected.intersection(path.parents):
+                    # An --output filename need not have an extension or a companion file.
+                    with path.open("rb") as source:
+                        if source.read(2) != b"\x1f\x8b" and not path.name.lower().endswith((".tar.gz", ".tgz")):
+                            continue
+                        if release_cache(path, source):
+                            continue
+                    if prefix / "app/downloads" in path.parents:
+                        reason = "Unverified download or possible backup"
+            elif path not in protected and not protected.intersection(path.parents):
+                continue
+            raise SystemExit(f"{reason} found at {path}. Move and verify backups outside the installation and library before uninstalling.")
+PY
+}
+
 remove_default_shim_if_it_points_here() {
   SHIM_PATH="$HOME/.local/bin/image-prompt-library"
   if [ -f "$SHIM_PATH" ] && grep -F "$APP_PREFIX/app/current" "$SHIM_PATH" >/dev/null 2>&1; then
@@ -1045,14 +1196,21 @@ uninstall_app() {
     fi
   fi
 
-  remove_default_shim_if_it_points_here
-  rm -rf "$APP_PREFIX"
-  echo "App files removed: $APP_PREFIX"
-
+  lock_update_transaction
+  trap 'unlock_update_transaction' EXIT
+  trap 'exit 130' HUP INT TERM
+  assert_no_installed_backups
+  # Finish the optional removal while the installation still owns the lock.
   if [ "$DELETE_LIBRARY" -eq 1 ]; then
     rm -rf "$LIBRARY_TO_DELETE"
     echo "Private library deleted: $LIBRARY_TO_DELETE"
-  else
+  fi
+  remove_default_shim_if_it_points_here
+  rm -rf "$APP_PREFIX"
+  # The transaction lock is inside the removed installation.
+  trap - EXIT HUP INT TERM
+  echo "App files removed: $APP_PREFIX"
+  if [ "$DELETE_LIBRARY" -ne 1 ]; then
     echo "Private library kept: $LIBRARY_TO_DELETE"
   fi
 }
@@ -1370,7 +1528,7 @@ Commands:
   backup [options]      Create a validated portable backup while the app is stopped
   verify-backup ARCHIVE Validate a portable backup without changing the library
   restore ARCHIVE       Restore a validated backup; preserves the old library
-  sample-data LANG [PKG] Import optional sample data into the private library
+  sample-data LANG [PKG] [--update] Import samples or just the latest additions
   uninstall [--delete-library] [--yes]
                         Remove installed app files; keeps private library by default
 USAGE
@@ -1378,6 +1536,9 @@ USAGE
 
 COMMAND="${1:-}"
 if [ -n "$COMMAND" ]; then shift; fi
+case "$COMMAND" in
+  start|update|rollback|restore|sample-data|uninstall) check_settings_update ;;
+esac
 case "$COMMAND" in
   start) start_app "$@" ;;
   doctor) doctor_app "$@" ;;

@@ -27,7 +27,8 @@ function copyTextWithTextareaFallback(text: string): boolean {
   textarea.style.top = '0';
   textarea.style.opacity = '0';
 
-  document.body.appendChild(textarea);
+  const parent = activeElement?.closest('dialog[open]') || document.body;
+  parent.appendChild(textarea);
   textarea.focus();
   textarea.select();
   textarea.setSelectionRange(0, textarea.value.length);
@@ -37,7 +38,7 @@ function copyTextWithTextareaFallback(text: string): boolean {
   } catch {
     return false;
   } finally {
-    document.body.removeChild(textarea);
+    parent.removeChild(textarea);
     activeElement?.focus();
   }
 }

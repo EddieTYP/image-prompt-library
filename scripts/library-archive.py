@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,14 @@ from backend.services.library_archives import (  # noqa: E402
 )
 
 
+def _archive_path(value: str) -> Path:
+    # Installed wrappers run in the version directory for the library settings.
+    # User-supplied archive names belong to the shell that invoked the command.
+    caller = os.environ.get("_IPL_ARCHIVE_CWD")
+    path = Path(value).expanduser()
+    return Path(caller) / path if caller and not path.is_absolute() else path
+
+
 def _common_library(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--library", type=Path, help="active library directory")
 
@@ -31,15 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = commands.add_parser("backup", help="create a portable .tar.gz backup")
     _common_library(backup)
-    backup.add_argument("--output", type=Path, help="archive path (outside the active library)")
-    backup.add_argument("--backup-dir", type=Path, help="directory for a timestamped archive")
+    backup.add_argument("--output", type=_archive_path, help="archive path (outside the active library)")
+    backup.add_argument("--backup-dir", type=_archive_path, help="directory for a timestamped archive")
 
     verify = commands.add_parser("verify-backup", help="validate archive structure, hashes, and SQLite")
-    verify.add_argument("archive", type=Path)
+    verify.add_argument("archive", type=_archive_path)
     _common_library(verify)
 
     restore = commands.add_parser("restore", help="replace the active library from an archive")
-    restore.add_argument("archive", type=Path)
+    restore.add_argument("archive", type=_archive_path)
     _common_library(restore)
     restore.add_argument("--yes", action="store_true", help="confirm replacement of the active library")
     return parser
@@ -49,7 +58,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "backup":
-            path = backup_library(args.library, args.output, args.backup_dir)
+            prefix = os.environ.get("IMAGE_PROMPT_LIBRARY_PREFIX")
+            if APP_ROOT.parent.name == "versions" and APP_ROOT.parent.parent.name == "app":
+                prefix = str(APP_ROOT.parents[2])
+            path = backup_library(
+                args.library, args.output, args.backup_dir, install_prefix=Path(prefix) if prefix else None,
+            )
             print(f"Backup created: {path}")
         elif args.command == "verify-backup":
             manifest = verify_backup(args.archive, args.library)

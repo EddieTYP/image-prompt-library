@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>作品出處 · Image Prompt Library</title>
+<style>
+  :root{color-scheme:light dark;--paper:#faf9f5;--ink:#232521;--muted:#63655c;--rule:#cecec4;--link:#225c50}
+  @media(prefers-color-scheme:dark){:root{--paper:#161715;--ink:#f5f4ed;--muted:#b5b7aa;--rule:#45463f;--link:#94dac1}}
+  *{box-sizing:border-box}
+  body{background:var(--paper);color:var(--ink);max-width:1140px;margin:auto;padding:0 clamp(16px,4vw,54px) 48px;
+    font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums;caret-color:var(--link);scrollbar-color:var(--muted) var(--paper)}
+  ::selection{background:var(--link);color:var(--paper)}
+  :focus-visible{outline:2px solid var(--link);outline-offset:3px}
+  header,nav,.filters,.heading{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+  header{padding:26px 0 19px;border-bottom:1px solid}
+  strong{font:clamp(26px,4vw,38px)/1.15 Georgia,serif;letter-spacing:-.04em}
+  .heading{margin-top:30px}
+  h1{font:600 30px/1.3 "Songti TC",PMingLiU,serif;margin:0}
+  p{margin:10px 0 24px;max-width:74ch;text-wrap:pretty}
+  small,p,output,.byline,.number{color:var(--muted);font-size:14px}
+  input,select,button{font:inherit;min-height:44px;border:1px solid var(--rule);background:var(--paper);color:inherit;
+    padding:8px 14px;border-radius:4px;min-width:0}
+  input{flex:1}input::placeholder{color:var(--muted)}
+  button,select{cursor:pointer}
+  button:disabled{cursor:default;color:var(--muted)}
+  button:enabled:hover,select:hover,input:hover{border-color:var(--ink)}
+  a{color:var(--link);text-underline-offset:4px;text-decoration-thickness:1px}
+  a:hover{color:var(--ink);text-decoration-thickness:2px}
+  ol{margin:24px 0;padding:0;border-top:1px solid;scroll-margin-top:16px}
+  li{list-style:none;display:grid;grid-template-columns:96px minmax(0,1fr) minmax(110px,24%);align-items:center;
+    gap:5px 14px;padding:14px 0;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+  .work{font-weight:600}
+  .byline{font-weight:400;margin-top:3px}
+  .links{display:flex;gap:4px 16px;justify-content:end;flex-wrap:wrap}
+  .links a{font-size:14px;display:inline-flex;align-items:center;min-height:40px}
+  nav{justify-content:center;margin-bottom:36px}
+  footer{border-top:1px solid var(--rule);padding:16px 0}
+  @media(max-width:650px){
+    .filters{gap:10px}input{flex-basis:100%}select{flex:1;padding-inline:8px}
+    li{grid-template-columns:1fr;gap:3px;padding:14px 0 5px}
+    .links{justify-content:start;gap:0 20px}.links a{min-height:44px}
+    header{padding-top:18px;gap:8px}.heading{margin-top:21px}h1{font-size:26px}
+    p{margin-bottom:17px}nav{gap:10px}
+  }
+</style>
+<header><strong>Image Prompt Library</strong><a href="https://github.com/EddieTYP/image-prompt-library">GitHub ↗</a></header>
+<main>
+  <div class="heading"><h1>作品出處</h1><output id="count" aria-live="polite"></output></div>
+  <p>署名及連結來自原圖庫。轉載圖片或提示詞前，請先核實個別作品的使用條款。</p>
+  <div class="filters" role="search">
+    <input type="search" id="query" aria-label="搜尋作品出處" placeholder="搜尋作品、署名或編號" autocomplete="off">
+    <select id="pack" aria-label="圖庫"><option value="">全部圖庫</option><option value="A">A · 入門圖庫</option><option value="B">B · 第二圖庫</option></select>
+    <select id="locale" aria-label="作品標題語言"><option value="zh_hant">繁體標題</option><option value="zh_hans">简体标题</option><option value="en">English titles</option></select>
+  </div>
+  <ol id="list"></ol>
+  <p id="empty" hidden>找不到相符的記錄。<button id="reset">清除篩選</button></p>
+  <nav aria-label="頁數"><button id="prev">上一頁</button><span id="page"></span><button id="next">下一頁</button></nav>
+</main>
+<footer><small>A · <a href="https://github.com/wuyoscar/GPT-Image2-Skill">GPT Image 2 Skill</a>　B · <a href="https://github.com/freestylefly/awesome-gpt-image-2">Awesome GPT Image 2</a><br>
+  v1、v2 代表首次收錄的版本。圖庫整理者與創作者可能不同。</small></footer>
+<script type="application/json" id="data"><!--SOURCE-DATA--></script>
+<script>
+  const $ = id => document.getElementById(id);
+  const rows = JSON.parse($('data').textContent);
+  const size = 25;
+  let start = 0;
+  function add(parent, tag, text, cls) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    parent.append(el);
+    return el;
+  }
+  function render() {
+    const term = $('query').value.trim().toLowerCase();
+    const found = rows.filter(row => row.id.startsWith($('pack').value) &&
+      [row.id,row.credit,...Object.values(row.title)].some(field => field.toLowerCase().includes(term)));
+    $('count').textContent = found.length + ' 項作品';
+    $('list').replaceChildren();
+    $('list').start = start + 1;
+    $('empty').hidden = found.length > 0;
+    for (const row of found.slice(start,start+size)) {
+      const li = add($('list'),'li','');
+      add(li,'span',row.id+' · v'+row.part,'number');
+      const title = add(li,'div',row.title[$('locale').value],'work');
+      add(title,'div',row.credit,'byline');
+      const links = add(li,'div','','links');
+      row.links.forEach((url,i) => {
+        const target = new URL(url);
+        const name = target.hostname.replace(/^www\./,'');
+        const github = target.hash.startsWith('#L') ? '出處段落' : '收錄頁';
+        const link = add(links,'a',(name === 'github.com' ? github : name)+' ↗');
+        link.href = url;
+        link.title = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.setAttribute('aria-label',row.id+' '+link.textContent+' '+(i+1));
+      });
+    }
+    $('prev').disabled = start === 0;
+    $('next').disabled = start+size >= found.length;
+    $('page').textContent = (found.length ? start/size+1 : 0)+' / '+Math.ceil(found.length/size);
+  }
+  function first() { start = 0; render(); }
+  function move(step) {
+    start += step * size;
+    render();
+    const firstRow = $('list').firstElementChild;
+    firstRow.tabIndex = -1;
+    firstRow.focus({preventScroll:true});
+    $('list').scrollIntoView({block:'start'});
+  }
+  $('query').oninput = $('pack').onchange = first;
+  $('locale').onchange = render;
+  $('prev').onclick = () => move(-1);
+  $('next').onclick = () => move(1);
+  $('reset').onclick = () => { $('query').value = $('pack').value = ''; first(); $('query').focus(); };
+  render();
+</script>
+</html>

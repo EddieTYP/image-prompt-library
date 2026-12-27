@@ -1,0 +1,7 @@
+sample-data/manifests/**/*.json text eol=lf
+sample-data/manifests export-ignore
+frontend/public/demo-data export-ignore
+docs/assets/screenshots export-ignore
+docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json export-ignore
+sample-data/ATTRIBUTION.md text eol=lf
+sample-data/licenses/* text eol=lf

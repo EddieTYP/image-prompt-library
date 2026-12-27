@@ -35,7 +35,7 @@ if [ -z "$SOURCE_SHA" ]; then
   fi
   DIRTY_SOURCE="$(git status --porcelain --untracked-files=normal -- \
     backend frontend package.json package-lock.json pyproject.toml vite.config.ts tsconfig.json \
-    sample-data/manifests scripts README.md LICENSE NOTICE SECURITY.md)"
+    sample-data/licenses sample-data/ATTRIBUTION.md scripts README.md LICENSE NOTICE SECURITY.md)"
   if [ -n "$DIRTY_SOURCE" ]; then
     echo "Packaged source inputs are dirty; commit them or set IMAGE_PROMPT_LIBRARY_SOURCE_SHA only for a controlled source snapshot." >&2
     exit 2
@@ -97,12 +97,19 @@ for path in \
   scripts/install.ps1 \
   scripts/install-sample-data.ps1 \
   scripts/setup-runtime.ps1 \
-  sample-data/manifests \
+  sample-data/licenses/wuyoscar-gpt_image_2_skill-v1-LICENSE \
+  sample-data/licenses/wuyoscar-GPT-Image2-Skill-LICENSE \
+  sample-data/licenses/freestylefly-awesome-gpt-image-2-LICENSE \
+  sample-data/ATTRIBUTION.md \
   pyproject.toml \
   README.md \
   LICENSE \
   NOTICE \
   SECURITY.md; do
+  if [[ "$path" == sample-data/* ]] && [[ ! -f "$path" || -L "$path" ]]; then
+    echo "Missing or linked sample file: $path" >&2
+    exit 1
+  fi
   copy_path "$path"
 done
 
@@ -110,6 +117,46 @@ mkdir -p "$STAGING/frontend"
 cp -R frontend/dist "$STAGING/frontend/dist"
 
 printf '%s\n' "$VERSION" > "$STAGING/VERSION"
+
+# Keep offline instructions in the archive. Full illustrated guides live at the
+# exact source revision, since the runtime deliberately ships no guide images.
+python3 - "$STAGING" "$VERSION" "$SOURCE_SHA" <<'PY'
+from pathlib import Path
+import sys
+
+root, version, revision = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+source = f"https://github.com/EddieTYP/image-prompt-library/blob/{revision}"
+(root / "README.md").write_text(f"""# Image Prompt Library {version}
+
+[English]({source}/docs/GUIDE.md) · [繁體中文]({source}/docs/GUIDE_zh-TW.md) · [简体中文]({source}/docs/GUIDE_zh-CN.md)
+
+## Start the installed app
+
+Run `image-prompt-library start` on the host. The default address is <http://127.0.0.1:8000/>.
+Use `image-prompt-library status` to check where it is running.
+If you only downloaded this archive, follow the [installation guide]({source}/docs/INSTALLATION.md).
+
+## Before an update
+
+Finish pending imports and saves. Stop the app with `image-prompt-library stop`.
+Choose a new archive path outside both the installation and the library. Using your current version,
+run `image-prompt-library backup --output "<archive path>"` and then `image-prompt-library verify-backup "<archive path>"`.
+Check for `Backup verified` before you proceed. For unfinished v0.12.0 imports,
+keep a copy of the whole stopped library, including `import-staging`.
+See [backup and restore]({source}/docs/BACKUP_AND_RESTORE.md).
+
+## Optional samples
+
+Original packs download on request. For offline installs and `--update`, use a matching local manifest and ZIP.
+See the [sample instructions]({source}/sample-data/README.md#local-files).
+
+[App license](LICENSE) · [Notices](NOTICE) · [Sample credits](sample-data/ATTRIBUTION.md) · [Security](SECURITY.md)
+""", encoding="utf-8", newline="\n")
+credits = root / "sample-data/ATTRIBUTION.md"
+credits.write_text(credits.read_text(encoding="utf-8").replace(
+    "](../frontend/showcase/README.md)", f"]({source}/frontend/showcase/README.md)"
+), encoding="utf-8", newline="\n")
+PY
 
 # Explicitly keep private/runtime/generated paths out of release artifacts:
 # .env* .codex* .qa-* and other local/private runtime paths
@@ -177,7 +224,7 @@ manifest = {
     "name": "image-prompt-library",
     "version": version,
     "schema_version": 2,
-    "capabilities": ["windows-powershell-v1", "posix-shell-v1", "portable-backup-v1"],
+    "capabilities": ["windows-powershell-v1", "posix-shell-v1", "portable-backup-v1", "managed-update-v1"],
     "artifact": artifact,
     "sha256": sha256,
     "source_sha": source_sha,
@@ -193,6 +240,7 @@ PY
 
 python3 scripts/verify-release-assets.py "$RELEASE_DIR" "$VERSION" --source-sha "$SOURCE_SHA" --capability posix-shell-v1
 python3 scripts/verify-release-assets.py "$RELEASE_DIR" "$VERSION" --source-sha "$SOURCE_SHA" --capability portable-backup-v1
+python3 scripts/verify-release-assets.py "$RELEASE_DIR" "$VERSION" --source-sha "$SOURCE_SHA" --capability managed-update-v1
 
 rm -rf "$STAGING_ROOT"
 echo "Created $RELEASE_DIR/$ARTIFACT"

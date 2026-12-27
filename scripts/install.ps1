@@ -2,7 +2,7 @@
 param(
     [string]$Version = "latest",
     [string]$Prefix = (Join-Path $env:LOCALAPPDATA "ImagePromptLibrary"),
-    [string]$LibraryPath = (Join-Path $env:USERPROFILE "ImagePromptLibrary"),
+    [string]$LibraryPath = "",
     [string]$ReleaseBaseUrl = "",
     [string]$PythonExe = "",
     [string[]]$PythonPrefixArgs = @(),
@@ -264,6 +264,17 @@ function Enter-InstallLock {
         $mutex.Dispose()
         throw
     }
+    try {
+        $marker = Join-Path $AppPrefix 'app\update.active'
+        if ((Test-Path -LiteralPath $marker) -and (
+            -not $env:IMAGE_PROMPT_LIBRARY_UPDATE_OWNER -or
+            [IO.File]::ReadAllText($marker) -cne $env:IMAGE_PROMPT_LIBRARY_UPDATE_OWNER
+        )) { throw "Settings update in progress or interrupted. Check app/update.json before retrying." }
+    } catch {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+        throw
+    }
     return $mutex
 }
 
@@ -491,7 +502,7 @@ function Assert-ReleaseSource {
 
 function Get-ApiJson {
     param([string]$Uri)
-    $response = Invoke-WebRequest -Uri $Uri -UseBasicParsing -Headers @{ "User-Agent" = "image-prompt-library-installer" }
+    $response = Invoke-WebRequest -Uri $Uri -UseBasicParsing -TimeoutSec 120 -Headers @{ "User-Agent" = "image-prompt-library-installer" }
     return $response.Content | ConvertFrom-Json
 }
 
@@ -839,17 +850,28 @@ function Get-CurrentPointerState {
 function Restore-PointerState {
     param([string]$AppDir, $State, [string]$AppPrefix)
     $errors = New-Object Collections.Generic.List[string]
-    try {
-        Write-VersionPointer -Path (Join-Path $AppDir "current-version") -Value $State.Current -AppPrefix $AppPrefix
-    } catch {
-        $errors.Add("current-version: $($_.Exception.Message)")
+    # A write can fail after replacing the file. Retry only a mismatched
+    # pointer once, while the prefix lock is held, then check both on disk.
+    $actual = $null
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        if (-not $actual -or $actual.Current -cne $State.Current) {
+            try {
+                Write-VersionPointer -Path (Join-Path $AppDir "current-version") -Value $State.Current -AppPrefix $AppPrefix
+            } catch {
+                $errors.Add("current-version: $($_.Exception.Message)")
+            }
+        }
+        if (-not $actual -or $actual.Previous -cne $State.Previous) {
+            try {
+                Write-VersionPointer -Path (Join-Path $AppDir "previous-version") -Value $State.Previous -AppPrefix $AppPrefix
+            } catch {
+                $errors.Add("previous-version: $($_.Exception.Message)")
+            }
+        }
+        $actual = Get-CurrentPointerState -AppDir $AppDir
+        if ($actual.Current -ceq $State.Current -and $actual.Previous -ceq $State.Previous) { return }
     }
-    try {
-        Write-VersionPointer -Path (Join-Path $AppDir "previous-version") -Value $State.Previous -AppPrefix $AppPrefix
-    } catch {
-        $errors.Add("previous-version: $($_.Exception.Message)")
-    }
-    if ($errors.Count) { throw "Pointer restoration failed: $($errors -join '; ')" }
+    throw "Pointer restoration failed: the selected versions could not be confirmed. $($errors -join '; ')"
 }
 
 function Initialize-ImmediateProcessRunner {
@@ -922,7 +944,7 @@ function Invoke-Controller {
     $oldErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        if (@($Arguments).Count -gt 0 -and $Arguments[0] -in @("start", "internal-start")) {
+        if (@($Arguments).Count -gt 0 -and $Arguments[0] -in @("start", "internal-start", "internal-upgrade-start")) {
             Initialize-ImmediateProcessRunner
             $quotedArgs = @($processArgs | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' })
             $result = [ImagePromptLibraryImmediateProcessRunner]::Run("powershell.exe", ($quotedArgs -join " "), $VersionRoot)
@@ -938,12 +960,53 @@ function Invoke-Controller {
     return [pscustomobject]@{ ExitCode = $exitCode; Output = @($output) }
 }
 
+function Assert-RunningLibrary {
+    param($Runtime, [string]$Version, [string]$LibraryPath)
+    # An older controller can run with a shell override that differs from
+    # .env. Check that instance before stopping it or migrating any Library.
+    try {
+        $bind = [string]$Runtime.host
+        if ($bind -in @("0.0.0.0", "localhost")) { $bind = "127.0.0.1" }
+        if ($bind -eq "::") { $bind = "::1" }
+        $address = $null
+        if (-not [Net.IPAddress]::TryParse($bind, [ref]$address) -or -not [Net.IPAddress]::IsLoopback($address)) {
+            $local = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+                ForEach-Object { $_.GetIPProperties().UnicastAddresses.Address }
+            $address = [Net.Dns]::GetHostAddresses($bind) | Where-Object { $local -contains $_ } | Select-Object -First 1
+            if (-not $address) { throw "No matching local interface." }
+        }
+        $uri = [UriBuilder]::new("http", $address.ToString(), [int]$Runtime.port, "/api/config")
+        $request = [Net.HttpWebRequest]::Create($uri.Uri)
+        $request.Proxy = $null
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = 3000
+        $request.ReadWriteTimeout = 3000
+        $response = $request.GetResponse()
+        try {
+            if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -le 0 -or $response.ContentLength -gt 65536) {
+                throw "Invalid response."
+            }
+            $reader = [IO.StreamReader]::new($response.GetResponseStream(), [Text.Encoding]::UTF8)
+            try { $config = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        } finally { $response.Dispose() }
+        if ($config.version -cne $Version -or -not [IO.Path]::IsPathRooted($config.library_path)) {
+            throw "Invalid version or path."
+        }
+        $live = Get-NormalizedPath -Path $config.library_path
+    } catch {
+        throw "Could not verify the running Library. Check the app on the host and its .env before updating. The running app was not stopped."
+    }
+    if (-not $live.Equals($LibraryPath, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "The running Library differs from the installation's .env. Check IMAGE_PROMPT_LIBRARY_PATH on the host. The running app was not stopped."
+    }
+}
+
 function Invoke-UpdateRecovery {
     param(
         [string]$AppDir,
         $PointerState,
         [string]$AppPrefix,
-        [string]$OldVersionRoot,
+        [string]$PreviousControllerRoot,
         $Runtime,
         [string]$TargetVersionRoot = "",
         [switch]$StopTarget
@@ -962,15 +1025,17 @@ function Invoke-UpdateRecovery {
             $errors.Add("target stop: $($_.Exception.Message)")
         }
     }
-    try {
-        Restore-PointerState -AppDir $AppDir -State $PointerState -AppPrefix $AppPrefix
-    } catch {
-        $errors.Add($_.Exception.Message)
+    if (-not $errors.Count) {
+        try {
+            Restore-PointerState -AppDir $AppDir -State $PointerState -AppPrefix $AppPrefix
+        } catch {
+            $errors.Add($_.Exception.Message)
+        }
     }
-    if ($Runtime.running) {
+    if ($Runtime.running -and -not $errors.Count) {
         $restartArguments = @("internal-start", "--host", [string]$Runtime.host, "--port", [string]$Runtime.port, "--no-browser")
         try {
-            $restartResult = Invoke-Controller -VersionRoot $OldVersionRoot -Arguments $restartArguments
+            $restartResult = Invoke-Controller -VersionRoot $PreviousControllerRoot -Arguments $restartArguments
             if ($restartResult.ExitCode -ne 0) {
                 $errors.Add("old-version restart: $($restartResult.Output -join [Environment]::NewLine)")
             } else {
@@ -1084,6 +1149,32 @@ function Undo-AddedPathEntry {
     }
 }
 
+function Resolve-InstallLibrary {
+    param([string]$EnvironmentPath, [string]$Requested)
+    $defaultLibrary = Join-Path $env:USERPROFILE "ImagePromptLibrary"
+    if (-not (Test-Path -LiteralPath $EnvironmentPath)) {
+        if ($Requested) { return Get-NormalizedPath -Path $Requested }
+        return Get-NormalizedPath -Path $defaultLibrary
+    }
+
+    # Match Read-AppEnvironment. The last assignment wins, including an empty
+    # assignment that resets to the default. Never execute .env as a script.
+    $configured = $null
+    foreach ($line in Get-Content -LiteralPath $EnvironmentPath -Encoding UTF8) {
+        if ($line -match '^IMAGE_PROMPT_LIBRARY_PATH=(.*)$') { $configured = $Matches[1] }
+    }
+    if (-not $configured) { $configured = $defaultLibrary }
+    # The controller and installer can start in different working directories.
+    if ($configured -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)') {
+        throw "Set IMAGE_PROMPT_LIBRARY_PATH in the installation's .env to the full path of the existing Library before upgrading."
+    }
+    $resolved = Get-NormalizedPath -Path $configured
+    if ($Requested -and -not $resolved.Equals((Get-NormalizedPath -Path $Requested), [StringComparison]::OrdinalIgnoreCase)) {
+        throw "The requested -LibraryPath does not match the existing installation. Check IMAGE_PROMPT_LIBRARY_PATH in the installation's .env and your shell before upgrading."
+    }
+    return $resolved
+}
+
 function Write-AppEnvironment {
     param([string]$Path, [string]$PrivateLibrary, [string]$AppPrefix)
     if (Test-Path -LiteralPath $Path) { return }
@@ -1093,7 +1184,7 @@ function Write-AppEnvironment {
         "IMAGE_PROMPT_LIBRARY_PATH=$PrivateLibrary",
         "BACKEND_HOST=$hostName",
         "BACKEND_PORT=$port",
-        "BACKUP_DIR=$(Join-Path $AppPrefix 'backups')"
+        "BACKUP_DIR=$AppPrefix.backups"
     )
     Publish-AtomicText -Path $Path -Value ($lines -join [Environment]::NewLine)
 }
@@ -1110,14 +1201,9 @@ function Start-InstalledVersion {
 
 function Invoke-Install {
     $normalizedPrefix = Get-NormalizedPath -Path $Prefix
-    $normalizedLibrary = Get-NormalizedPath -Path $LibraryPath
     if ($Version -ne 'latest' -and -not (Test-VersionToken -Value $Version)) { throw "Release version is invalid: $Version" }
     Assert-SafeInstallTarget -Path $normalizedPrefix -Name "App prefix" | Out-Null
-    Assert-SafeInstallTarget -Path $normalizedLibrary -Name "Private library" | Out-Null
     Assert-NoReparseAncestors -Path $normalizedPrefix -Name "App prefix" | Out-Null
-    Assert-NoReparseAncestors -Path $normalizedLibrary -Name "Private library" | Out-Null
-    Assert-DisjointPaths -AppPrefix $normalizedPrefix -PrivateLibrary $normalizedLibrary
-    $python = Find-SupportedPython
     $installLock = Enter-InstallLock -AppPrefix $normalizedPrefix
     $staging = $null
     $backupTarget = $null
@@ -1128,7 +1214,21 @@ function Invoke-Install {
     $stateCaptured = $false
     $oldPointerState = $null
     $pathChange = [pscustomobject]@{ AddedUser = $false; AddedProcess = $false }
+    $previousPrefix = $env:IMAGE_PROMPT_LIBRARY_PREFIX
+    $previousLibrary = $env:IMAGE_PROMPT_LIBRARY_PATH
     try {
+        $environmentPath = Join-Path $normalizedPrefix '.env'
+        Assert-NoReparseAncestors -Path $environmentPath -Name "Managed install path" | Out-Null
+        $normalizedLibrary = Resolve-InstallLibrary -EnvironmentPath $environmentPath -Requested $LibraryPath
+        Assert-SafeInstallTarget -Path $normalizedLibrary -Name "Private library" | Out-Null
+        Assert-NoReparseAncestors -Path $normalizedLibrary -Name "Private library" | Out-Null
+        Assert-DisjointPaths -AppPrefix $normalizedPrefix -PrivateLibrary $normalizedLibrary
+        $python = Find-SupportedPython
+
+        # Child controllers prefer process overrides to their installed location.
+        # Keep probe, stop, startup and recovery on the target locked above.
+        $env:IMAGE_PROMPT_LIBRARY_PREFIX = $normalizedPrefix
+        $env:IMAGE_PROMPT_LIBRARY_PATH = $normalizedLibrary
         Assert-NoReparseAncestors -Path $normalizedPrefix -Name "App prefix" | Out-Null
         Assert-NoReparseAncestors -Path $normalizedLibrary -Name "Private library" | Out-Null
         $retiredMarker = Join-Path $normalizedPrefix 'bin\.retired-generation'
@@ -1142,7 +1242,6 @@ function Invoke-Install {
         $finalTarget = Join-Path $versionsPath $release.Version
         $backupTarget = Join-Path $versionsPath ($release.Version + '.backup')
         $binPath = Join-Path $normalizedPrefix 'bin'
-        $environmentPath = Join-Path $normalizedPrefix '.env'
         $backupPath = Join-Path $normalizedPrefix 'backups'
         foreach ($path in @($appPath, $versionsPath, $downloadsPath, $currentPointer, $previousPointer, $finalTarget, $backupTarget, $binPath, $environmentPath, $backupPath)) {
             Assert-ManagedPath -Path $path -AppPrefix $normalizedPrefix | Out-Null
@@ -1152,6 +1251,9 @@ function Invoke-Install {
         if (Test-Path -LiteralPath $currentPointer -PathType Leaf) {
             $currentVersion = (Get-Content -LiteralPath $currentPointer -Raw).Trim()
             if ($currentVersion -and -not (Test-InstalledVersionToken -Value $currentVersion)) { throw 'The current version pointer is invalid.' }
+        }
+        if ($env:IMAGE_PROMPT_LIBRARY_UPDATE_FROM -and $currentVersion -ne $env:IMAGE_PROMPT_LIBRARY_UPDATE_FROM) {
+            throw "The selected version changed before installation."
         }
         Remove-InstallerStagingRemnants -VersionsPath $versionsPath -AppPrefix $normalizedPrefix
         Repair-InterruptedVersionPublication -FinalTarget $finalTarget -BackupTarget $backupTarget -CurrentVersion $currentVersion -ReleaseVersion $release.Version -AppPrefix $normalizedPrefix
@@ -1176,6 +1278,9 @@ function Invoke-Install {
             Invoke-Download -Uri $release.ArtifactUri -Destination $artifactPath
             Invoke-Download -Uri $release.ChecksumUri -Destination $checksumPath
             Confirm-ArtifactChecksum -ChecksumPath $checksumPath -Manifest $manifest -ExpectedArtifact $release.Artifact
+            if ($env:IMAGE_PROMPT_LIBRARY_UPDATE_FROM -and $manifest.sha256 -ne $env:IMAGE_PROMPT_LIBRARY_UPDATE_SHA256) {
+                throw "The release changed after verification."
+            }
 
             New-Item -ItemType Directory -Path $versionsPath -Force | Out-Null
             $staging = Join-Path $versionsPath ('.staging-' + [Guid]::NewGuid().ToString('N'))
@@ -1201,19 +1306,22 @@ function Invoke-Install {
         if (-not (Test-Path -LiteralPath $normalizedLibrary -PathType Container)) {
             New-Item -ItemType Directory -Path $normalizedLibrary -Force | Out-Null
         }
-        if (-not (Test-Path -LiteralPath $backupPath -PathType Container)) {
-            New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
-        }
         Write-AppEnvironment -Path $environmentPath -PrivateLibrary $normalizedLibrary -AppPrefix $normalizedPrefix
         Write-CommandShim -BinPath $binPath
         if (-not $SkipPath) { $pathChange = Add-UserPathEntry -BinPath $binPath }
         if ($targetPublished -and $currentVersion -ne $release.Version) {
             $oldPointerState = Get-CurrentPointerState -AppDir $appPath
+            $guarded = Test-Path -LiteralPath (Join-Path $finalTarget "backend\services\windows_upgrade.py") -PathType Leaf
             $oldRuntime = [pscustomobject]@{ running = $false; host = $null; port = $null }
-            $oldVersionRoot = $null
+            $previousControllerRoot = $null
             if ($oldPointerState.Current) {
-                $oldVersionRoot = Join-Path $versionsPath $oldPointerState.Current
-                $runtimeResult = Invoke-Controller -VersionRoot $oldVersionRoot -Arguments @("internal-owned-runtime")
+                $previousControllerRoot = Join-Path $versionsPath $oldPointerState.Current
+                # Legacy controllers can misread UTF-8 process paths on Windows PowerShell.
+                # The new controller checks the still-selected version before stopping it.
+                if ($normalizedPrefix -match '[^\x00-\x7f]' -and [IO.File]::Exists((Join-Path $normalizedPrefix "run\server.json"))) {
+                    $previousControllerRoot = $finalTarget
+                }
+                $runtimeResult = Invoke-Controller -VersionRoot $previousControllerRoot -Arguments @("internal-owned-runtime")
                 if ($runtimeResult.ExitCode -ne 0) {
                     throw "Could not determine whether the current version is running: $($runtimeResult.Output -join [Environment]::NewLine)"
                 }
@@ -1226,7 +1334,11 @@ function Invoke-Install {
                     throw "The current version returned an invalid runtime state."
                 }
                 if ($oldRuntime.running) {
-                    $stopResult = Invoke-Controller -VersionRoot $oldVersionRoot -Arguments @("internal-stop")
+                    if ($env:IMAGE_PROMPT_LIBRARY_UPDATE_FROM) { throw "Another app started during the update." }
+                    if ($guarded) {
+                        Assert-RunningLibrary -Runtime $oldRuntime -Version $oldPointerState.Current -LibraryPath $normalizedLibrary
+                    }
+                    $stopResult = Invoke-Controller -VersionRoot $previousControllerRoot -Arguments @("internal-stop")
                     if ($stopResult.ExitCode -ne 0) {
                         throw "Could not stop the current version before updating: $($stopResult.Output -join [Environment]::NewLine)"
                     }
@@ -1238,7 +1350,7 @@ function Invoke-Install {
                 Write-VersionPointer -Path $currentPointer -Value $release.Version -AppPrefix $normalizedPrefix
             } catch {
                 $pointerFailure = $_.Exception.Message
-                $recovery = Invoke-UpdateRecovery -AppDir $appPath -PointerState $oldPointerState -AppPrefix $normalizedPrefix -OldVersionRoot $oldVersionRoot -Runtime $oldRuntime
+                $recovery = Invoke-UpdateRecovery -AppDir $appPath -PointerState $oldPointerState -AppPrefix $normalizedPrefix -PreviousControllerRoot $previousControllerRoot -Runtime $oldRuntime
                 foreach ($line in $recovery.Output) { Write-Output $line }
                 if ($recovery.Errors.Count) {
                     throw "Version pointer switch failed: $pointerFailure Recovery failed: $($recovery.Errors -join '; ')"
@@ -1247,16 +1359,30 @@ function Invoke-Install {
                 throw "Version pointer switch failed: $pointerFailure"
             }
             if ($oldPointerState.Current -and $oldRuntime.running) {
-                $restartArguments = @("internal-start", "--host", [string]$oldRuntime.host, "--port", [string]$oldRuntime.port, "--no-browser")
-                $targetStartResult = Invoke-Controller -VersionRoot $finalTarget -Arguments $restartArguments
+                $verb = if ($guarded) { "internal-upgrade-start" } else { "internal-start" }
+                $restartArguments = @($verb, "--host", [string]$oldRuntime.host, "--port", [string]$oldRuntime.port, "--no-browser")
+                # From this point the library may already have migrated. Never
+                # let the generic installer unwind publish an incompatible app.
+                if ($guarded) { $installCommitted = $true }
+                $priorHistory = $env:IMAGE_PROMPT_LIBRARY_INSTALL_PREVIOUS
+                try {
+                    $env:IMAGE_PROMPT_LIBRARY_INSTALL_PREVIOUS = $oldPointerState.Previous
+                    $targetStartResult = Invoke-Controller -VersionRoot $finalTarget -Arguments $restartArguments
+                } finally {
+                    $env:IMAGE_PROMPT_LIBRARY_INSTALL_PREVIOUS = $priorHistory
+                }
                 if ($targetStartResult.ExitCode -eq 0) {
                     Write-Output $targetStartResult.Output
                 } else {
-                    $recovery = Invoke-UpdateRecovery -AppDir $appPath -PointerState $oldPointerState -AppPrefix $normalizedPrefix -OldVersionRoot $oldVersionRoot -Runtime $oldRuntime -TargetVersionRoot $finalTarget -StopTarget
+                    if ($guarded -and $targetStartResult.ExitCode -ne 17) {
+                        throw "Update stopped. The pre-update library could not be confirmed. Do not start the previous app. Check $appPath\update.json and $appPath\update-recovery.json before recovery. $($targetStartResult.Output -join [Environment]::NewLine)"
+                    }
+                    $recovery = Invoke-UpdateRecovery -AppDir $appPath -PointerState $oldPointerState -AppPrefix $normalizedPrefix -PreviousControllerRoot $previousControllerRoot -Runtime $oldRuntime -TargetVersionRoot $finalTarget -StopTarget:(-not $guarded)
                     foreach ($line in $recovery.Output) { Write-Output $line }
                     $currentLogs = "stdout=$(Join-Path $normalizedPrefix 'logs\app.out.log'); stderr=$(Join-Path $normalizedPrefix 'logs\app.err.log')"
                     $previousLogs = "previous stdout=$(Join-Path $normalizedPrefix 'logs\app.previous.out.log'); previous stderr=$(Join-Path $normalizedPrefix 'logs\app.previous.err.log')"
                     if (-not $recovery.Errors.Count) {
+                        $installCommitted = $false
                         Write-Output "Automatic recovery restored $($oldPointerState.Current)."
                         throw "Update failed after target start failure. Target controller output: $($targetStartResult.Output -join [Environment]::NewLine) Current logs: $currentLogs. Previous logs: $previousLogs."
                     }
@@ -1323,12 +1449,17 @@ function Invoke-Install {
         } catch {
             Write-Warning "Installer staging cleanup failed and will be retried on the next install: $($_.Exception.Message)"
         } finally {
+            $env:IMAGE_PROMPT_LIBRARY_PREFIX = $previousPrefix
+            $env:IMAGE_PROMPT_LIBRARY_PATH = $previousLibrary
             Exit-InstallLock -Mutex $installLock
         }
     }
 }
 
 try {
+    if ($PSBoundParameters.ContainsKey("LibraryPath") -and [string]::IsNullOrWhiteSpace($LibraryPath)) {
+        throw "Supply a nonempty -LibraryPath or omit it to use the configured Library."
+    }
     Invoke-Install
 } catch {
     Fail-Friendly $_.Exception.Message

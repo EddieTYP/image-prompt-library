@@ -1,0 +1,135 @@
+.image-edit-version-row .image-edit-compare {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.image-edit-version-row .image-edit-save:not(:disabled) {
+  background: var(--studio-ink, #232621);
+  color: var(--studio-surface, white);
+  font-weight: 600;
+}
+.image-edit-version-row button.image-edit-save:not(:disabled):hover {
+  background: var(--studio-ink, #232621);
+  color: var(--studio-surface, white);
+  opacity: .86;
+}
+@media (max-width: 700px) {
+  .image-edit-panel .image-edit-version-row:has(.image-edit-compare) .image-edit-versions {
+    flex-basis: 90px;
+  }
+}
+.edit-comparison {
+  width: min(1260px, 96vw);
+  height: min(1000px, 94dvh);
+  max-width: 100vw;
+  max-height: 100dvh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  color: var(--studio-ink, #232621);
+  background: var(--studio-surface, white);
+  font-size: 14px;
+  box-shadow: 0 20px 80px #0004;
+}
+.edit-comparison[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.edit-comparison::backdrop { background: rgb(0 0 0 / 66%); }
+.edit-comparison header, .edit-comparison footer { display: flex; align-items: center; gap: 5px; padding: 9px 14px; }
+.edit-comparison header h2 { margin-right: auto; padding-left: 3px; font-size: 17px; }
+.edit-comparison header button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.edit-comparison header button[aria-pressed=true] { background: var(--studio-canvas-deep, #ededeb); }
+.edit-comparison header button:last-child { margin-left: 8px; }
+.edit-comparison footer {
+  justify-content: space-between;
+  padding: 14px 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.edit-comparison footer span:last-child { text-align: right; }
+.edit-comparison small { font-size: 13px; font-weight: 400; color: var(--studio-muted, #585b54); margin-inline-start: 6px; }
+.edit-comparison-space {
+  container-type: size;
+  display: grid;
+  place-items: center;
+  background: var(--studio-canvas-deep, #ededeb);
+}
+.edit-comparison-stage {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background-color: #fff;
+  user-select: none;
+  isolation: isolate;
+}
+.edit-comparison-stage[data-surface=checker] {
+  background-image: conic-gradient(#e6e6e6 25%, transparent 0 50%, #e6e6e6 0 75%, transparent 0);
+  background-size: 24px 24px;
+}
+.edit-comparison-space[data-surface=light] { background: #fff; }
+.edit-comparison-space[data-surface=dark],
+.edit-comparison-stage[data-surface=dark] { background: #171819; }
+.edit-comparison-stage img, .edit-comparison-stage input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: none;
+  padding: 0;
+  object-fit: contain;
+}
+.edit-comparison-stage img { pointer-events: none; }
+.edit-comparison-stage input {
+  cursor: ew-resize;
+  opacity: 0;
+  touch-action: none;
+  appearance: none;
+}
+.edit-comparison-stage input::-webkit-slider-thumb { appearance: none; width: 1px; height: 1px; }
+.edit-comparison-stage input::-moz-range-thumb { width: 1px; height: 1px; }
+.edit-comparison-stage [role=alert] { color: #fff; background: #171819; padding: 10px 16px; }
+.edit-comparison-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: white;
+  box-shadow: 0 0 5px #0008;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+}
+.edit-comparison-divider svg {
+  box-sizing: content-box;
+  border: 1px solid #0001;
+  border-radius: 50%;
+  padding: 9px;
+  background: white;
+  color: #181918;
+  box-shadow: 0 1px 8px #0004;
+}
+.edit-comparison-stage:has(input:focus-visible) svg { outline: 2px solid #161717; outline-offset: -5px; }
+@media (max-width: 600px), (max-height: 440px) {
+  .edit-comparison { width: 100vw; height: 100dvh; border-radius: 0; }
+  .edit-comparison header { padding: max(6px, env(safe-area-inset-top)) 9px 6px; gap: 2px; }
+  .edit-comparison footer { padding: 9px 12px max(9px, env(safe-area-inset-bottom)); }
+  .edit-comparison small { display: block; margin: 0; }
+}

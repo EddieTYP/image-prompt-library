@@ -51,7 +51,12 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     await generator.locator('.generation-secondary-actions summary').click();
     await edit.click();await image.evaluate(el=>el.decode());
     assert.equal(await digest(await image.getAttribute('src')),original);assert.equal(jobs.length,0);
-    const one=await resize(160,1), two=await resize(112,2);
+    await action(editor,'Original').click();
+    assert.equal(await editor.getByText('Loading image…',{exact:true}).count(),0);
+    const one=await resize(160,1);
+    await action(editor,'Version 1').click();
+    assert.equal(await editor.getByText('Loading image…',{exact:true}).count(),0);
+    const two=await resize(112,2);
     await action(editor,'Version 1').click();await image.evaluate(el=>el.decode());
     const three=await resize(144,3);
     assert.equal(jobs.length,3);
@@ -67,6 +72,11 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     await back();await generator.locator('.generation-sibling-previous').click();
     await action(generator,'Continue editing').click();
     assert.equal(await image.getAttribute('src'),three);
+    const selectInHistory = async src => {
+      const row=generator.locator('.generation-history-item').filter({has:page.locator('img[src='+JSON.stringify(src)+']')});
+      await row.click();
+      await editor.waitFor();
+    };
     await action(editor,'Version 2').click();await image.evaluate(el=>el.decode());
     assert.equal(await image.getAttribute('src'),two);
     await capture('generated-versions');
@@ -74,6 +84,7 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     assert.equal(jobs.length,3);
     const added=(await items()).filter(i=>!before.has(i.id));assert.equal(added.length,1);
     const copy=await (await page.request.get(url+'/api/items/'+added[0].id)).json();
+    assert.equal(copy.images.length,1,'save as new only includes the selected version by default');
     assert.equal(await digest('/media/'+copy.images[0].original_path),await digest(two));
     await back();assert.equal(await digest(await stageImage.getAttribute('src')),original);
     const close = generator.locator('.generation-workspace-close');
@@ -97,8 +108,13 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     await page.setViewportSize({width:390,height:844});
     await page.locator('.generate-fab').click();
     await generator.locator('#generation-prompt-input').fill('Fresh single editor control');
+    await generator.locator('.generation-quality-trigger').click();
+    await generator.getByRole('menuitemradio',{name:/High/}).click();
     await generator.locator('.generation-primary-action').click();
     await action(generator,'Edit image').waitFor();
+    const qualityInfo = generator.locator('.generation-stage-result .generation-result-quality');
+    assert.equal(await qualityInfo.innerText(),'Requested High · Reported Low · 320 × 240 px');
+    assert.equal(await qualityInfo.getAttribute('data-mismatch'),'true');
     const single = await stageImage.getAttribute('src'), count = jobs.length;
     await action(generator,'Edit image').scrollIntoViewIfNeeded();
     await capture('generated-single-mobile');
@@ -112,6 +128,12 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     assert.equal((await items()).length,before.size+1);
     await editor.locator('textarea:visible').fill('');
     const editedSingle = await resize(181,1);
+    const unsavedChild = await resize(151,2);
+    await back();
+    await generator.locator('.generation-history-control').click({timeout:5000});
+    await selectInHistory(editedSingle);
+    assert.equal(await action(editor,'Version 1').getAttribute('aria-pressed'),'true','history selects the requested version');
+    assert.equal(await image.getAttribute('src'),editedSingle);
     await back();
     await generator.locator('.generation-secondary-actions summary').click();
     for(const name of ['Discard','Discard and regenerate']){
@@ -134,7 +156,9 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     }
     assert.deepEqual(hashes.sort(),[await digest(single),await digest(editedSingle)].sort());
     console.log('Fresh single: Generate → edit unsaved preview on phone viewport → return/resume draft → V1 → save original → resume and save V1 separately');
-    const unsavedChild = await resize(151,2);
+    await action(editor,'Version 2').click();
+    await image.evaluate(el=>el.decode());
+    assert.equal(await image.getAttribute('src'),unsavedChild);
     await editor.getByLabel('Width (px)').fill('147');
     let submitted;
     await page.route('**/api/generation-jobs',async route=>{
@@ -150,12 +174,44 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     const history=await (await refreshed).json();
     assert.ok(JSON.stringify(history).includes(submitted),'recovered job must be in refreshed history');
     console.log('Lost edit acknowledgment: opens refreshed history containing the actual submitted edit job');
-    const target=generator.locator('.generation-history-item').filter({has:page.locator('img[src='+JSON.stringify(unsavedChild)+']')});
-    await target.waitFor();
-    await target.click();
+    await selectInHistory(editedSingle);
+    assert.equal(await action(editor,'Version 2').getAttribute('aria-pressed'),'true','uncertain submission must stay on its draft version');
+    assert.equal(await editor.getByLabel('Width (px)').inputValue(),'147');
+    await action(editor,'Check submission').waitFor();
+    await action(editor,'Return to queue').click();
+    await selectInHistory(unsavedChild);
     await action(editor,'Version 2').waitFor();
     assert.ok(await action(editor,'Version 1').isVisible(),'history must lead to the owner, not an independent editable copy');
     assert.ok((await page.request.get(new URL(unsavedChild,url).href)).ok());
     console.log('Selecting an unsaved revision in history returns to its owning version list');
+    await page.goto(url);
+    await page.setViewportSize({width:1120,height:820});
+    await openBatch();
+    await generator.locator('.generation-sibling-previous').click();
+    await action(generator,'Save to library').click();
+    await generator.locator('.generation-save-view input').first().fill('Reopened batch target');
+    await action(generator,'Save and continue').click();
+    await generator.locator('.generation-sibling-count').getByText('2 / 3',{exact:true}).waitFor();
+    const grouped = action(generator,'Add to “Reopened batch target”');
+    await generator.locator('.generation-secondary-actions summary').click();
+    await grouped.waitFor();
+    await page.reload();
+    await page.getByRole('button',{name:'Work queue',exact:true}).click();
+    await page.locator('.generation-open-set:visible').click();
+    await generator.locator('.generation-sibling-count').getByText('2 / 3',{exact:true}).waitFor();
+    await generator.locator('.generation-secondary-actions summary').click();
+    await grouped.click();
+    await generator.locator('.generation-sibling-count').getByText('3 / 3',{exact:true}).waitFor();
+    const batchTarget = (await items()).find(item=>item.title==='Reopened batch target');
+    const savedBatch = await (await page.request.get(url+'/api/items/'+batchTarget.id)).json();
+    assert.equal(savedBatch.images.length,2);
+    assert.ok((await page.request.delete(url+'/api/items/'+batchTarget.id)).ok());
+    await page.reload();
+    await page.getByRole('button',{name:'Work queue',exact:true}).click();
+    await page.locator('.generation-open-set:visible').click();
+    await generator.locator('.generation-sibling-count').getByText('3 / 3',{exact:true}).waitFor();
+    await generator.locator('.generation-secondary-actions summary').click();
+    assert.equal(await grouped.count(),0,'a deleted destination cannot be offered after reopen');
+    console.log('Grouped save: add to the same item after reload, then reopen safely after the destination is deleted');
   } finally {page.off('request',onRequest)}
 };

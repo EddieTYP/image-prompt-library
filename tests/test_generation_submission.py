@@ -107,7 +107,7 @@ def test_api_replays_original_job_and_validates_request_id(tmp_path, monkeypatch
 def test_migration_is_repeatable_and_preserves_existing_jobs(tmp_path, monkeypatch):
     from backend import db
     with monkeypatch.context() as patch:
-        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:-1])
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:11])
         repo = GenerationJobRepository(tmp_path)
         original = repo.create_job(GenerationJobCreate(prompt_text="existing"))
     init_db(tmp_path)

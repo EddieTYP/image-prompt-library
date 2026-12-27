@@ -26,11 +26,11 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_PATH = ROOT / ".local-work" / "prompt_translation_cache.json"
 MAX_CHARS = 3600
 GPT_IMAGE_MANIFESTS = [
-    "sample-data/manifests/en.json",
-    "sample-data/manifests/zh_hans.json",
-    "sample-data/manifests/zh_hant.json",
+    ".local-work/curation/manifests/en.json",
+    ".local-work/curation/manifests/zh_hans.json",
+    ".local-work/curation/manifests/zh_hant.json",
 ]
-AWESOME_MANIFEST = "sample-data/manifests/awesome-gpt-image-2/zh_hant.json"
+AWESOME_MANIFEST = ".local-work/curation/manifests/awesome-gpt-image-2/zh_hant.json"
 GOOGLE_METHOD = "google-translate-via-deep-translator"
 OPENCC_METHOD = "opencc-s2twp-after-google-translate"
 

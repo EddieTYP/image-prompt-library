@@ -100,7 +100,7 @@ import urllib.request
 url, out = sys.argv[1:]
 path = pathlib.Path(out)
 path.parent.mkdir(parents=True, exist_ok=True)
-with urllib.request.urlopen(url) as response:
+with urllib.request.urlopen(url, timeout=60) as response:
     path.write_bytes(response.read())
 PY
   mv -f "$temporary" "$out"
@@ -112,6 +112,7 @@ prepare_release_verifier() {
   "$PYTHON_BIN" - "$manifest" "$artifact" "$checksum" "$version" "$temporary" <<'PY'
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -131,6 +132,8 @@ if not isinstance(manifest, dict) or (
 ):
     raise SystemExit("Release manifest identity does not match the selected release.")
 expected = manifest.get("sha256")
+if os.environ.get("IMAGE_PROMPT_LIBRARY_UPDATE_FROM") and str(expected).lower() != os.environ.get("IMAGE_PROMPT_LIBRARY_UPDATE_SHA256"):
+    raise SystemExit("Release changed after verification.")
 source_sha = manifest.get("source_sha")
 schema_version = manifest.get("schema_version", 1)
 capabilities = manifest.get("capabilities")
@@ -369,20 +372,6 @@ validate_safe_install_prefix "$PREFIX"
 mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd -P)"
 validate_safe_install_prefix "$PREFIX"
-validate_private_library_path "$LIBRARY_PATH" "$PREFIX"
-mkdir -p "$LIBRARY_PATH"
-validate_private_library_path "$LIBRARY_PATH" "$PREFIX"
-PHYSICAL_LIBRARY_PATH="$(cd "$LIBRARY_PATH" && pwd -P)"
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
-    LIBRARY_PATH="$(cygpath -m "$PHYSICAL_LIBRARY_PATH")"
-    ENV_PREFIX="$(cygpath -m "$PREFIX")"
-    ;;
-  *)
-    LIBRARY_PATH="$PHYSICAL_LIBRARY_PATH"
-    ENV_PREFIX="$PREFIX"
-    ;;
-esac
 APP_DIR="$PREFIX/app"
 VERSIONS_DIR="$APP_DIR/versions"
 DOWNLOADS_DIR="$APP_DIR/downloads"
@@ -604,6 +593,7 @@ offline_health_check() {
   HEALTH_DIR="$PREFIX/.health-$nonce"
   mkdir "$HEALTH_DIR"
   IMAGE_PROMPT_LIBRARY_PATH="$HEALTH_DIR/library" \
+  IMAGE_PROMPT_LIBRARY_OFFLINE_PROBE="$HEALTH_DIR/library" \
   IMAGE_PROMPT_LIBRARY_AUTH_PATH="$HEALTH_DIR/auth.json" \
   IMAGE_PROMPT_LIBRARY_CONFIG_PATH="$HEALTH_DIR/config.json" \
   "$target/.venv/bin/python" - "$target" "$expected" <<'PY'
@@ -685,6 +675,26 @@ trap cleanup_exit EXIT
 
 lock_prefix
 assert_managed_directory_path "$APP_DIR" "$PREFIX"
+if [ -e "$APP_DIR/update.active" ] || [ -L "$APP_DIR/update.active" ]; then
+  if [ -z "${IMAGE_PROMPT_LIBRARY_UPDATE_OWNER:-}" ] || [ "$(cat "$APP_DIR/update.active")" != "$IMAGE_PROMPT_LIBRARY_UPDATE_OWNER" ]; then
+    echo "Settings update in progress or interrupted. Check app/update.json before retrying." >&2
+    exit 1
+  fi
+fi
+validate_private_library_path "$LIBRARY_PATH" "$PREFIX"
+mkdir -p "$LIBRARY_PATH"
+validate_private_library_path "$LIBRARY_PATH" "$PREFIX"
+PHYSICAL_LIBRARY_PATH="$(cd "$LIBRARY_PATH" && pwd -P)"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    LIBRARY_PATH="$(cygpath -m "$PHYSICAL_LIBRARY_PATH")"
+    ENV_PREFIX="$(cygpath -m "$PREFIX")"
+    ;;
+  *)
+    LIBRARY_PATH="$PHYSICAL_LIBRARY_PATH"
+    ENV_PREFIX="$PREFIX"
+    ;;
+esac
 mkdir -p "$APP_DIR"
 assert_managed_directory_path "$VERSIONS_DIR" "$PREFIX"
 mkdir -p "$VERSIONS_DIR"
@@ -731,6 +741,10 @@ if [ "$OLD_CURRENT_PRESENT" -eq 1 ]; then
   esac
 fi
 
+if [ -n "${IMAGE_PROMPT_LIBRARY_UPDATE_FROM:-}" ] && [ "$OLD_CURRENT_RESOLVED" != "$VERSIONS_DIR/$IMAGE_PROMPT_LIBRARY_UPDATE_FROM" ]; then
+  echo "Selected version changed before installation." >&2
+  exit 1
+fi
 python_download "$MANIFEST_URL" "$MANIFEST_PATH"
 python_download "$ARTIFACT_URL" "$ARTIFACT_PATH"
 python_download "$CHECKSUM_URL" "$CHECKSUM_PATH"
@@ -771,7 +785,7 @@ if [ ! -f "$ENV_FILE" ]; then
 IMAGE_PROMPT_LIBRARY_PATH=$LIBRARY_PATH
 BACKEND_HOST=127.0.0.1
 BACKEND_PORT=8000
-BACKUP_DIR=$ENV_PREFIX/backups
+BACKUP_DIR=$ENV_PREFIX.backups
 EOF
   mv -f "$temporary" "$ENV_FILE"
   ENV_CREATED=1

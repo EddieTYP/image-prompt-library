@@ -38,6 +38,12 @@ PRIVATE_COMPONENTS = {
     "reports",
     "__pycache__",
 }
+SAMPLE_NOTICES = {
+    "sample-data/ATTRIBUTION.md",
+    "sample-data/licenses/wuyoscar-gpt_image_2_skill-v1-LICENSE",
+    "sample-data/licenses/wuyoscar-GPT-Image2-Skill-LICENSE",
+    "sample-data/licenses/freestylefly-awesome-gpt-image-2-LICENSE",
+}
 REQUIRED_FILES = {
     "VERSION",
     "pyproject.toml",
@@ -151,6 +157,12 @@ def _member_name(member: tarfile.TarInfo) -> tuple[str, tuple[str, ...]]:
     private_docs = len(canonical) >= 2 and canonical[0] == "docs" and canonical[1] in {"plans", "qa"}
     if private_pattern or private_docs or raw.casefold().endswith(".pyc"):
         raise VerificationError(f"forbidden private/runtime archive member: {member.name}")
+    # Samples are installed separately. The app ships credits only, even when
+    # the checkout used by the packager contains offline manifests and media.
+    sample_paths = {"sample-data", "sample-data/licenses"} if member.isdir() else SAMPLE_NOTICES
+    if ("demo-data" in canonical or canonical[-1].endswith(".zip")
+            or (canonical[0] == "sample-data" and raw not in sample_paths)):
+        raise VerificationError(f"unexpected sample bundle in application archive: {member.name}")
     if member.issym() or member.islnk() or member.isdev():
         raise VerificationError(f"unsupported archive member: {member.name}")
     if not member.isfile() and not member.isdir():
@@ -158,7 +170,7 @@ def _member_name(member: tarfile.TarInfo) -> tuple[str, tuple[str, ...]]:
     return raw, canonical
 
 
-def _verify_archive(path: Path, expected_version: str, extract_to: Path | None) -> None:
+def _verify_archive(path: Path, expected_version: str, extract_to: Path | None, *, managed: bool = False) -> None:
     try:
         archive = tarfile.open(path, mode="r:gz")
     except (OSError, tarfile.TarError) as exc:
@@ -182,8 +194,16 @@ def _verify_archive(path: Path, expected_version: str, extract_to: Path | None) 
                 files.add(raw)
                 file_paths.add(canonical)
             members.append((member, raw, canonical))
-        if not REQUIRED_FILES.issubset(files):
-            missing = ", ".join(sorted(REQUIRED_FILES - files))
+        required = REQUIRED_FILES
+        if managed:
+            required = required | {
+                "backend/update_runner.py", "backend/routers/app_updates.py",
+                "backend/services/update_install.py", "backend/services/app_upgrade.py",
+                "backend/services/update_gate.py", "backend/services/library_archives.py",
+                "scripts/appctl.ps1", "scripts/install.ps1", "scripts/install.sh",
+            }
+        if not required.issubset(files):
+            missing = ", ".join(sorted(required - files))
             raise VerificationError(f"release archive is incomplete; missing {missing}")
         version_members = [member for member, raw, _ in members if raw == "VERSION" and member.isfile()]
         if len(version_members) != 1:
@@ -252,7 +272,8 @@ def verify_release(
     actual = _sha256(artifact_path)
     if actual.lower() != expected.lower():
         raise VerificationError("artifact SHA256 does not match the release manifest")
-    _verify_archive(artifact_path, canonical_version, extract_to)
+    _verify_archive(artifact_path, canonical_version, extract_to,
+                    managed="managed-update-v1" in manifest["capabilities"])
     return manifest
 
 

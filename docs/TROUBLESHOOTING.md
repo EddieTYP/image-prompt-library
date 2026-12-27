@@ -39,9 +39,21 @@ image-prompt-library status
 
 `doctor` distinguishes a stale runtime record from a live managed process. Do not delete a PID record while its matching process is live, and do not kill all Python processes. For startup or health failures, inspect `%LOCALAPPDATA%\ImagePromptLibrary\logs\app.err.log` and `app.out.log`; the preceding attempt is retained as `app.previous.err.log` and `app.previous.out.log`.
 
+## Interrupted in-app update
+
+A short disconnect is expected. Leave the update tab open. If it timed out, choose **Reconnect**. Check the version and library after it reconnects. A message that the previous version was restored means the updater checked the old server before reopening it.
+
+If the app stays offline, run `image-prompt-library status` and `image-prompt-library doctor` on the host. Look in the installation folder, keeping the following files private.
+
+1. **Check for ongoing work.** If the installer, launcher or backup is still running, let it finish. `app/update.json` shows the latest update ID and phase. Keep both reservations in place. The installation has `app/update.active` and the library has a sibling named `.<library name>.library-update.active`. They protect the same update, even when a second installation points to this library.
+2. **After a crash**, keep the installation, library, backup archives and any sibling `.pre-restore-` or `.restore-` folders. `app/update-recovery.json` identifies the source version and backup only if its ID matches both the active marker and the update record. An older record can refer to a different library state.
+3. **Recover separately.** Once the affected processes have stopped, install the recorded source version in a new folder with a separate empty library. Use `-Prefix`, `-LibraryPath`, `-SkipPath` and `-NoStart` on Windows, or `--prefix`, `--library-path` and `--no-shim` on Unix. Check the new installation’s library path with its own launcher before using it to [verify and restore the matching backup](BACKUP_AND_RESTORE.md#supported-commands). Start that copy and check the pictures, prompts and pending imports before relying on it.
+
+If the IDs differ, the backup fails verification or the original library is missing, keep all copies and seek help before changing pointers. A command-line rollback alone cannot undo a database migration.
+
 ## Windows: update recovery or rollback
 
-A handled update failure restores the previous version and runtime when possible. A retry reconciles exact installer-owned `.staging-<GUID>` and `<version>.backup` remnants, and `doctor` reports unresolved exact remnants without deleting them. The controller does not provide a durable crash journal, so an OS or power interruption can still leave work for `doctor`. Check the selected version and health with `image-prompt-library version`, `image-prompt-library status`, and `image-prompt-library doctor`; then retry or use `image-prompt-library rollback` if the validated previous version is available. Do not manually remove a backup unless you have confirmed which copy is the transaction preimage.
+For a Windows command-line update, a handled failure restores the previous version and runtime when possible. A retry reconciles exact installer-owned `.staging-<GUID>` and `<version>.backup` remnants, and `doctor` reports unresolved exact remnants without deleting them. The controller does not provide a durable crash journal, so an OS or power interruption can still leave work for `doctor`. Check the selected version and health with `image-prompt-library version`, `image-prompt-library status`, and `image-prompt-library doctor`; then retry or use `image-prompt-library rollback` if the validated previous version is available. Do not manually remove a backup unless you have confirmed which copy is the transaction preimage.
 
 ## Windows: uninstall and private data
 
@@ -107,7 +119,7 @@ If `image-prompt-library` is not found, add `~/.local/bin` to your shell `PATH`,
 
 ## Unix/WSL: interrupted update or rollback
 
-Run:
+For Config updates, [check the update record first](#interrupted-in-app-update). For a terminal update, run the following commands.
 
 ```bash
 image-prompt-library doctor

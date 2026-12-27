@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Exact prerelease tag under test (for example, v0.10.0)'
+        description: 'Exact prerelease tag under test (for example, v0.13.0)'
         required: true
         type: string
       baseline_version:
         description: 'Current stable release used for update and rollback'
         required: true
-        default: 'v0.9.0'
+        default: 'v0.12.0'
         type: string
 
 permissions:
@@ -23,6 +23,9 @@ concurrency:
 jobs:
   release-contract:
     runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.verify.outputs.source_sha }}
+      asset_digest: ${{ steps.verify.outputs.asset_digest }}
     env:
       CANDIDATE_VERSION: ${{ inputs.version }}
       BASELINE_VERSION: ${{ inputs.baseline_version }}
@@ -41,6 +44,7 @@ jobs:
           python-version: '3.11'
 
       - name: Verify prerelease identity and public assets
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -96,6 +100,12 @@ jobs:
           unset GH_TOKEN
           python scripts/verify-release-assets.py "$RUNNER_TEMP/candidate-assets" "$CANDIDATE_VERSION" \
             --source-sha "$TAG_SHA" --capability portable-backup-v1
+          python scripts/verify-release-assets.py "$RUNNER_TEMP/candidate-assets" "$CANDIDATE_VERSION" \
+            --source-sha "$TAG_SHA" --capability managed-update-v1
+          echo "source_sha=$TAG_SHA" >> "$GITHUB_OUTPUT"
+          digest="$(python scripts/release-smoke.py assets "$RUNNER_TEMP/candidate-assets" "$CANDIDATE_VERSION")"
+          echo "asset_digest=$digest" >> "$GITHUB_OUTPUT"
+          printf 'Candidate files verified at `%s` with digest `%s`.\n' "$TAG_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
   posix-default-paths:
     needs: release-contract
@@ -107,7 +117,16 @@ jobs:
     env:
       CANDIDATE_VERSION: ${{ inputs.version }}
       BASELINE_VERSION: ${{ inputs.baseline_version }}
+      CANDIDATE_SHA: ${{ needs.release-contract.outputs.source_sha }}
+      ASSET_DIGEST: ${{ needs.release-contract.outputs.asset_digest }}
     steps:
+      - name: Checkout verified smoke checks
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.release-contract.outputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -126,9 +145,20 @@ jobs:
           test "$("$app" version)" = "$BASELINE_VERSION"
           mkdir -p "$HOME/ImagePromptLibrary/originals"
           printf 'release-smoke\n' > "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt"
+          probe="$GITHUB_WORKSPACE/scripts/release-smoke.py"
+          downloads="$HOME/.image-prompt-library/app/downloads/$CANDIDATE_VERSION"
+          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+            library="$HOME/ImagePromptLibrary"
+            current="$HOME/.image-prompt-library/app/current"
+            baseline_backup="$RUNNER_TEMP/before-update.tar.gz"
+            "$current/.venv/bin/python" -I "$probe" seed "$current" "$library"
+            "$app" backup --output "$baseline_backup"
+            "$app" verify-backup "$baseline_backup"
+          fi
           printf '### %s default-path release smoke\n\n- install `%s`: PASS\n' "${{ runner.os }}" "$BASELINE_VERSION" >> "$GITHUB_STEP_SUMMARY"
 
           "$app" update --version "$CANDIDATE_VERSION"
+          python "$probe" assets "$downloads" "$CANDIDATE_VERSION" "$ASSET_DIGEST"
           test "$("$app" version)" = "$CANDIDATE_VERSION"
           "$app" status
           "$app" doctor
@@ -136,6 +166,9 @@ jobs:
           printf '%s\n' "- update to \`$CANDIDATE_VERSION\`: PASS" >> "$GITHUB_STEP_SUMMARY"
 
           candidate_root="$HOME/.image-prompt-library/app/current"
+          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+            "$current/.venv/bin/python" -I "$probe" launch "$current" "$library" "$app"
+          fi
           (
             cd "$candidate_root"
             .venv/bin/python - <<'PY'
@@ -186,12 +219,24 @@ jobs:
           printf 'mutated\n' > "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt"
           "$app" restore "$backup" --yes
           test "$(cat "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt")" = "release-smoke"
+          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+            "$current/.venv/bin/python" -I "$probe" upgraded "$current" "$library"
+          fi
           find "$HOME" -maxdepth 1 -type d -name '.ImagePromptLibrary.pre-restore-*' | grep -q .
           printf '%s\n' "- portable backup, corruption rejection, and restore: PASS" >> "$GITHUB_STEP_SUMMARY"
 
           if "$app" rollback; then
             test "$("$app" version)" = "$BASELINE_VERSION"
             test "$(cat "$HOME/.image-prompt-library/app/previous/VERSION")" = "$CANDIDATE_VERSION"
+            if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+              # POSIX rollback changes the executable only. Restore with the old
+              # controller before opening the database or running doctor.
+              "$app" restore "$baseline_backup" --yes
+              "$current/.venv/bin/python" -I "$probe" recovered "$current" "$library"
+              "$app" backup --output "$RUNNER_TEMP/recovered.tar.gz"
+              "$app" verify-backup "$RUNNER_TEMP/recovered.tar.gz"
+              echo "- v0.12.0 card, prompt, original and backup after recovery: PASS" >> "$GITHUB_STEP_SUMMARY"
+            fi
             if [ "$BASELINE_VERSION" = "v0.8.0" ]; then
               for script in scripts/install.sh scripts/load-env.sh scripts/install-sample-data.sh scripts/appctl.sh; do
                 cmp "$HOME/.image-prompt-library/app/current/$script" "$HOME/.image-prompt-library/app/previous/$script"
@@ -237,8 +282,9 @@ jobs:
           test "$(cat "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt")" = "release-smoke"
 
           candidate_installer="$RUNNER_TEMP/install-$CANDIDATE_VERSION.sh"
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$CANDIDATE_VERSION/scripts/install.sh" -o "$candidate_installer"
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$CANDIDATE_SHA/scripts/install.sh" -o "$candidate_installer"
           bash "$candidate_installer" --version "$CANDIDATE_VERSION"
+          python "$probe" assets "$downloads" "$CANDIDATE_VERSION" "$ASSET_DIGEST"
           app="$HOME/.local/bin/image-prompt-library"
           test -x "$app"
           test "$("$app" version)" = "$CANDIDATE_VERSION"
@@ -256,7 +302,16 @@ jobs:
     env:
       CANDIDATE_VERSION: ${{ inputs.version }}
       BASELINE_VERSION: ${{ inputs.baseline_version }}
+      CANDIDATE_SHA: ${{ needs.release-contract.outputs.source_sha }}
+      ASSET_DIGEST: ${{ needs.release-contract.outputs.asset_digest }}
     steps:
+      - name: Checkout verified smoke checks
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.release-contract.outputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -290,9 +345,23 @@ jobs:
           $originals = Join-Path $library "originals"
           New-Item -ItemType Directory -Path $originals -Force | Out-Null
           [IO.File]::WriteAllText((Join-Path $originals "release-smoke-sentinel.txt"), "release-smoke`n", [Text.Encoding]::UTF8)
+          $probe = Join-Path $env:GITHUB_WORKSPACE "scripts\release-smoke.py"
+          if (-not $env:ASSET_DIGEST) { throw "Missing verified candidate digest." }
+          $downloads = Join-Path $prefix ("app\downloads\" + $env:CANDIDATE_VERSION)
+          if ($env:BASELINE_VERSION -eq "v0.12.0") {
+              $baselineRoot = Join-Path $prefix ("app\versions\" + $env:BASELINE_VERSION)
+              $baselinePython = Join-Path $baselineRoot ".venv\Scripts\python.exe"
+              $baselineBackup = Join-Path $env:RUNNER_TEMP "before-update.tar.gz"
+              & $baselinePython -I $probe seed $baselineRoot $library
+              if ($LASTEXITCODE -ne 0) { throw "Could not seed the v0.12.0 library." }
+              Invoke-App -Arguments @("backup", "--output", $baselineBackup) | Out-Null
+              Invoke-App -Arguments @("verify-backup", $baselineBackup) | Out-Null
+          }
           "### Windows default-path release smoke`n`n- install ``$env:BASELINE_VERSION``: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
           Invoke-App -Arguments @("update", "--version", $env:CANDIDATE_VERSION) | Out-Null
+          & python $probe assets $downloads $env:CANDIDATE_VERSION $env:ASSET_DIGEST
+          if ($LASTEXITCODE -ne 0) { throw "Update downloaded different release files." }
           $updated = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
           if ($updated.Trim() -ne $env:CANDIDATE_VERSION) { throw "Updated version mismatch: $updated" }
           Invoke-App -Arguments @("status") | Out-Null
@@ -304,6 +373,10 @@ jobs:
 
           $candidateRoot = Join-Path $prefix ("app\versions\" + $env:CANDIDATE_VERSION)
           $candidatePython = Join-Path $candidateRoot ".venv\Scripts\python.exe"
+          if ($env:BASELINE_VERSION -eq "v0.12.0") {
+              & $candidatePython -I $probe launch $candidateRoot $library $app
+              if ($LASTEXITCODE -ne 0) { throw "Candidate startup or automatic backup failed." }
+          }
           $fixtureScript = Join-Path $env:RUNNER_TEMP "prepare-backup-smoke.py"
           @'
           import sys
@@ -367,9 +440,32 @@ jobs:
           "- portable backup, corruption rejection, and restore: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
           try {
+              if ($env:BASELINE_VERSION -eq "v0.12.0") {
+                  & $candidatePython -I $probe upgraded $candidateRoot $library
+                  if ($LASTEXITCODE -ne 0) { throw "Upgraded card could not be read." }
+                  $refusal = & $app rollback 2>&1
+                  if ($LASTEXITCODE -eq 0 -or ($refusal | Out-String) -notmatch "Rollback stopped") {
+                      throw "Expected the controller to refuse rollback with a 013 database."
+                  }
+                  $selected = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
+                  if ($selected.Trim() -ne $env:CANDIDATE_VERSION) { throw "Rejected rollback switched the selected version." }
+                  # Restore with v0.12.0. The candidate would upgrade the archive
+                  # back to 013 and leave the older version unable to use it.
+                  $oldArchive = Join-Path $baselineRoot "scripts\library-archive.py"
+                  & $baselinePython -I $oldArchive restore $baselineBackup --library $library --yes
+                  if ($LASTEXITCODE -ne 0) { throw "Pre-upgrade archive recovery failed." }
+              }
               Invoke-App -Arguments @("rollback") | Out-Null
               $rolledBack = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
               if ($rolledBack.Trim() -ne $env:BASELINE_VERSION) { throw "Rollback version mismatch: $rolledBack" }
+              if ($env:BASELINE_VERSION -eq "v0.12.0") {
+                  & $baselinePython -I $probe recovered $baselineRoot $library
+                  if ($LASTEXITCODE -ne 0) { throw "Recovered card could not be read." }
+                  $recovered = Join-Path $env:RUNNER_TEMP "recovered.tar.gz"
+                  Invoke-App -Arguments @("backup", "--output", $recovered) | Out-Null
+                  Invoke-App -Arguments @("verify-backup", $recovered) | Out-Null
+                  "- v0.12.0 card, prompt, original and backup after recovery: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+              }
               Invoke-App -Arguments @("status") | Out-Null
               Invoke-App -Arguments @("doctor") | Out-Null
               if ((Get-Content -LiteralPath (Join-Path $library "originals\release-smoke-sentinel.txt") -Raw).Trim() -ne "release-smoke") {
@@ -392,9 +488,11 @@ jobs:
           }
 
           $candidateInstaller = Join-Path $env:RUNNER_TEMP "install-$env:CANDIDATE_VERSION.ps1"
-          Invoke-WebRequest "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:CANDIDATE_VERSION/scripts/install.ps1" -OutFile $candidateInstaller
+          Invoke-WebRequest "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:CANDIDATE_SHA/scripts/install.ps1" -OutFile $candidateInstaller
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $candidateInstaller -Version $env:CANDIDATE_VERSION -NoStart -NoBrowser
           if ($LASTEXITCODE -ne 0) { throw "Candidate clean install failed with exit code $LASTEXITCODE." }
+          & python $probe assets $downloads $env:CANDIDATE_VERSION $env:ASSET_DIGEST
+          if ($LASTEXITCODE -ne 0) { throw "Clean install downloaded different release files." }
           $app = Join-Path $prefix "bin\image-prompt-library.cmd"
           $installedCandidate = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
           if ($installedCandidate.Trim() -ne $env:CANDIDATE_VERSION) { throw "Candidate clean-install version mismatch: $installedCandidate" }

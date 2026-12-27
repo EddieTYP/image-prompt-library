@@ -3,7 +3,8 @@ param(
     [string]$Language,
     [string]$Package = "gpt-image-2-skill",
     [string]$AppRoot,
-    [string]$LibraryPath
+    [string]$LibraryPath,
+    [switch]$UpdateOnly
 )
 
 Set-StrictMode -Version Latest
@@ -136,12 +137,9 @@ with open(archive_path, "rb") as archive_file:
 }
 
 function Invoke-SampleDataInstall {
-    if (-not $Language) { Throw-SampleDataUsageError -Message "Usage: install-sample-data.ps1 <en|zh_hans|zh_hant> [gpt-image-2-skill|awesome-gpt-image-2]" }
+    if (-not $Language) { Throw-SampleDataUsageError -Message "Usage: install-sample-data.ps1 <en|zh_hans|zh_hant> [gpt-image-2-skill|awesome-gpt-image-2] [-UpdateOnly]" }
     if ($Language -notin @("en", "zh_hans", "zh_hant")) { Throw-SampleDataUsageError -Message "Unsupported sample language: $Language" }
     if ($Package -notin @("gpt-image-2-skill", "awesome-gpt-image-2")) { Throw-SampleDataUsageError -Message "Unsupported sample package: $Package" }
-    if ($Package -eq "awesome-gpt-image-2" -and $Language -ne "zh_hant") {
-        Throw-SampleDataUsageError -Message "awesome-gpt-image-2 sample package currently ships zh_hant manifests only"
-    }
 
     if (-not $AppRoot) {
         if (-not $script:ScriptRoot) { throw "Cannot determine the Image Prompt Library application root." }
@@ -154,15 +152,6 @@ function Invoke-SampleDataInstall {
     $venvPython = Join-Path $normalizedAppRoot ".venv\Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { throw "The current Image Prompt Library version is missing its local Python runtime." }
 
-    $manifestPath = if ($env:SAMPLE_DATA_MANIFEST) {
-        $env:SAMPLE_DATA_MANIFEST
-    } elseif ($Package -eq "awesome-gpt-image-2") {
-        Join-Path $normalizedAppRoot "sample-data\manifests\awesome-gpt-image-2\$Language.json"
-    } else {
-        Join-Path $normalizedAppRoot "sample-data\manifests\$Language.json"
-    }
-    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Sample manifest not found: $manifestPath" }
-
     if ($Package -eq "awesome-gpt-image-2") {
         $releaseTag = "sample-data-awesome-gpt-image-2-v1"
         $defaultAsset = "image-prompt-library-awesome-gpt-image-2-sample-images-v1.zip"
@@ -172,20 +161,65 @@ function Invoke-SampleDataInstall {
         $defaultAsset = "image-prompt-library-sample-images-v1.zip"
         $defaultSha = "8a458f6c8c96079f40fbc46c689e7de0bd2eb464ee7f800f94f3ca60131d5035"
     }
+    # The old offline command supplied the official digest explicitly.
+    $customSha = $env:SAMPLE_DATA_IMAGE_ZIP_SHA256 -and (-not $env:SAMPLE_DATA_IMAGE_ZIP -or $env:SAMPLE_DATA_IMAGE_ZIP_SHA256 -ne $defaultSha)
+    $custom = $env:SAMPLE_DATA_MANIFEST -or $env:SAMPLE_DATA_IMAGE_DIR -or
+        $customSha -or $env:SAMPLE_DATA_RELEASE_BASE_URL -or $env:SAMPLE_DATA_RELEASE_ASSET_NAME
+    $cache = if ($env:SAMPLE_DATA_WORK_DIR) { $env:SAMPLE_DATA_WORK_DIR } else { Join-Path $normalizedAppRoot ".local-work\sample-data-installer\$Package" }
+    if ($UpdateOnly -or $env:SAMPLE_DATA_UPDATE_ZIP -or -not $custom) {
+        $options = @("--language", $Language, "--package", $Package, "--library", $LibraryPath, "--cache", $cache, "--source-dir", $PWD.ProviderPath)
+        if ($UpdateOnly) { $options += "--update" }
+        Push-Location -LiteralPath $normalizedAppRoot
+        try {
+            & $venvPython -m backend.services.sample_packs @options
+            if ($LASTEXITCODE -ne 0) { throw "Sample data import failed." }
+        } finally {
+            Pop-Location
+        }
+        return
+    }
+
+    if ($Package -eq "awesome-gpt-image-2" -and $Language -ne "zh_hant" -and -not $env:SAMPLE_DATA_MANIFEST) {
+        Throw-SampleDataUsageError -Message "The standalone v1 archive for awesome-gpt-image-2 requires zh_hant."
+    }
+    $workRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($cache)
+    $manifestDir = if ($env:SAMPLE_DATA_MANIFEST_DIR) {
+        $env:SAMPLE_DATA_MANIFEST_DIR
+    } elseif (Test-Path -LiteralPath (Join-Path $workRoot "manifests") -PathType Container) {
+        Join-Path $workRoot "manifests"
+    } else {
+        Join-Path $normalizedAppRoot ".local-work\sample-data-installer\manifests"
+    }
+    $manifestPath = if ($env:SAMPLE_DATA_MANIFEST) {
+        $env:SAMPLE_DATA_MANIFEST
+    } elseif ($Package -eq "awesome-gpt-image-2") {
+        Join-Path $manifestDir "awesome-gpt-image-2\$Language.json"
+    } else {
+        Join-Path $manifestDir "$Language.json"
+    }
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Sample manifest not found: $manifestPath. Set SAMPLE_DATA_MANIFEST to the local JSON file."
+    }
+    $manifestPath = (Resolve-Path -LiteralPath $manifestPath).ProviderPath
+
     $releaseBaseUrl = if ($env:SAMPLE_DATA_RELEASE_BASE_URL) { $env:SAMPLE_DATA_RELEASE_BASE_URL } else { "https://github.com/EddieTYP/image-prompt-library/releases/download/$releaseTag" }
     $releaseAsset = if ($env:SAMPLE_DATA_RELEASE_ASSET_NAME) { $env:SAMPLE_DATA_RELEASE_ASSET_NAME } else { $defaultAsset }
     $expectedSha = if ($env:SAMPLE_DATA_IMAGE_ZIP_SHA256) { $env:SAMPLE_DATA_IMAGE_ZIP_SHA256 } else { $defaultSha }
     if ($expectedSha -notmatch '^[0-9a-fA-F]{64}$') { throw "Sample image ZIP SHA256 is invalid." }
 
-    $workRoot = [IO.Path]::GetFullPath($(if ($env:SAMPLE_DATA_WORK_DIR) { $env:SAMPLE_DATA_WORK_DIR } else { Join-Path $normalizedAppRoot ".local-work\sample-data-installer\$Package" }))
-    $assetDir = $env:SAMPLE_DATA_IMAGE_DIR
+    $assetDir = if ($env:SAMPLE_DATA_IMAGE_DIR) { (Resolve-Path -LiteralPath $env:SAMPLE_DATA_IMAGE_DIR).ProviderPath }
     $staging = $null
     try {
         if (-not $assetDir) {
             New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
-            $imageZip = if ($env:SAMPLE_DATA_IMAGE_ZIP) { $env:SAMPLE_DATA_IMAGE_ZIP } else { Join-Path $workRoot $releaseAsset }
+            $imageZip = if ($env:SAMPLE_DATA_IMAGE_ZIP) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:SAMPLE_DATA_IMAGE_ZIP) } else { Join-Path $workRoot $releaseAsset }
             if ($env:SAMPLE_DATA_IMAGE_ZIP) {
                 if (-not (Test-Path -LiteralPath $imageZip -PathType Leaf)) { throw "Sample image ZIP not found: $imageZip" }
+            } elseif (($env:SAMPLE_DATA_MANIFEST -or $env:SAMPLE_DATA_MANIFEST_DIR -or $env:SAMPLE_DATA_WORK_DIR) -and
+                      -not ($env:SAMPLE_DATA_RELEASE_BASE_URL -or $env:SAMPLE_DATA_RELEASE_ASSET_NAME)) {
+                if (-not (Test-Path -LiteralPath $imageZip -PathType Leaf)) {
+                    throw "Missing local images. Set SAMPLE_DATA_IMAGE_ZIP or SAMPLE_DATA_IMAGE_DIR."
+                }
             } else {
                 Write-Output "Downloading sample images from $releaseBaseUrl/$releaseAsset"
                 Invoke-DownloadWithRetry -Uri "$releaseBaseUrl/$releaseAsset" -Destination $imageZip

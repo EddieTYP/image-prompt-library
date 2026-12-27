@@ -2,6 +2,8 @@
 
 Use this path if you want to develop the app, inspect unreleased `main`, or run from a checkout.
 
+For interface work, see the [skin color reference](COLORS.md) for hex values, focus indicators and browser preferences.
+
 ## Source setup
 
 ```bash
@@ -116,6 +118,48 @@ This is an allowlist, not a content scrubber. Prompts, notes, generation history
 Stop the app before backup or restore. Restore validates and stages the complete archive before replacing the active path, preserves the previous library as a sibling, and rejects the former manifest-less `backup.sh` format instead of guessing how to import it.
 
 See [`BACKUP_AND_RESTORE.md`](BACKUP_AND_RESTORE.md) for the exact payload, credential boundary, commands, failure behavior, and non-goals. Keep backups somewhere outside the repo and outside the active library if the library matters to you.
+
+## Browser regression checks
+
+After `npm run build`, use the project's Python environment and a local installation of Playwright with the browser you want to test. Each script starts a server on an ephemeral loopback port with a temporary library. The test provider returns local fixtures. These checks do not need a provider login or a running copy of the app.
+
+```bash
+npm run test:browser
+```
+
+Run one file directly to isolate a particular flow.
+
+```bash
+node tests/onboarding-browser.cjs
+node tests/gallery-browser-regression.cjs
+node tests/studio-browser-regression.cjs
+node tests/generation-recovery-browser.cjs
+node tests/item-edit-browser-regression.cjs
+node tests/library-lifecycle-browser.cjs
+node tests/editor-browser-regression.cjs
+node tests/openai-images-browser.cjs
+```
+
+The OpenAI API regression uses a disposable local library and a recording HTTP stub. It checks confirmation, reference edits, local resizing, expired access, uncertain delivery, receipt recovery and the request limit for restored notes. It never needs a real API key.
+
+The default browser is Chromium. Set `EDITOR_BROWSER` to `webkit`, `firefox`, `chrome`, or `msedge` to run a script in another engine or an installed browser channel. For example, run `EDITOR_BROWSER=webkit node tests/studio-browser-regression.cjs` in a POSIX shell. In PowerShell set `$env:EDITOR_BROWSER = 'webkit'` before running the same Node command. Each browser starts with a fresh profile. A phone-sized viewport and simulated touch input are useful for regression testing. Check the actual on-screen keyboard, text composition and safe areas on a physical phone as well.
+
+The scripts respect `EDITOR_PYTHON` for the Python executable, `EDITOR_PLAYWRIGHT` for an existing Playwright module, `EDITOR_BROWSER_EXECUTABLE` for a custom Chromium binary, and `EDITOR_FRONTEND_DIST` for an alternative build directory. Keep any local test captures outside the repository.
+
+## Test the public demo
+
+Build the static site from the [30 demo works](../frontend/showcase/README.md). Run the browser check with Playwright installed as described above.
+
+```bash
+npm run build:demo
+npm run test:demo
+```
+
+The test serves only files from the build and rejects network calls. It checks the first 22 works, full search, prompt copying, display options, direct links, error recovery and the comparison slider. Chromium also exercises horizontal dragging and vertical scrolling in a narrow touch viewport. Use `npm run test:demo -- path/to/build` to test an alternative output folder.
+
+Public tests exercise 735 synthetic records and a generated test image. To check the actual local catalog, [export the verified packs](../sample-data/README.md#local-files), run `npm run build:catalog` and `npm run test:demo -- .local-work/catalog`. Set `IPL_TEST_LOCAL_CATALOG=1` for both `pytest` and `npm run test:frontend`. Keep the inputs, builds and results local. Before publishing, [check the Git index and both distribution records](../sample-data/ATTRIBUTION.md#distribution-review).
+
+The local app and demo both build to `frontend/dist` by default. Run `npm run build` before starting or packaging the local app again.
 
 ## Tests and contribution workflow
 

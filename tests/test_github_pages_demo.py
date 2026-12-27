@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 import runpy
 import zipfile
 from pathlib import Path
@@ -59,8 +60,8 @@ def test_github_pages_demo_mode_uses_static_data_and_base_path():
     assert "VITE_DEMO_MODE=true" in (ROOT / "frontend" / ".env.demo").read_text(encoding="utf-8")
 
 
-def test_github_pages_demo_banner_uses_versionless_local_install_highlights():
-    app = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+def test_github_pages_demo_settings_use_versionless_local_install_highlights():
+    app = (ROOT / "frontend" / "src" / "components" / "ConfigPanel.tsx").read_text(encoding="utf-8")
     translations = (ROOT / "frontend" / "src" / "utils" / "i18n.ts").read_text(encoding="utf-8")
 
     assert "t('localInstallHighlights')" in app
@@ -95,7 +96,10 @@ def test_github_pages_workflow_deploys_current_demo_with_legacy_redirects():
 def test_demo_export_script_outputs_compact_static_assets():
     script = (ROOT / "scripts" / "export-demo-data.py").read_text()
 
-    assert "frontend/public/demo-data" in script
+    assert runpy.run_path(str(ROOT / "scripts/export-demo-data.py"))["DEFAULT_OUTPUT"] == (
+        ROOT / ".local-work/catalog-input/demo-data"
+    )
+    assert "frontend/public/demo-data" not in script
     assert "DEMO_IMAGE_MAX_WIDTH" in script
     assert "DEMO_IMAGE_QUALITY" in script
     assert "items.json" in script
@@ -104,18 +108,41 @@ def test_demo_export_script_outputs_compact_static_assets():
     assert "PUBLIC_DEMO_SOURCES" in script
 
 
-def test_demo_data_bundle_is_present_and_uses_compressed_media_paths():
-    demo_root = ROOT / "frontend" / "public" / "demo-data"
+@pytest.fixture(scope="module")
+def local_catalog(tmp_path_factory, preview_inputs):
+    """CI uses synthetic inputs. Only explicitly requested local runs read the exported catalog."""
+    from backend.services.sample_packs import BASE_PACKS, base_path, pack_manifest, update_path
+
+    module = runpy.run_path(str(ROOT / "scripts/export-demo-data.py"))
+    if os.environ.get("IPL_TEST_LOCAL_CATALOG") == "1":
+        return module["DEFAULT_OUTPUT"]
+    work = tmp_path_factory.mktemp("sample-preview")
+    Image.new("RGB", (560, 32), "navy").save(work / "fixture.png")
+    titles = {}
+    for pack in BASE_PACKS:
+        for path in (base_path(pack, "zh_hant"), update_path(pack)):
+            manifest = pack_manifest(path, pack)
+            for item in manifest["items"]:
+                titles[item["slug"]] = item["titles"]
+                item["image"] = "fixture.png"
+            module["_import_bundle"](path, work, work / "library", locale="zh_hant", manifest=manifest)
+    output = work / "demo-data"
+    module["_write_demo"](work / "library", output, titles, full=True)
+    return output
+
+
+def test_demo_data_bundle_is_present_and_uses_compressed_media_paths(local_catalog):
+    demo_root = local_catalog
     items_text = (demo_root / "items.json").read_text(encoding="utf-8")
     clusters = json.loads((demo_root / "clusters.json").read_text(encoding="utf-8"))
     items = json.loads(items_text)
     sources = {item.get("source_name") for item in items}
 
     assert (demo_root / "tags.json").exists()
-    assert len(items) == 533
+    assert len(items) == 735
     assert {"wuyoscar/gpt_image_2_skill", "freestylefly/awesome-gpt-image-2"} <= sources
     assert all(
-        {prompt.get("language") for prompt in item.get("prompts", [])} >= {"zh_hant", "zh_hans"}
+        {prompt.get("language") for prompt in item.get("prompts", [])} >= {"zh_hant", "zh_hans", "en"}
         for item in items
     )
     assert not any("http" in str(item.get("author", "")) for item in items)
@@ -133,6 +160,74 @@ def test_demo_data_bundle_is_present_and_uses_compressed_media_paths():
             item = items_by_id[item_id]
             assert item.get("cluster", {}).get("id") == cluster["id"]
             assert item.get("first_image", {}).get("thumb_path") == preview_path
+
+
+def test_featured_gallery_and_examples_are_subsets_of_the_verified_catalog(local_catalog):
+    root = local_catalog
+    items = json.loads((root / "items.json").read_text(encoding="utf-8"))
+    by_id = {i["id"]: i for i in items}
+    featured = json.loads((root / "featured.json").read_text(encoding="utf-8"))
+    assert len(items) == len(by_id) == featured["total"]
+    assert 18 <= len(featured["items"]) <= 24
+    assert (root / "featured.json").stat().st_size < 250_000
+    assert len({i["id"] for i in featured["items"]}) == len(featured["items"])
+    media = set()
+    for item in items:
+        assert set(item["demo_titles"]) >= {"en", "zh_hant", "zh_hans"}
+        assert sum(1 for p in item["prompts"] if p["is_original"]) == 1
+        assert item["images"] == [item["first_image"]]
+        for field in ("original_path", "thumb_path", "preview_path"):
+            source = item["first_image"][field]
+            assert source.startswith("demo-data/media/") and source.endswith(".webp")
+            media.add(source)
+    assert media == {p.relative_to(root.parent).as_posix() for p in (root / "media").iterdir()}
+    for item in featured["items"]:
+        assert item == by_id[item["id"]]
+        assert item["first_image"]["thumb_path"] != item["first_image"]["preview_path"]
+    stories = json.loads((root / "stories.json").read_text(encoding="utf-8"))
+    assert set(stories) == {"generate", "stickers", "winter", "poster"}
+    for name, (a, b) in stories.items():
+        assert a == by_id[a["id"]] and b == by_id[b["id"]]
+        assert a["first_image"]["preview_path"] != b["first_image"]["preview_path"]
+        if name in ("generate", "stickers"):
+            assert next(p["text"] for p in a["prompts"] if p["is_original"]) == next(
+                p["text"] for p in b["prompts"] if p["is_original"]
+            )
+        else:
+            first, second = a["first_image"], b["first_image"]
+            assert first["width"] * second["height"] == first["height"] * second["width"]
+
+
+def test_demo_matches_current_multilingual_catalog_and_credits(local_catalog):
+    from backend.services.sample_packs import BASE_PACKS, base_path, pack_manifest, update_path
+
+    export = runpy.run_path(str(ROOT / "scripts/export-demo-data.py"))
+    root = local_catalog
+
+    def read(name):
+        return json.loads((root / f"{name}.json").read_text(encoding="utf-8"))
+
+    items = {item["slug"]: item for item in read("items")}
+    assert [row["slug"] for row in read("featured")["items"]] == list(export["FEATURED"])
+    assert {key: tuple(row["slug"] for row in pair) for key, pair in read("stories").items()} == export["STORIES"]
+    credits = (root / "credits.txt").read_text(encoding="utf-8")
+    for notice in (ROOT / "sample-data/licenses").glob("*-LICENSE"):
+        assert notice.read_text(encoding="utf-8").strip() in credits
+    for package in BASE_PACKS:
+        for path in (base_path(package, "zh_hant"), update_path(package)):
+            for row in pack_manifest(path, package)["items"]:
+                item = items.pop(row["slug"])
+                assert item["author"] == row["author"]
+                assert item["source_url"] == row["source_url"]
+                for link in row.get("additional_sources", []):
+                    assert link in item["notes"].splitlines()
+                assert row["titles"] == item["demo_titles"]
+                assert row["titles"]["zh_hant"] == item["title"]
+                def prompt_hashes(record):
+                    return {p["language"]: hashlib.sha256(p["text"].encode()).digest() for p in record["prompts"]}
+                assert prompt_hashes(row) == prompt_hashes(item), row["slug"]
+                assert all(url in credits for url in (item["source_url"], *row.get("additional_sources", [])))
+    assert not items
 
 
 def test_demo_export_only_includes_tags_from_public_items(tmp_path):
@@ -198,10 +293,11 @@ def test_demo_export_only_includes_tags_from_public_items(tmp_path):
     assert "accountId" not in exported_provenance
 
 
-def test_committed_demo_json_excludes_private_runtime_fields():
-    demo_root = ROOT / "frontend" / "public" / "demo-data"
-
-    for path in demo_root.glob("*.json"):
+def test_demo_json_excludes_private_runtime_fields(local_catalog):
+    showcase = ROOT / "frontend/showcase/catalog.json"
+    historical = ROOT / ".local-work/legacy-demo-data"
+    older = historical.glob("*.json") if os.environ.get("IPL_TEST_LOCAL_CATALOG") == "1" else []
+    for path in [showcase, *local_catalog.glob("*.json"), *older]:
         payload = json.loads(path.read_text(encoding="utf-8"))
         assert PRIVATE_RUNTIME_KEYS.isdisjoint(nested_keys(payload)), path
 
@@ -229,6 +325,14 @@ def demo_packages(tmp_path, monkeypatch):
         packages.append((manifest, hashlib.sha256(archive.read_bytes()).hexdigest()))
     monkeypatch.setitem(export.__globals__, "SAMPLE_PACKAGES", tuple(packages))
     return export, archives
+
+
+def test_full_catalog_cannot_be_exported_to_public_assets(tmp_path, monkeypatch):
+    export, archives = demo_packages(tmp_path, monkeypatch)
+    monkeypatch.setitem(export.__globals__, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="outside frontend"):
+        export(*archives, tmp_path / "frontend/public/demo-data")
+    assert not (tmp_path / "frontend").exists()
 
 
 def test_demo_export_rebuilds_samples_without_reading_edited_library(tmp_path, monkeypatch):

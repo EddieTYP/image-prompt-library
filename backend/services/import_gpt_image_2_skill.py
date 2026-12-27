@@ -9,7 +9,9 @@ from typing import Any, Literal
 from backend.db import connect, init_db
 from backend.repositories import ItemRepository, StoredImageInput, new_id, now
 from backend.schemas import ImportResult, ItemCreate, PromptIn
-from backend.services.image_store import store_image
+from backend.services.image_store import media_write_lock, store_image
+from backend.services.app_upgrade import check_import_schema
+from backend.services.library_archives import standalone_import_lock
 from backend.services.text_normalize import to_traditional
 
 SOURCE_NAME = "wuyoscar/gpt_image_2_skill"
@@ -286,6 +288,12 @@ def _category_for_record(record: dict[str, Any], edition: PromptEdition = "all")
 
 
 def import_gpt_image_2_skill(source: Path | str, library: Path | str, source_mode: SourceMode = "full", edition: PromptEdition = "all") -> ImportResult:
+    with standalone_import_lock(library):
+        check_import_schema(library)
+        return _import_bundle(source, library, source_mode, edition)
+
+
+def _import_bundle(source: Path | str, library: Path | str, source_mode: SourceMode, edition: PromptEdition) -> ImportResult:
     source_root = Path(source).resolve()
     library_path = Path(library)
     init_db(library_path)
@@ -348,19 +356,20 @@ def import_gpt_image_2_skill(source: Path | str, library: Path | str, source_mod
         if not found_image:
             log.append(f"Missing image for {slug}: {record.get('file')}")
             continue
-        stored = store_image(library_path, found_image.read_bytes(), found_image.name)
-        repo.add_image(
-            created.id,
-            StoredImageInput(
-                stored.original_path,
-                stored.thumb_path,
-                stored.preview_path,
-                width=stored.width,
-                height=stored.height,
-                file_sha256=stored.file_sha256,
-                role="result_image",
-            ),
-        )
+        with media_write_lock(library_path):
+            stored = store_image(library_path, found_image.read_bytes(), found_image.name)
+            repo.add_image(
+                created.id,
+                StoredImageInput(
+                    stored.original_path,
+                    stored.thumb_path,
+                    stored.preview_path,
+                    width=stored.width,
+                    height=stored.height,
+                    file_sha256=stored.file_sha256,
+                    role="result_image",
+                ),
+            )
         image_count += 1
 
     finished = now()

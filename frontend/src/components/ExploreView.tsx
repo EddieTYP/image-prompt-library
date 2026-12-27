@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { mediaUrl } from '../api/client';
 import type { ClusterRecord, ImageRecord, ItemSortMode, ItemSummary } from '../types';
 import type { Translator } from '../utils/i18n';
@@ -48,6 +48,7 @@ export default function ExploreView({
   onOpenLibrary,
   pagination,
   scopeKey,
+  displayControl,
   appendVersion = 0,
 }: {
   t: Translator;
@@ -66,6 +67,7 @@ export default function ExploreView({
   onOpenLibrary?: () => void;
   pagination?: ReactNode;
   scopeKey?: string;
+  displayControl?: ReactNode;
   appendVersion?: number;
 }) {
   const [visibleCount, setVisibleCount] = useState(EXPLORE_PAGE_SIZE);
@@ -85,7 +87,7 @@ export default function ExploreView({
   if (loading && !items.length) {
     return (
       <section className={hasActiveSearch ? 'explore-feed' : 'explore-directory'} aria-label={hasActiveSearch ? t('searchResults') : t('collections')} aria-busy="true">
-        <ScopeHeader
+        <ScopeHeader onBack={onOpenLibrary} backLabel={t('galleryReturn')} displayControl={displayControl}
           t={t}
           title={hasActiveSearch ? t('searchResults') : t('collections')}
           count={0}
@@ -104,7 +106,7 @@ export default function ExploreView({
     const libraryIsEmpty = total === 0;
     return (
       <section className="explore-directory" aria-label={t('collections')} aria-busy={loading}>
-        <ScopeHeader t={t} title={t('collections')} count={0} countLabel={t('collections')} />
+        <ScopeHeader onBack={onOpenLibrary} backLabel={t('galleryReturn')} displayControl={displayControl} t={t} title={t('collections')} count={0} countLabel={t('collections')} />
         <div className="empty explore-directory-empty">
           <h2>{t(libraryIsEmpty ? 'libraryEmptyTitle' : 'collectionsEmptyTitle')}</h2>
           <p>{libraryIsEmpty ? t('libraryEmptyHelp') : t('collectionsEmptyHelp').replace('${count}', String(total))}</p>
@@ -120,7 +122,7 @@ export default function ExploreView({
   if (hasActiveSearch) {
     return (
       <section className="explore-feed" aria-label={t('searchResults')} aria-busy={loading}>
-        <ScopeHeader
+        <ScopeHeader onBack={onOpenLibrary} backLabel={t('galleryReturn')} displayControl={displayControl}
           t={t}
           title={t('searchResults')}
           count={total}
@@ -166,7 +168,7 @@ export default function ExploreView({
 
   return (
     <section className="explore-directory" aria-label={t('collections')} aria-busy={loading}>
-      <ScopeHeader
+      <ScopeHeader onBack={onOpenLibrary} backLabel={t('galleryReturn')} displayControl={displayControl}
         t={t}
         title={t('collections')}
         count={nonEmptyClusters.length}
@@ -194,7 +196,8 @@ export default function ExploreView({
                     || undefined;
                   const openItemId = previewItemId || entry?.item.id;
                   const image = entry?.image;
-                  const previewStyle = { flexGrow: image?.width && image.height ? image.width / image.height : 1 };
+                  const ratio = image?.width && image.height ? image.width / image.height : 1;
+                  const previewStyle: CSSProperties & { '--image-ratio': number } = { flexGrow: ratio, '--image-ratio': ratio };
                   const previewImage = (
                     <img
                       src={mediaUrl(path)}
@@ -207,7 +210,9 @@ export default function ExploreView({
                         if (image?.width && image.height) return;
                         const { naturalWidth, naturalHeight } = event.currentTarget;
                         if (naturalWidth && naturalHeight && event.currentTarget.parentElement) {
-                          event.currentTarget.parentElement.style.flexGrow = String(naturalWidth / naturalHeight);
+                          const frame = event.currentTarget.parentElement.style;
+                          frame.flexGrow = String(naturalWidth / naturalHeight);
+                          frame.setProperty('--image-ratio', frame.flexGrow);
                         }
                       }}
                     />

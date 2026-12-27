@@ -1,4 +1,15 @@
 import type { GenerationJobRecord, GenerationJobSetRecord, GenerationProviderQueueState } from '../types';
+import type { Translator } from './i18n';
+
+export function generationSaveError(error: unknown, t: Translator, fallback: string) {
+  if (!(error instanceof Error)) return fallback;
+  if ('conflict' in error) {
+    if (error.conflict === 'generation-save-changed') return t('generationSaveChanged');
+    if (error.conflict === 'generation-save-interrupted') return t('generationSaveInterrupted');
+    if (error.conflict === 'generation-save-target-lost') return t('generationSaveTargetLost');
+  }
+  return error.message || fallback;
+}
 
 export function acceptGenerationSetJob(set: GenerationJobSetRecord | undefined, job: GenerationJobRecord) {
   if (!set || job.status !== 'accepted') return set;

@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { isDirectCutout } from '../utils/cutout';
+import { focusDrawerButton, restoreFocusAfterMotion } from '../hooks/useModalFocus';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, Clock3, ImageOff, ImagePlus, ListTodo, Maximize2, Trash2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock3, ImageOff, ImagePlus, ListTodo, LoaderCircle, Maximize2, Trash2, X, XCircle } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
+import { cancellableImages, isApiJob } from '../api/openaiImages';
+import { apiModelLabel } from './ImageApiControls';
 import type { GenerationJobRecord, GenerationJobSetRecord, GenerationJobStatusCounts, GenerationProviderQueueState } from '../types';
 import { generationFailure } from '../utils/generationFailures';
-import { providerPauseSeconds } from '../utils/generationSets';
+import { generationQualityInfo } from '../utils/generationQuality';
+import { HistoryQuality } from './GenerationQuality';
+import { generationSaveError, providerPauseSeconds } from '../utils/generationSets';
 import { mapGenerationRetryJob, rememberGenerationReviewOpenContext, resolveGenerationRetryGroup } from '../utils/generationSiblings';
 import type { Translator } from '../utils/i18n';
 
@@ -196,18 +202,25 @@ export function generationQueueStatusCounts(jobs: GenerationJobRecord[], statusC
   };
 }
 
-function isUsedAsGenerationReference(job: GenerationJobRecord, jobs: GenerationJobRecord[]) {
-  if (!job.result_path) return false;
-  return jobs.some(candidate => {
-    if (candidate.id === job.id) return false;
-    const inputs = candidate.parameters?.input_images;
-    if (!Array.isArray(inputs)) return false;
-    return inputs.some(input => {
-      if (!input || typeof input !== 'object') return false;
-      const reference = input as { result_path?: unknown; source_result_path?: unknown };
-      return [reference.result_path, reference.source_result_path].some(resultPath => typeof resultPath === 'string' && resultPath === job.result_path);
-    });
-  });
+function referencedJobs(jobs: GenerationJobRecord[]) {
+  const consumers = new Map<string, Set<string>>();
+  for (const job of jobs) {
+    const inputs = job.parameters?.input_images;
+    if (!Array.isArray(inputs)) continue;
+    for (const input of inputs) {
+      if (!input || typeof input !== 'object') continue;
+      for (const path of [input.result_path, input.source_result_path]) {
+        if (typeof path !== 'string' || !path) continue;
+        const ids = consumers.get(path) ?? new Set<string>();
+        ids.add(job.id);
+        consumers.set(path, ids);
+      }
+    }
+  }
+  return new Set(jobs.filter(job => {
+    const ids = job.result_path && consumers.get(job.result_path);
+    return ids && (ids.size > 1 || !ids.has(job.id));
+  }).map(job => job.id));
 }
 
 function canOpenJob(job: GenerationJobRecord) {
@@ -215,7 +228,6 @@ function canOpenJob(job: GenerationJobRecord) {
 }
 
 const STALE_RUNNING_JOB_MS = 10 * 60 * 1000;
-const QUEUE_EXIT_WATCHDOG_MS = 260;
 const QUEUE_PAGE_SIZE = 100;
 const QUEUE_MAX_WINDOW = 1000;
 const QUEUE_FOCUSABLE_SELECTOR = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -226,7 +238,7 @@ function retriedByJobId(job: GenerationJobRecord) {
 }
 
 function canRetryFailedJob(job: GenerationJobRecord) {
-  return job.status === 'failed' && !retriedByJobId(job);
+  return job.status === 'failed' && !isApiJob(job) && !isDirectCutout(job) && !retriedByJobId(job);
 }
 
 function canDiscardTransientResult(job: GenerationJobRecord) {
@@ -237,26 +249,40 @@ function jobResultUrl(job: GenerationJobRecord) {
   return hasDisplayableResult(job) ? mediaUrl(job.result_path as string) : '';
 }
 
+// Request a smaller remote transfer only in the drawer. Keep the original
+// result path for viewing, editing and saving.
+function loadQueueImage(image: HTMLImageElement) {
+  const src = image.dataset.queueSrc;
+  if (!src) return;
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+      || !src.startsWith('/media/generation-results/') || !src.endsWith('.png')) {
+    image.src = src;
+    return;
+  }
+  const preview = src + '?preview=queue';
+  image.addEventListener('error', () => {
+    if (image.isConnected && image.getAttribute('src') === preview) image.src = src;
+  }, { once: true });
+  image.src = preview;
+}
+
 function jobParameter(job: GenerationJobRecord, key: string, fallback: string) {
   const value = job.parameters?.[key];
   return typeof value === 'string' && value ? value : fallback;
 }
 
-function jobAspectRatio(job: GenerationJobRecord) {
-  return jobParameter(job, 'requested_aspect_ratio', 'auto');
-}
-
-function jobQuality(job: GenerationJobRecord) {
-  const value = jobParameter(job, 'quality', 'default');
-  return value === 'standard' ? 'medium' : value;
+function jobAspectRatio(job: GenerationJobRecord, t: Translator) {
+  const aspectRatio = jobParameter(job, 'requested_aspect_ratio', 'auto');
+  return aspectRatio === 'auto' ? t('generationAuto') : aspectRatio;
 }
 
 function jobModel(job: GenerationJobRecord) {
+  if (isApiJob(job)) return `API · ${apiModelLabel(job.model || '')}`;
   return job.model || jobParameter(job, 'orchestrator_model', 'default');
 }
 
 function isStaleRunningJob(job: GenerationJobRecord) {
-  if (job.status !== 'running') return false;
+  if (isApiJob(job) || job.status !== 'running') return false;
   const started = Date.parse(job.started_at || job.updated_at || job.created_at);
   return Number.isFinite(started) && Date.now() - started > STALE_RUNNING_JOB_MS;
 }
@@ -274,6 +300,7 @@ export default function GenerationQueueDrawer({
   onClose,
   onOpenJob,
   onOpenProviders,
+  parkedResultPaths = [],
 }: {
   t: Translator;
   open: boolean;
@@ -282,6 +309,7 @@ export default function GenerationQueueDrawer({
   onClose: () => void;
   onOpenJob: (job: GenerationJobRecord) => void;
   onOpenProviders: () => void;
+  parkedResultPaths?: readonly string[];
 }) {
   const [jobs, setJobs] = useState<GenerationJobRecord[]>([]);
   const [generationSets, setGenerationSets] = useState<GenerationJobSetRecord[]>([]);
@@ -303,7 +331,11 @@ export default function GenerationQueueDrawer({
   const refreshRequestRef = useRef(0);
   const openSetRequestRef = useRef(0);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // Keep the live badge, polling and dialog target mounted. Defer expensive
+  // history rows until their first use, then preserve the drawer's scroll.
+  const hasOpened = useRef(false);
   const drawerRef = useRef<HTMLElement | null>(null);
+  const cancelFocusRestore = useRef<(() => void) | undefined>(undefined);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -333,11 +365,18 @@ export default function GenerationQueueDrawer({
     + generationSets.filter(set => set.total > 1).reduce((total, set) => total + set.remaining, 0),
   );
   useEffect(() => {
-    refresh().catch(() => undefined);
-    if (!open && !hasActiveWork) return undefined;
-    const timer = window.setInterval(() => refresh().catch(() => undefined), 6000);
+    const update = () => {
+      if (!document.hidden) void refresh();
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, [refresh, refreshKey]);
+  useEffect(() => {
+    if (!open && !hasActiveWork) return;
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 6000);
     return () => window.clearInterval(timer);
-  }, [hasActiveWork, open, refresh, refreshKey]);
+  }, [hasActiveWork, open, refresh]);
 
   useEffect(() => {
     if (!open || !providerQueueStates.some(state => providerPauseSeconds(state) > 0)) return undefined;
@@ -346,13 +385,35 @@ export default function GenerationQueueDrawer({
     return () => window.clearInterval(timer);
   }, [open, providerQueueStates]);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const frame = window.requestAnimationFrame(() => {
-      drawerRef.current?.querySelector<HTMLElement>(QUEUE_FOCUSABLE_SELECTOR)?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
+  // Queue entries point to full outputs. Native lazy loading can fetch
+  // several screens at once, competing with the result in view.
+  useLayoutEffect(() => {
+    const root = drawerRef.current;
+    if (!open || !root) return;
+    const images = root.querySelectorAll<HTMLImageElement>('img[data-queue-src]:not([src])');
+    if (typeof IntersectionObserver === 'undefined') {
+      images.forEach(loadQueueImage);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !root.contains(entry.target)) continue;
+        loadQueueImage(entry.target as HTMLImageElement);
+        observer.unobserve(entry.target);
+      }
+    }, { root, rootMargin: '96px 0px' });
+    images.forEach(image => observer.observe(image));
+    return () => observer.disconnect();
+  }, [open, jobs]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    hasOpened.current = true;
+    cancelFocusRestore.current?.();
+    drawerRef.current?.querySelector<HTMLElement>(QUEUE_FOCUSABLE_SELECTOR)?.focus({ preventScroll: true });
   }, [open]);
+
+  useEffect(() => () => cancelFocusRestore.current?.(), []);
 
   useEffect(() => {
     if (open) return;
@@ -364,32 +425,21 @@ export default function GenerationQueueDrawer({
     openSetRequestRef.current += 1;
   }, []);
 
+  // Removing the focused job (e.g. quick discard) puts focus on the page
+  // body. Keep keyboard navigation and Escape inside the open drawer.
+  useLayoutEffect(() => {
+    if (open && document.activeElement === document.body) drawerRef.current?.focus({ preventScroll: true });
+  });
+
   const closeDrawer = (restoreFocus = true) => {
     openSetRequestRef.current += 1;
-    const drawer = drawerRef.current;
-    let restored = false;
-    let fallback: number | undefined;
-    const restore = () => {
-      if (restored) return;
-      restored = true;
-      if (drawer) drawer.removeEventListener('transitionend', handleTransitionEnd);
-      if (fallback !== undefined) window.clearTimeout(fallback);
-      if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
-    };
-    const handleTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === drawer) restore();
-    };
-    if (restoreFocus && drawer && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      drawer.addEventListener('transitionend', handleTransitionEnd);
-      fallback = window.setTimeout(restore, QUEUE_EXIT_WATCHDOG_MS);
-    }
+    cancelFocusRestore.current?.();
+    if (restoreFocus) cancelFocusRestore.current = restoreFocusAfterMotion(drawerRef.current, [triggerRef.current]);
     onCloseRef.current();
-    if (restoreFocus && (!drawer || window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
-      window.requestAnimationFrame(restore);
-    }
   };
 
   const handleQueueKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -472,8 +522,9 @@ export default function GenerationQueueDrawer({
     }
   };
 
+  const isDraftReference = (job: GenerationJobRecord) => Boolean(job.result_path && parkedResultPaths.includes(job.result_path));
   const discardJob = async (job: GenerationJobRecord) => {
-    if (!canDiscardTransientResult(job) || discardBusyIds.has(job.id)) return;
+    if (!canDiscardTransientResult(job) || isDraftReference(job) || discardBusyIds.has(job.id)) return;
     const timestamp = new Date().toISOString();
     const optimisticDiscardedJob: GenerationJobRecord = {
       ...job,
@@ -498,7 +549,7 @@ export default function GenerationQueueDrawer({
       void refresh();
     } catch (error) {
       setJobs(current => current.map(candidate => candidate.id === job.id ? job : candidate));
-      setLoadError(error instanceof Error ? error.message : t('queueDiscardFailed'));
+      setLoadError(generationSaveError(error, t, t('queueDiscardFailed')));
     } finally {
       setDiscardBusyIds(current => {
         const next = new Set(current);
@@ -509,7 +560,7 @@ export default function GenerationQueueDrawer({
   };
 
   const cancelRemainingGenerationSet = async (set: GenerationJobSetRecord) => {
-    if (!set.remaining || cancelSetBusyIds.has(set.generation_group_id)) return;
+    if (!cancellableImages(set) || cancelSetBusyIds.has(set.generation_group_id)) return;
     setCancelSetBusyIds(current => new Set(current).add(set.generation_group_id));
     try {
       const updated = await api.cancelRemainingGenerationSet(set.generation_group_id);
@@ -602,6 +653,9 @@ export default function GenerationQueueDrawer({
           {failure.kind === 'auth_required' && (
             <button type="button" className="primary" onClick={onOpenProviders}>{t('queueOpenProviders')}</button>
           )}
+          {(isApiJob(job) || isDirectCutout(job)) && (
+            <button type="button" className="secondary" onClick={() => onOpenJob(job)}>{t(isDirectCutout(job) ? 'imageApiReviewEdit' : 'apiReviewBeforeSend')}</button>
+          )}
           {canRetryFailedJob(job) && (
             <button
               type="button"
@@ -639,9 +693,17 @@ export default function GenerationQueueDrawer({
     { key: 'cancelled', count: queuePersistentCounts.cancelled, label: t('queueCancelled') },
   ].filter(item => item.count > 0);
   const generationBatchCards = useMemo(() => groupGenerationQueueJobs(jobs), [jobs]);
+  const referencedJobIds = useMemo(() => referencedJobs(jobs), [jobs]);
   const groupedJobIds = useMemo(() => new Set(generationBatchCards.flatMap(group => group.jobs.map(job => job.id))), [generationBatchCards]);
   const hasActiveGenerationSet = generationBatchCards.some(group => group.jobs.some(isActive));
-  const hasSignal = counts.active + counts.ready + counts.failed > 0 || hasActiveGenerationSet;
+  const signal = counts.ready > 0 ? 'ready' : counts.active > 0 || hasActiveGenerationSet ? 'active' : 'failed';
+  const activeCount = counts.active || Number(hasActiveGenerationSet);
+  const badgeCount = counts.ready || activeCount || counts.failed;
+  const badgeDescription = [
+    activeCount && t('galleryActiveCount').replace('${count}', String(activeCount)),
+    counts.ready && t('galleryReadyCount').replace('${count}', String(counts.ready)),
+    counts.failed && t('galleryFailedCount').replace('${count}', String(counts.failed)),
+  ].filter(Boolean).join(' · ');
   const pausedProviderQueues = providerQueueStates
     .map(state => ({ state, seconds: providerPauseSeconds(state, queueClock) }))
     .filter(entry => entry.seconds > 0);
@@ -659,16 +721,19 @@ export default function GenerationQueueDrawer({
   const trigger = (
     <button
         ref={triggerRef}
-        className={`generation-queue-trigger ${hasSignal ? 'has-signal' : ''}`}
+        className={`generation-queue-trigger ${badgeCount ? 'has-signal' : ''}`}
         onClick={open ? () => closeDrawer() : onOpen}
         aria-label={t('workQueue')}
+        aria-description={badgeDescription || undefined}
+        title={badgeDescription || t('workQueue')}
         aria-expanded={open}
         aria-controls="generation-work-queue"
       >
-        <ListTodo size={18} />
-        {(counts.active > 0 || hasActiveGenerationSet) && <span className="queue-dot active" aria-label={t('queueActiveJobs')} />}
-        {counts.ready > 0 && <span className="queue-dot ready" aria-label={t('queueReadyResults')} />}
-        {counts.failed > 0 && <span className="queue-dot failed" aria-label={t('queueFailedJobs')} />}
+        {activeCount > 0
+          ? <LoaderCircle size={18} aria-hidden="true" className="queue-progress-icon spin" />
+          : <ListTodo size={18} aria-hidden="true" />}
+        {badgeCount > 0 && <span className={`queue-badge ${signal}`} aria-hidden="true">{badgeCount > 99 ? '99+' : badgeCount}</span>}
+        <span className="sr-only" role="status">{badgeDescription}</span>
       </button>
   );
   const queueLayer = (
@@ -684,6 +749,7 @@ export default function GenerationQueueDrawer({
         aria-hidden={!open}
         inert={!open}
         tabIndex={-1}
+        onClickCapture={focusDrawerButton}
         onKeyDown={handleQueueKeyDown}
       >
           <div className="drawer-head">
@@ -725,7 +791,7 @@ export default function GenerationQueueDrawer({
                {state.paused_until && <time className="sr-only" dateTime={state.paused_until}>{t('pausedUntil').replace('${time}', state.paused_until)}</time>}
             </section>
           ))}
-          {generationBatchCards.length > 0 && (
+          {(open || hasOpened.current) && generationBatchCards.length > 0 && (
             <section className="generation-queue-section generation-set-section">
               <h3>{t('queueGenerationSets')}</h3>
               {generationBatchCards.map(group => {
@@ -740,7 +806,7 @@ export default function GenerationQueueDrawer({
                   {group.previews.length > 0 ? (
                     <div className="generation-queue-batch-previews" aria-label={`${group.previews.length}${group.previewOverflow ? ` +${group.previewOverflow}` : ''} ${t('result')}`}>
                       {open
-                        ? group.previews.map(job => <img key={job.id} src={jobResultUrl(job)} alt="" loading="lazy" decoding="async" />)
+                        ? group.previews.map(job => <img key={job.id + job.result_path} data-queue-src={jobResultUrl(job)} alt="" loading="lazy" decoding="async" />)
                         : <span className="generation-queue-batch-preview-closed">{group.previews.length}</span>}
                       {group.previewOverflow > 0 && <span className="generation-queue-batch-overflow">+{group.previewOverflow}</span>}
                     </div>
@@ -760,13 +826,13 @@ export default function GenerationQueueDrawer({
                       onClick={() => openGenerationSet(group).catch(() => undefined)}
                       disabled={openingSetId === group.generationGroupId}
                     >{t('queueOpenBatch')}</button>
-                    {set && set.remaining > 0 && (
+                    {set && cancellableImages(set) > 0 && (
                       <button
                         type="button"
                         className="generation-cancel-remaining"
                         onClick={() => cancelRemainingGenerationSet(set).catch(() => undefined)}
                         disabled={cancelSetBusyIds.has(set.generation_group_id)}
-                      >{t('queueCancelRemaining').replace('${remaining}', String(set.remaining))}</button>
+                      >{t('queueCancelRemaining').replace('${remaining}', String(cancellableImages(set)))}</button>
                     )}
                   </div>
                 </article>
@@ -774,7 +840,7 @@ export default function GenerationQueueDrawer({
               })}
             </section>
           )}
-          {visibleSections.map(section => (
+          {(open || hasOpened.current) && visibleSections.map(section => (
             <section className="generation-queue-section" key={section.key}>
               <h3>{section.title}</h3>
               {section.jobs.map(job => (
@@ -787,16 +853,29 @@ export default function GenerationQueueDrawer({
                       type="button"
                       className="generation-queue-result-main"
                       onClick={() => onOpenJob(job)}
-                       aria-label={`${statusLabel(job, t, isUsedAsGenerationReference(job, jobs))} ${t('result')}, ${jobAspectRatio(job)}, ${jobQuality(job)}, ${jobModel(job)}`}
+                      aria-label={`${statusLabel(job, t, referencedJobIds.has(job.id))} ${t('result')}, ${jobAspectRatio(job, t)}, ${generationQualityInfo(job, t).detail}, ${jobModel(job)}`}
                     >
                       <span className="generation-history-media">
-                        {open && jobResultUrl(job) ? <img src={jobResultUrl(job)} alt="" loading="lazy" decoding="async" /> : <span className="generation-history-placeholder">{statusLabel(job, t, isUsedAsGenerationReference(job, jobs))}</span>}
+                        {open && jobResultUrl(job) ? (
+                          <img
+                            key={jobResultUrl(job)}
+                            data-queue-src={jobResultUrl(job)}
+                            style={{ aspectRatio: job.result_width && job.result_height ? 'auto ' + job.result_width + '/' + job.result_height : 'auto 1' }}
+                            alt=""
+                            width={job.result_width || undefined}
+                            height={job.result_height || undefined}
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        ) : (
+                          <span className="generation-history-placeholder">{statusLabel(job, t, referencedJobIds.has(job.id))}</span>
+                        )}
                       </span>
                       <span className="generation-history-status-grid" aria-hidden="true">
-                        <span className="generation-history-cell"><b>{t('queueAspectRatio')}</b><em>{jobAspectRatio(job)}</em></span>
-                        <span className="generation-history-cell"><b>{t('queueQuality')}</b><em>{jobQuality(job)}</em></span>
+                        <span className="generation-history-cell"><b>{t('queueAspectRatio')}</b><em>{jobAspectRatio(job, t)}</em></span>
+                        <HistoryQuality job={job} t={t} />
                         <span className="generation-history-cell"><b>{t('queueModel')}</b><em>{jobModel(job)}</em></span>
-                        <span className="generation-history-cell"><b>{t('queueStatus')}</b><em>{statusLabel(job, t, isUsedAsGenerationReference(job, jobs))}</em></span>
+                        <span className="generation-history-cell"><b>{t('queueStatus')}</b><em>{statusLabel(job, t, referencedJobIds.has(job.id))}</em></span>
                       </span>
                     </button>
                     <span className="generation-queue-preview-actions">
@@ -808,9 +887,9 @@ export default function GenerationQueueDrawer({
                           type="button"
                           className="generation-queue-quick-discard"
                           onClick={() => discardJob(job).catch(() => undefined)}
-                          disabled={discardBusyIds.has(job.id)}
-                          aria-label={t('queueDiscardResult')}
-                          title={t('queueDiscardResult')}
+                          disabled={discardBusyIds.has(job.id) || isDraftReference(job)}
+                          aria-label={t(isDraftReference(job) ? 'draftReferenceLocked' : 'queueDiscardResult')}
+                          title={t(isDraftReference(job) ? 'draftReferenceLocked' : 'queueDiscardResult')}
                         >
                           <Trash2 size={15} aria-hidden="true" />
                         </button>
@@ -832,14 +911,14 @@ export default function GenerationQueueDrawer({
                       <span>{job.edited_prompt_text || job.prompt_text}</span>
                     </button>
                     <span className="generation-queue-row-actions">
-                      <b>{statusLabel(job, t, isUsedAsGenerationReference(job, jobs))}</b>
+                      <b>{statusLabel(job, t, referencedJobIds.has(job.id))}</b>
                        {isStaleRunningJob(job) && <em className="generation-stale-copy">{t('generationStalled')}</em>}
                       {isActive(job) && (
                         <em className="generation-cancel-copy">
-                          {job.status === 'running' ? t('queueRunningCancelNote') : t('queueQueuedCancelNote')}
+                          {job.status === 'running' ? t(isApiJob(job) ? 'imageApiPending' : 'queueRunningCancelNote') : t('queueQueuedCancelNote')}
                         </em>
                       )}
-                      {isActive(job) && (
+                      {isActive(job) && (!isApiJob(job) || job.status === 'queued') && (
                         <button
                           type="button"
                           className="generation-queue-cancel"

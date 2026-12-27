@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { ArrowLeft, ChevronDown } from 'lucide-react';
 import type { ItemSortMode } from '../types';
 import type { Translator } from '../utils/i18n';
@@ -12,6 +12,7 @@ export default function ScopeHeader({
   onSort,
   backLabel,
   onBack,
+  displayControl,
 }: {
   t: Translator;
   title: string;
@@ -21,6 +22,7 @@ export default function ScopeHeader({
   onSort?: (sort: ItemSortMode) => void;
   backLabel?: string;
   onBack?: () => void;
+  displayControl?: ReactNode;
 }) {
   const showSort = Boolean(sort && onSort);
   const sortId = useId();
@@ -35,12 +37,12 @@ export default function ScopeHeader({
           <span className="sr-only"> {countLabel}</span>
         </span>
       </div>
-      {(onBack || showSort) && (
+      {(onBack || showSort || displayControl) && (
         <div className={`scope-actions${onBack ? ' has-back' : ''}`}>
           {onBack && backLabel && (
-            <button type="button" className="scope-back-button" onClick={onBack}>
+            <button type="button" className="scope-back-button" onClick={onBack} aria-label={backLabel} title={backLabel}>
               <ArrowLeft size={16} aria-hidden="true" />
-              {backLabel}
+              <span>{backLabel}</span>
             </button>
           )}
           {showSort && (
@@ -66,6 +68,7 @@ export default function ScopeHeader({
               </span>
             </label>
           )}
+          {displayControl}
         </div>
       )}
     </header>

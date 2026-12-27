@@ -289,7 +289,7 @@ def test_grok_provider_generates_and_records_provider_model_provenance(tmp_path)
             "resolution": "2k",
             "response_format": "b64_json",
         }
-        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image_data).decode()}]})
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image_data).decode(), "quality": "medium"}]})
 
     repo = GenerationJobRepository(library)
     job = repo.create_job(GenerationJobCreate(
@@ -308,6 +308,7 @@ def test_grok_provider_generates_and_records_provider_model_provenance(tmp_path)
     assert result.metadata["model"] == "grok-imagine-image-2.0"
     assert result.metadata["auth_mode"] == "grok_oauth_device"
     assert result.metadata["quality"] == "low"
+    assert result.metadata["reported_quality"] == "medium"
     assert result.metadata["resolution"] == "2k"
     assert result.metadata["mode"] == "text_to_image"
     assert result.metadata["input_image_count"] == 0
@@ -336,7 +337,10 @@ def test_grok_provider_edits_one_data_url_image_with_quality_and_resolution(tmp_
             "response_format": "b64_json",
             "image": {"type": "image_url", "url": source_url},
         }
-        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(result_data).decode()}]})
+        return httpx.Response(200, json={
+            "data": [{"b64_json": base64.b64encode(result_data).decode(), "quality": {"unknown": "ignored"}}],
+            "quality": "high",
+        })
 
     repo = GenerationJobRepository(library)
     job = repo.create_job(GenerationJobCreate(
@@ -356,6 +360,7 @@ def test_grok_provider_edits_one_data_url_image_with_quality_and_resolution(tmp_
     assert result.status == "succeeded"
     assert result.metadata["mode"] == "image_edit"
     assert result.metadata["input_image_count"] == 1
+    assert result.metadata["reported_quality"] == "high"
 
 
 def test_grok_provider_preserves_multi_image_edit_order(tmp_path):

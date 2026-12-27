@@ -40,6 +40,11 @@ _SENSITIVE_STRUCTURED_KEYS = {
     "providers",
 }
 
+# Compile the fixed policy once. Do not cache user-provided keys or values.
+_SENSITIVE_SEGMENT = re.compile(r"_(?:" + "|".join(sorted(_SENSITIVE_STRUCTURED_KEYS)) + r")_")
+_SENSITIVE_SUFFIXES = tuple(key.replace("_", "") for key in _SENSITIVE_STRUCTURED_KEYS)
+_NORMALIZED_KEY = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
+
 _SAFE_STRUCTURED_KEYS = {
     "auth_mode",
     "header_style",
@@ -85,6 +90,8 @@ _EMBEDDED_ASSIGNMENT_RE = re.compile(
 
 def _normalize_structured_key(key: object) -> tuple[str, str]:
     raw_key = str(key).strip()
+    if _NORMALIZED_KEY.fullmatch(raw_key):
+        return raw_key, raw_key.replace("_", "")
     raw_key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", raw_key)
     raw_key = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", raw_key)
     normalized_key = re.sub(r"[^a-z0-9]+", "_", raw_key.lower()).strip("_")
@@ -95,16 +102,15 @@ def normalize_structured_key(key: object) -> str:
     return _normalize_structured_key(key)[0]
 
 
-def _is_sensitive_structured_key(key: object) -> bool:
-    normalized_key, compact_key = _normalize_structured_key(key)
+def _is_sensitive_structured_key(normalized_key: str, compact_key: str) -> bool:
     if normalized_key in _SAFE_STRUCTURED_KEYS:
         return False
     if normalized_key in _SENSITIVE_STRUCTURED_KEYS:
         return True
-    padded_key = f"_{normalized_key}_"
-    if any(f"_{sensitive_key}_" in padded_key for sensitive_key in _SENSITIVE_STRUCTURED_KEYS):
+    if _SENSITIVE_SEGMENT.search(f"_{normalized_key}_"):
         return True
-    sensitive_compact_keys = {key.replace("_", "") for key in _SENSITIVE_STRUCTURED_KEYS}
+    if not compact_key.endswith(_WRAPPER_SUFFIXES):
+        return compact_key.endswith(_SENSITIVE_SUFFIXES)
     variants = {compact_key}
     changed = True
     while changed:
@@ -116,17 +122,18 @@ def _is_sensitive_structured_key(key: object) -> bool:
                     if stripped not in variants:
                         variants.add(stripped)
                         changed = True
-    return any(
-        variant == sensitive_key or variant.endswith(sensitive_key)
-        for variant in variants
-        for sensitive_key in sensitive_compact_keys
-    )
+    return any(variant.endswith(_SENSITIVE_SUFFIXES) for variant in variants)
 
 
 def contains_embedded_credential(value: str) -> bool:
     if any(pattern.search(value) for pattern in _EMBEDDED_CREDENTIAL_PATTERNS):
         return True
-    return any(_is_sensitive_structured_key(match.group(1)) for match in _EMBEDDED_ASSIGNMENT_RE.finditer(value))
+    if ":" not in value and "=" not in value:
+        return False
+    return any(
+        _is_sensitive_structured_key(*_normalize_structured_key(match.group(1)))
+        for match in _EMBEDDED_ASSIGNMENT_RE.finditer(value)
+    )
 
 
 def _sanitize_structured_value(value, *, redact_image_data: bool):
@@ -134,7 +141,7 @@ def _sanitize_structured_value(value, *, redact_image_data: bool):
         sanitized = {}
         for key, item in value.items():
             normalized_key, compact_key = _normalize_structured_key(key)
-            if _is_sensitive_structured_key(key):
+            if _is_sensitive_structured_key(normalized_key, compact_key):
                 continue
             if redact_image_data and (
                 normalized_key in {"data_url", "image_url"}

@@ -24,6 +24,8 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - name: Check tracked sample paths
+        run: python scripts/check-sample-distribution.py source
       - name: Classify changes and check documentation
         id: scope
         run: python scripts/ci-scope.py
@@ -89,7 +91,7 @@ jobs:
         run: python -m pytest -p no:cacheprovider -q tests/test_windows_installer.py tests/test_library_archives.py
       - name: Run native Windows installer smoke
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows-installer-smoke.ps1
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows-installer-smoke.ps1 -CheckUserPath
 
   macos-backup-restore:
     needs: changes

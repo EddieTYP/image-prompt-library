@@ -44,7 +44,7 @@ function Read-AppEnvironment {
     $allowedHosts = if ($env:IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS) { $env:IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS } elseif ($values["IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS"]) { $values["IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS"] } else { $null }
     $hostName = if ($env:BACKEND_HOST) { $env:BACKEND_HOST } elseif ($values["BACKEND_HOST"]) { $values["BACKEND_HOST"] } else { "127.0.0.1" }
     $portText = if ($env:BACKEND_PORT) { $env:BACKEND_PORT } elseif ($values["BACKEND_PORT"]) { $values["BACKEND_PORT"] } else { "8000" }
-    $backupDir = if ($env:BACKUP_DIR) { $env:BACKUP_DIR } elseif ($values["BACKUP_DIR"]) { $values["BACKUP_DIR"] } else { Join-Path $Context.Prefix "backups" }
+    $backupDir = if ($env:BACKUP_DIR) { $env:BACKUP_DIR } elseif ($values["BACKUP_DIR"]) { $values["BACKUP_DIR"] } else { "$($Context.Prefix).backups" }
     [pscustomobject]@{ LibraryPath = $libraryPath; AuthPath = $authPath; ConfigPath = $configPath; AllowedHosts = $allowedHosts; Host = $hostName; Port = [int]$portText; BackupDir = $backupDir }
 }
 
@@ -101,7 +101,8 @@ function Read-ServerRecord {
     $path = Join-Path $Context.RunDir "server.json"
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     try {
-        $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        # Legacy records are UTF-8 without a BOM. Windows PowerShell defaults to the local code page.
+        $record = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json
         if (-not $record -or $record -is [Array]) { throw "invalid structure" }
         foreach ($name in @("pid", "process_start_time_utc", "process_start_time_utc_ticks", "process_executable_path", "version", "app_root", "host", "port", "stdout_log", "stderr_log", "created_at")) {
             if (-not $record.PSObject.Properties[$name]) { throw "missing field" }
@@ -174,7 +175,8 @@ function Write-ServerRecordFileAtomically {
     $directory = Split-Path -Parent $Path
     $temporaryPath = Join-Path $directory ((Split-Path -Leaf $Path) + ".{0}.tmp" -f [Guid]::NewGuid().ToString("N"))
     try {
-        $encoding = New-Object Text.UTF8Encoding($false)
+        # Older controllers use Get-Content after rollback and need the UTF-8 BOM.
+        $encoding = New-Object Text.UTF8Encoding($true)
         [IO.File]::WriteAllText($temporaryPath, ($Record | ConvertTo-Json), $encoding)
         [IO.File]::Move($temporaryPath, $Path)
     } finally {
@@ -288,7 +290,7 @@ function Get-UninstallUserProfilePhysicalIdentity {
     return (Get-NormalizedTransactionPath -Path (Join-Path $parent ([IO.Path]::GetFileName($profile))))
 }
 
-function Enter-PrefixTransactionLock {
+function Get-PrefixTransactionName {
     param($Context)
     $bytes = [Text.Encoding]::UTF8.GetBytes((Get-PhysicalPathIdentity -Path $Context.Prefix).ToUpperInvariant())
     $sha256 = [Security.Cryptography.SHA256]::Create()
@@ -297,6 +299,12 @@ function Enter-PrefixTransactionLock {
     } finally {
         $sha256.Dispose()
     }
+    return $name
+}
+
+function Enter-PrefixTransactionLock {
+    param($Context)
+    $name = Get-PrefixTransactionName -Context $Context
     $mutex = New-Object Threading.Mutex($false, $name)
     try {
         if (-not $mutex.WaitOne([TimeSpan]::FromMinutes(2))) {
@@ -304,6 +312,17 @@ function Enter-PrefixTransactionLock {
         }
     } catch [Threading.AbandonedMutexException] {
     } catch {
+        $mutex.Dispose()
+        throw
+    }
+    try {
+        $marker = Join-Path $Context.Prefix 'app\update.active'
+        if ((Test-Path -LiteralPath $marker) -and (
+            -not $env:IMAGE_PROMPT_LIBRARY_UPDATE_OWNER -or
+            [IO.File]::ReadAllText($marker) -cne $env:IMAGE_PROMPT_LIBRARY_UPDATE_OWNER
+        )) { throw "Settings update in progress or interrupted. Check app/update.json before retrying." }
+    } catch {
+        $mutex.ReleaseMutex()
         $mutex.Dispose()
         throw
     }
@@ -507,25 +526,29 @@ function Get-ServerRuntimeData {
 }
 
 function Get-AppStatusData {
-    param($Context, $Environment, $Version)
+    param($Context, $Environment, $Version, [switch]$CheckDatabaseIntegrity)
     $runtime = Get-ServerRuntimeData $Context $Version
     $statusScript = @'
 import json, sqlite3, sys
 from pathlib import Path
 
 library = Path(sys.argv[1])
+check_integrity = sys.argv[2] == "1"
 payload = {"items": None, "database": "missing", "generation": "unavailable"}
 try:
     db = library / "db.sqlite"
     if db.exists():
-        try:
-            with sqlite3.connect(db) as conn:
+        # Older SQLite builds skip CHECK constraints on mode=ro connections.
+        mode = "rw" if check_integrity else "ro"
+        with sqlite3.connect(db.absolute().as_uri() + "?mode=" + mode, uri=True) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            if check_integrity and conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                payload["database"] = "error"
+            else:
                 payload["items"] = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-            payload["database"] = "ok"
-        except Exception:
-            payload["database"] = "unavailable"
+                payload["database"] = "ok"
 except Exception:
-    payload["database"] = "unavailable"
+    payload["database"] = "error" if check_integrity else "unavailable"
 try:
     from backend.services.openai_codex_native import CodexNativeAuthStore, configured_client_id
     if not configured_client_id():
@@ -543,7 +566,8 @@ print(json.dumps(payload))
     }
     $statusPayload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($statusScript))
     $statusLauncher = "import base64;exec(compile(base64.b64decode('$statusPayload'),'status','exec'))"
-    $output = & $Version.Python @("-c", $statusLauncher, $Environment.LibraryPath) 2>$null
+    $checkIntegrity = if ($CheckDatabaseIntegrity) { "1" } else { "0" }
+    $output = & $Version.Python @("-c", $statusLauncher, $Environment.LibraryPath, $checkIntegrity) 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $output) {
         return [pscustomobject]@{ Items = $null; Database = "unavailable"; Generation = "unavailable"; Runtime = $runtime.State; Record = $runtime.Record }
     }
@@ -596,14 +620,19 @@ function Show-Doctor {
     } catch { Write-Output ("  Library path: ERROR - " + $_.Exception.Message) }
 
     Write-Output "Database"
+    $databaseFailed = $false
     try {
         $environment = Read-AppEnvironment $Context
         $database = Join-Path $environment.LibraryPath "db.sqlite"
         if (-not $version) { Write-Output "  Database: UNAVAILABLE" }
         else {
-            $status = Get-AppStatusData -Context $Context -Environment $environment -Version $version
+            $status = Get-AppStatusData -Context $Context -Environment $environment -Version $version -CheckDatabaseIntegrity
             if ($status.Database -eq "missing") { Write-Output ("  Database: MISSING - " + $database) }
             elseif ($status.Database -eq "ok" -and $null -ne $status.Items) { Write-Output ("  Database: OK ({0} items)" -f $status.Items) }
+            elseif ($status.Database -eq "error") {
+                $databaseFailed = $true
+                Write-Output "  Database: ERROR - integrity check failed"
+            }
             else { Write-Output "  Database: UNAVAILABLE" }
         }
     } catch { Write-Output ("  Database: ERROR - " + $_.Exception.Message) }
@@ -669,10 +698,11 @@ function Show-Doctor {
 
     Write-Output "Next steps"
     Write-Output "  Run image-prompt-library status for a concise summary."
+    if ($databaseFailed) { exit 1 }
 }
 
 function Start-AppInternal {
-    param($Context, [string[]]$Arguments, $VersionOverride = $null)
+    param($Context, [string[]]$Arguments, $VersionOverride = $null, [switch]$InstallerUpgrade)
     $settings = Read-AppEnvironment -Context $Context
     $hostName = $settings.Host
     $portText = [string]$settings.Port
@@ -705,6 +735,7 @@ function Start-AppInternal {
             $ownedLease = Get-OwnedProcess $record
             if ($ownedLease) {
                 try {
+                    if ($env:IMAGE_PROMPT_LIBRARY_UPDATE_TRIAL) { throw "Another managed process is already running." }
                     if (-not (Test-ServerRecordMatchesVersion -Record $record -Version $version)) {
                         throw "The managed app process does not match the selected version, app root, and executable. Run image-prompt-library doctor."
                     }
@@ -741,6 +772,20 @@ function Start-AppInternal {
         $env:IMAGE_PROMPT_LIBRARY_ALLOWED_HOSTS = $settings.AllowedHosts
         $env:BACKEND_HOST = $hostName
         $env:BACKEND_PORT = [string]$port
+        $env:BACKUP_DIR = $settings.BackupDir
+        if ($InstallerUpgrade) {
+            Push-Location -LiteralPath $version.Root
+            try {
+                & $version.Python -E -B -X utf8 -m backend.services.windows_upgrade restart
+                $restartCode = $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
+            if ($restartCode -eq 0) {
+                Write-Output ("Image Prompt Library is running at " + (Get-AppUrl -HostName $hostName -Port $port))
+            }
+            exit $restartCode
+        }
         New-Item -ItemType Directory -Force -Path $Context.RunDir | Out-Null
         New-Item -ItemType Directory -Force -Path $Context.LogDir | Out-Null
         $outLog = Join-Path $Context.LogDir "app.out.log"
@@ -750,11 +795,23 @@ function Start-AppInternal {
         if (Test-Path -LiteralPath $outLog) { Move-Item -LiteralPath $outLog -Destination $previousOut -Force }
         if (Test-Path -LiteralPath $errLog) { Move-Item -LiteralPath $errLog -Destination $previousErr -Force }
 
-        $arguments = @("-m", "uvicorn", "backend.main:app", "--host", $hostName, "--port", [string]$port)
+        $arguments = if (Test-Path -LiteralPath (Join-Path $version.Root "backend\update_runner.py") -PathType Leaf) {
+            @("-m", "backend.update_runner", "serve")
+        } else {
+            @("-m", "uvicorn", "backend.main:app", "--host", $hostName, "--port", [string]$port)
+        }
         $process = $null
         $processLease = $null
         $record = $null
+        $priorApiGate = $env:IMAGE_PROMPT_LIBRARY_API_GATE
+        $priorStartId = $env:IMAGE_PROMPT_LIBRARY_START_ID
+        $priorTransactionName = $env:IMAGE_PROMPT_LIBRARY_TRANSACTION_NAME
         try {
+            $env:IMAGE_PROMPT_LIBRARY_TRANSACTION_NAME = Get-PrefixTransactionName -Context $Context
+            $env:IMAGE_PROMPT_LIBRARY_START_ID = [Guid]::NewGuid().ToString("N")
+            $migrationMarker = Join-Path $Context.AppDir (".migrating-" + $env:IMAGE_PROMPT_LIBRARY_START_ID)
+            $env:IMAGE_PROMPT_LIBRARY_API_GATE = Join-Path $Context.RunDir "image-api.lock"
+            [IO.File]::Open($env:IMAGE_PROMPT_LIBRARY_API_GATE, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite).Dispose()
             $process = Start-Process -FilePath $version.Python -ArgumentList $arguments -WorkingDirectory $version.Root -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
             $processLease = New-ProcessLease -Process $process
             $executablePath = [IO.Path]::GetFullPath($version.Python)
@@ -770,12 +827,14 @@ function Start-AppInternal {
                 app_root = $version.Root
                 host = $hostName
                 port = $port
+                update_trial = $env:IMAGE_PROMPT_LIBRARY_UPDATE_TRIAL
                 stdout_log = $outLog
                 stderr_log = $errLog
                 created_at = [DateTime]::UtcNow.ToString("o")
             }
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
-            while ([DateTime]::UtcNow -lt $deadline) {
+            $migrationDeadline = [DateTime]::UtcNow.AddMinutes(30)
+            while ([DateTime]::UtcNow -lt $deadline -and [DateTime]::UtcNow -lt $migrationDeadline) {
                 if (Test-AppHealth -HostName $hostName -Port $port -ExpectedVersion $version.Version) {
                     if (-not (Test-ProcessIdentity -Process $processLease.Process -Record $record)) {
                         throw "The launched app process identity changed before publication."
@@ -790,6 +849,9 @@ function Start-AppInternal {
                     return
                 }
                 if (Test-ProcessExited -Process $processLease.Process) { break }
+                # An older installer may have selected this version without
+                # backing up first. Keep the normal timeout for all other starts.
+                if ([IO.File]::Exists($migrationMarker)) { $deadline = [DateTime]::UtcNow.AddSeconds(30) }
                 Start-Sleep -Milliseconds 250
             }
             throw "The app did not become healthy. $(Get-StartFailureLogMessage -Context $Context)"
@@ -821,8 +883,18 @@ function Start-AppInternal {
                     throw "$failure Cleanup could not confirm exit; ownership evidence was retained at $recoveryPath."
                 }
             }
+            # Report a failed trial separately only after confirming its exact
+            # process has exited. A missing runtime record alone is not proof.
+            if ($InstallerUpgrade -eq $false -and $env:IMAGE_PROMPT_LIBRARY_UPDATE_TRIAL -and
+                $processLease -and (Test-ProcessExited -Process $processLease.Process)) {
+                [Console]::Error.WriteLine($failure)
+                exit 18
+            }
             throw $failure
         } finally {
+            $env:IMAGE_PROMPT_LIBRARY_START_ID = $priorStartId
+            $env:IMAGE_PROMPT_LIBRARY_TRANSACTION_NAME = $priorTransactionName
+            $env:IMAGE_PROMPT_LIBRARY_API_GATE = $priorApiGate
             if ($processLease) { Close-ProcessLease -Lease $processLease }
             elseif ($process) { $process.Dispose() }
         }
@@ -841,6 +913,10 @@ function Start-App {
 function Stop-AppInternal {
     param($Context)
     $record = Read-ServerRecord $Context
+        if ($env:IMAGE_PROMPT_LIBRARY_STOP_TRIAL -and (
+            -not $record -or -not $record.PSObject.Properties["update_trial"] -or
+            $record.update_trial -cne $env:IMAGE_PROMPT_LIBRARY_STOP_TRIAL
+        )) { throw "The runtime no longer belongs to this update." }
         if (-not $record) {
             Write-Output "Image Prompt Library is already stopped."
             return
@@ -858,12 +934,23 @@ function Stop-AppInternal {
             Write-Output "Image Prompt Library is stopped."
             return
         }
+        $apiGate = $null
         try {
+            # A queued or running OpenAI API worker owns a shared handle.
+            # Keep the exclusive handle through process exit to also close
+            # the race with submissions that arrive after this check.
+            try {
+                $gatePath = Join-Path $Context.RunDir "image-api.lock"
+                $apiGate = [IO.File]::Open($gatePath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            } catch [IO.IOException] {
+                throw "Cannot stop safely. Wait for OpenAI API requests to finish, then try again. The app is still running."
+            }
             if (-not (Stop-VerifiedProcess -Lease $lease)) { throw "The app process did not stop; the runtime record was retained." }
             if (-not (Remove-ServerRecordIfMatches -Context $Context -ExpectedRecord $record)) {
                 throw "The app stopped, but its runtime record changed and was retained."
             }
         } finally {
+            if ($apiGate) { $apiGate.Dispose() }
             Close-ProcessLease -Lease $lease
         }
         Write-Output "Image Prompt Library is stopped."
@@ -919,17 +1006,28 @@ function Get-VersionPointerState {
 function Restore-VersionPointerState {
     param($Context, $State)
     $errors = New-Object Collections.Generic.List[string]
-    try {
-        Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "current-version") -Value $State.Current
-    } catch {
-        $errors.Add("current-version: $($_.Exception.Message)")
+    # A write can fail after replacing the file. Retry only a mismatched
+    # pointer once, while the prefix lock is held, then check both on disk.
+    $actual = $null
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        if (-not $actual -or $actual.Current -cne $State.Current) {
+            try {
+                Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "current-version") -Value $State.Current
+            } catch {
+                $errors.Add("current-version: $($_.Exception.Message)")
+            }
+        }
+        if (-not $actual -or $actual.Previous -cne $State.Previous) {
+            try {
+                Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "previous-version") -Value $State.Previous
+            } catch {
+                $errors.Add("previous-version: $($_.Exception.Message)")
+            }
+        }
+        $actual = Get-VersionPointerState -Context $Context
+        if ($actual.Current -ceq $State.Current -and $actual.Previous -ceq $State.Previous) { return }
     }
-    try {
-        Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "previous-version") -Value $State.Previous
-    } catch {
-        $errors.Add("previous-version: $($_.Exception.Message)")
-    }
-    if ($errors.Count) { throw "Pointer restoration failed: $($errors -join '; ')" }
+    throw "Pointer restoration failed: the selected versions could not be confirmed. $($errors -join '; ')"
 }
 
 function Restore-VersionSwitch {
@@ -941,7 +1039,7 @@ function Restore-VersionSwitch {
     } catch {
         $errors.Add($_.Exception.Message)
     }
-    if ($Runtime.running) {
+    if ($Runtime.running -and -not $errors.Count) {
         try {
             foreach ($line in @(Start-AppInternal -Context $Context -Arguments $RestartArguments -VersionOverride $OldVersion 2>&1)) { $output.Add($line) }
         } catch {
@@ -959,12 +1057,30 @@ function Switch-VersionTransactional {
         throw "The previous version pointer is invalid."
     }
     $target = Get-ValidatedInstalledVersion -Context $Context -Version $TargetVersion -Label "Previous"
+    $receiptMigration = "backend\migrations\013_item_write_receipts.sql"
+    if ((Test-Path -LiteralPath (Join-Path $current.Root $receiptMigration) -PathType Leaf) -and
+        -not (Test-Path -LiteralPath (Join-Path $target.Root $receiptMigration) -PathType Leaf)) {
+        $settings = Read-AppEnvironment -Context $Context
+        $library = [IO.Path]::GetFullPath($settings.LibraryPath)
+        Push-Location -LiteralPath $current.Root
+        try {
+            & $current.Python -E -B -X utf8 -m backend.services.windows_upgrade check-rollback $library
+            if ($LASTEXITCODE -ne 0) {
+                throw "Rollback stopped. The older app cannot back up a Library upgraded to schema 013. Preserve the upgraded Library separately and use your pre-upgrade backup for full recovery."
+            }
+        } finally {
+            Pop-Location
+        }
+    }
     $runtime = Get-OwnedRuntimeState -Context $Context -Version $current
     $restartArgs = @("--host", $runtime.host, "--port", [string]$runtime.port, "--no-browser")
     if ($runtime.running) { Stop-AppInternal -Context $Context }
     try {
         Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "current-version") -Value $TargetVersion
-        Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "previous-version") -Value $current.Version
+        $nextPrevious = if ($env:IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM) {
+            [string]$env:IMAGE_PROMPT_LIBRARY_ROLLBACK_PREVIOUS
+        } else { $current.Version }
+        Write-VersionPointerAtomic -Path (Join-Path $Context.AppDir "previous-version") -Value $nextPrevious
     } catch {
         $pointerFailure = $_.Exception.Message
         $recovery = Restore-VersionSwitch -Context $Context -PointerState $pointerState -Runtime $runtime -OldVersion $current -RestartArguments $restartArgs
@@ -996,6 +1112,11 @@ function Rollback-App {
         if (-not (Test-Path -LiteralPath $pointer -PathType Leaf)) { throw "No previous version is available for rollback." }
         $previous = (Get-Content -LiteralPath $pointer -Raw).Trim()
         if (-not $previous) { throw "No previous version is available for rollback." }
+        if ($env:IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM -and (
+            (Get-CurrentVersion $Context).Version -ne $env:IMAGE_PROMPT_LIBRARY_ROLLBACK_FROM -or
+            $previous -ne $env:IMAGE_PROMPT_LIBRARY_ROLLBACK_TO -or
+            (Get-OwnedRuntimeState -Context $Context -Version (Get-CurrentVersion $Context)).running
+        )) { throw "The installation changed before recovery." }
         Switch-VersionTransactional -Context $Context -TargetVersion $previous
     } finally {
         Exit-PrefixTransactionLock -Mutex $transactionLock
@@ -1023,7 +1144,9 @@ function Update-App {
     if ($env:IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL) {
         $installParameters.ReleaseBaseUrl = $env:IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL
     }
-    $installArguments = @("-Version", $installParameters.Version, "-Prefix", $installParameters.Prefix, "-LibraryPath", $installParameters.LibraryPath)
+    # Updates reuse the existing bin directory. Keep the user's PATH choice intact.
+    $installArguments = @("-Version", $installParameters.Version, "-Prefix", $installParameters.Prefix, "-LibraryPath", $installParameters.LibraryPath, "-SkipPath")
+    if ($env:IMAGE_PROMPT_LIBRARY_UPDATE_FROM) { $installArguments += "-NoStart" }
     if (Test-Path -LiteralPath $current.Python -PathType Leaf) { $installArguments += @("-PythonExe", $current.Python) }
     if ($installParameters.ContainsKey("ReleaseBaseUrl")) { $installArguments += @("-ReleaseBaseUrl", $installParameters.ReleaseBaseUrl) }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer @installArguments
@@ -1032,21 +1155,22 @@ function Update-App {
 
 function Install-SampleData {
     param($Context, [string[]]$Arguments)
+    $updateOnly = @($Arguments).Count -gt 0 -and $Arguments[-1] -eq "--update"
+    if ($updateOnly) { $Arguments = @($Arguments | Select-Object -First ($Arguments.Count - 1)) }
     if (@($Arguments).Count -lt 1 -or @($Arguments).Count -gt 2 -or -not $Arguments[0]) {
-        throw "Sample-data requires <en|zh_hans|zh_hant> and accepts optional [gpt-image-2-skill|awesome-gpt-image-2]."
+        throw "Sample-data requires <en|zh_hans|zh_hant> and accepts optional [gpt-image-2-skill|awesome-gpt-image-2] [--update]."
     }
     $language = $Arguments[0]
     $package = if (@($Arguments).Count -eq 2) { $Arguments[1] } else { "gpt-image-2-skill" }
     if ($language -notin @("en", "zh_hans", "zh_hant")) { throw "Unsupported sample language: $language" }
     if ($package -notin @("gpt-image-2-skill", "awesome-gpt-image-2")) { throw "Unsupported sample package: $package" }
-    if ($package -eq "awesome-gpt-image-2" -and $language -ne "zh_hant") {
-        throw "awesome-gpt-image-2 sample package currently ships zh_hant manifests only"
-    }
     $current = Get-CurrentVersion $Context
     $installer = Join-Path $current.Root "scripts\install-sample-data.ps1"
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "The current Image Prompt Library version is incomplete." }
     $environment = Read-AppEnvironment -Context $Context
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Language $language -Package $package -AppRoot $current.Root -LibraryPath $environment.LibraryPath
+    $options = @()
+    if ($updateOnly) { $options += "-UpdateOnly" }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Language $language -Package $package -AppRoot $current.Root -LibraryPath $environment.LibraryPath @options
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -1385,6 +1509,76 @@ function Invoke-DeferredPrefixRemoval {
     }
 }
 
+function Test-CachedRelease {
+    param([IO.FileInfo]$File, [string]$Prefix, [IO.Stream]$Stream)
+    $version = $File.Directory.Name
+    if ($File.Name -ne "image-prompt-library-$version.tar.gz" -or
+        $File.Directory.Parent.FullName -ne (Join-Path $Prefix "app\downloads")) { return $false }
+    # A portable backup starts with manifest.json. A matching checksum alone
+    # does not distinguish it from a downloaded release.
+    try {
+        $Stream.Position = 0
+        $header = [byte[]]::new(16)
+        $gzip = [IO.Compression.GZipStream]::new($Stream, [IO.Compression.CompressionMode]::Decompress, $true)
+        try {
+            $count = $gzip.Read($header, 0, $header.Length)
+            if ($count -lt 8 -or [Text.Encoding]::ASCII.GetString($header).Split([char]0)[0] -notin @("VERSION", "LICENSE")) {
+                return $false
+            }
+        } finally { $gzip.Dispose() }
+        $checksum = [IO.FileInfo]::new("$($File.FullName).sha256")
+        if (-not $checksum.Exists -or $checksum.Length -gt 4096 -or
+            ($checksum.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $Stream.Position = 0
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = [BitConverter]::ToString($sha256.ComputeHash($Stream)).Replace("-", "")
+            return ([IO.File]::ReadAllText($checksum.FullName) -split '\s+')[0] -eq $hash
+        } finally { $sha256.Dispose() }
+    } catch { return $false }
+}
+
+function Assert-NoInstalledBackups {
+    param([string]$Prefix, [string]$BackupDir, [string]$Root)
+    $legacy = Join-Path $Prefix "backups"
+    $configured = Get-NormalizedUninstallPath -Path $BackupDir
+    $nested = $configured -ne $Root -and (Test-UninstallPathWithinOrEqual -Path $configured -Parent $Root)
+    $directories = [Collections.Generic.Stack[string]]::new()
+    $directories.Push($Root)
+    while ($directories.Count) {
+        $folder = $directories.Pop()
+        $protected = (Test-UninstallPathWithinOrEqual -Path $folder -Parent $legacy) -or
+            ($nested -and (Test-UninstallPathWithinOrEqual -Path $folder -Parent $configured))
+        foreach ($entry in [IO.DirectoryInfo]::new($folder).GetFileSystemInfos()) {
+            $path = $entry.FullName
+            $reason = "Possible backup"
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                if (-not $protected -and $path -ne $legacy -and $path -ne $configured) { continue }
+            } elseif ($entry.Attributes -band [IO.FileAttributes]::Directory) {
+                $directories.Push($path)
+                continue
+            } elseif ($entry.Name -eq ".image-prompt-library-backup-output.lock" -and $entry.Length -le 1) {
+                continue
+            } elseif (-not $protected) {
+                # --output accepts arbitrary names. Read just the gzip signature
+                # even for copied archives without a sidecar or extension.
+                $named = $entry.Name -match '\.(tar\.gz|tgz)$'
+                if (-not $named -and $entry.Length -lt 2) { continue }
+                $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+                $stream = $entry.Open([IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+                try {
+                    if (-not $named -and ($stream.ReadByte() -ne 31 -or $stream.ReadByte() -ne 139)) { continue }
+                    if ($Root -eq $Prefix -and (Test-CachedRelease -File $entry -Prefix $Prefix -Stream $stream)) { continue }
+                } finally { $stream.Dispose() }
+                if ($folder.StartsWith((Join-Path $Prefix "app\downloads\"), [StringComparison]::OrdinalIgnoreCase)) {
+                    $reason = "Unverified download or possible backup"
+                }
+            }
+            throw "$reason found at $path. Move and verify backups outside the installation and library before uninstalling."
+        }
+    }
+}
+
 function Invoke-UninstallInternal {
     param($Context, [string[]]$Arguments)
     $options = Get-UninstallOptions -Arguments $Arguments
@@ -1392,6 +1586,10 @@ function Invoke-UninstallInternal {
     $environment = Read-AppEnvironment -Context $Context
     Assert-UninstallTargetNotReparse -Path $environment.LibraryPath -Name "Private library" | Out-Null
     $targets = Assert-UninstallTargets -Context $Context -Environment $environment
+    Assert-NoInstalledBackups -Root $targets.Prefix -Prefix $targets.Prefix -BackupDir $environment.BackupDir
+    if ($options.DeleteLibrary -and [IO.Directory]::Exists($targets.Library)) {
+        Assert-NoInstalledBackups -Root $targets.Library -Prefix $targets.Prefix -BackupDir $environment.BackupDir
+    }
     $workingDirectory = Get-UninstallWorkingDirectory -Targets $targets
     if ($options.DeleteLibrary -and -not $options.Yes) {
         $confirmation = Read-Host "Type DELETE to remove the private library"
@@ -1465,6 +1663,8 @@ function Invoke-LibraryArchive {
     $oldAuth = $env:IMAGE_PROMPT_LIBRARY_AUTH_PATH
     $oldConfig = $env:IMAGE_PROMPT_LIBRARY_CONFIG_PATH
     $oldBackup = $env:BACKUP_DIR
+    $oldPrefix = $env:IMAGE_PROMPT_LIBRARY_PREFIX
+    $oldArchiveCwd = $env:_IPL_ARCHIVE_CWD
     $locationPushed = $false
     try {
         $version = Get-CurrentVersion -Context $Context
@@ -1475,8 +1675,10 @@ function Invoke-LibraryArchive {
         $settings = Read-AppEnvironment -Context $Context
         $env:IMAGE_PROMPT_LIBRARY_PATH = [IO.Path]::GetFullPath($settings.LibraryPath)
         $env:BACKUP_DIR = [IO.Path]::GetFullPath($settings.BackupDir)
+        $env:IMAGE_PROMPT_LIBRARY_PREFIX = $Context.Prefix
         if ($settings.AuthPath) { $env:IMAGE_PROMPT_LIBRARY_AUTH_PATH = $settings.AuthPath }
         if ($settings.ConfigPath) { $env:IMAGE_PROMPT_LIBRARY_CONFIG_PATH = $settings.ConfigPath }
+        $env:_IPL_ARCHIVE_CWD = $PWD.ProviderPath
         Push-Location -LiteralPath $version.Root
         $locationPushed = $true
         & $version.Python $helper $Operation @Arguments
@@ -1486,6 +1688,8 @@ function Invoke-LibraryArchive {
         if ($null -eq $oldLibrary) { Remove-Item Env:IMAGE_PROMPT_LIBRARY_PATH -ErrorAction SilentlyContinue } else { $env:IMAGE_PROMPT_LIBRARY_PATH = $oldLibrary }
         if ($null -eq $oldAuth) { Remove-Item Env:IMAGE_PROMPT_LIBRARY_AUTH_PATH -ErrorAction SilentlyContinue } else { $env:IMAGE_PROMPT_LIBRARY_AUTH_PATH = $oldAuth }
         if ($null -eq $oldConfig) { Remove-Item Env:IMAGE_PROMPT_LIBRARY_CONFIG_PATH -ErrorAction SilentlyContinue } else { $env:IMAGE_PROMPT_LIBRARY_CONFIG_PATH = $oldConfig }
+        $env:IMAGE_PROMPT_LIBRARY_PREFIX = $oldPrefix
+        $env:_IPL_ARCHIVE_CWD = $oldArchiveCwd
         if ($null -eq $oldBackup) { Remove-Item Env:BACKUP_DIR -ErrorAction SilentlyContinue } else { $env:BACKUP_DIR = $oldBackup }
         Exit-PrefixTransactionLock -Mutex $transactionLock
     }
@@ -1520,7 +1724,19 @@ try {
             if (@($rest).Count) { throw "Rollback does not accept arguments." }
             Rollback-App -Context $context
         }
-        "internal-start" { Start-AppInternal -Context $context -Arguments $rest }
+        "internal-upgrade-start" { Start-AppInternal -Context $context -Arguments $rest -InstallerUpgrade }
+        "internal-start" {
+            # v0.12.0's installed updater rolls back the pointer on any launch
+            # failure but cannot roll back data. Finish installing while stopped.
+            $pointers = Get-VersionPointerState -Context $context
+            if (-not $env:IMAGE_PROMPT_LIBRARY_UPDATE_TRIAL -and $pointers.Previous -eq "v0.12.0" -and
+                $pointers.Current -ne $pointers.Previous -and
+                (Test-Path -LiteralPath (Join-Path (Get-CurrentVersion $context).Root "backend\migrations\013_item_write_receipts.sql") -PathType Leaf)) {
+                Write-Output "Installed while stopped. Run image-prompt-library start on the host to back up and upgrade the library."
+            } else {
+                Start-AppInternal -Context $context -Arguments $rest
+            }
+        }
         "internal-stop" { Stop-AppInternal -Context $context }
         "internal-delete-prefix" { Invoke-DeferredPrefixRemoval -Context $context -Arguments $rest }
         "internal-owned-runtime" {

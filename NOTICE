@@ -1,8 +1,13 @@
 Image Prompt Library
 Copyright (C) 2026 Edward Tsoi
 
-The core application code is licensed under AGPL-3.0-or-later. See LICENSE for the full license text.
+The application code in this version is under the MIT License. See LICENSE.
+For earlier releases, see the license distributed with each version.
 
-Commercial licenses are available from the copyright holder for organizations that need terms outside the AGPL.
+Sample data and third-party assets are licensed separately. See
+sample-data/ATTRIBUTION.md for upstream notices, credits and changes.
+The app license grants no rights to individual images, prompts or screenshots.
+Users retain their rights to their own libraries.
 
-Sample data and third-party assets are licensed separately and retain their original attribution/license terms.
+The web build includes dependency notices in NOTICE.txt and font licenses
+in fonts/OFL.txt. The full sample preview includes demo-data/credits.txt.

@@ -1,24 +1,31 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowRight, Check, Copy, Download, ExternalLink, Heart, Maximize2, MoreHorizontal, Pencil, Plus, Trash2, WandSparkles, X } from 'lucide-react';
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { Archive, ArchiveRestore, ArrowRight, ChevronLeft, ChevronRight, ImagePlus, Check, Copy, Download, ExternalLink, Heart, Maximize2, MoreHorizontal, Pencil, Plus, Trash2, WandSparkles, X } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
-import { focusFirstAvailable } from '../hooks/useModalFocus';
+import { newRequestId } from '../utils/generationSubmission';
+import { focusFirstAvailable, shouldRestoreFocus } from '../hooks/useModalFocus';
 import type { ClusterRecord, GenerationDraftContext, ImageRecord, ItemDetail, PromptRecord, TagRecord, UiLanguage } from '../types';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { localizedDemoTitle } from '../utils/demoTitles';
 import { downloadFileName, imageDisplayPath, imageHeroPath, imageOriginalPath, imageThumbnailPath, selectPrimaryImage } from '../utils/images';
 import type { Translator } from '../utils/i18n';
-import { PROMPT_LANGUAGE_LABELS, resolveOriginalPrompt, resolvePromptText, type PromptCopyLanguage, type PromptLanguage } from '../utils/prompts';
+import { dirtyItemEdits, editTags, itemCreateFromEdits, itemPromptText, resolveItemEdits, saveItemEdits, type ItemEditConflict, type ItemEdits } from '../utils/itemEdits';
+import ItemEditConflictPanel from './ItemEditConflictPanel';
+import { GenerationDetails } from './GenerationQuality';
+import { PROMPT_LANGUAGE_LABELS, resolveOriginalPrompt, resolvePromptText, type PromptCopyLanguage } from '../utils/prompts';
 
 const LANG_LABELS: Record<string, string> = {
   ...PROMPT_LANGUAGE_LABELS,
-  en: 'ENG',
+  en: 'ENG', ja: '日本語', es: 'ES', ko: '한국어',
 };
-const promptDisplayOrder = ['en', 'zh_hant', 'zh_hans'];
+const standardLanguages = ['en', 'zh_hant', 'zh_hans'];
 const imageEditIcon = <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 9V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4M3 16l5-5 3 3" /><path d="m12 21 1-4 6-6 3 3-6 6-4 1Zm5-8 3 3" /></svg>;
 const imageGenerateIcon = <WandSparkles size={20} strokeWidth={1.75} aria-hidden="true" />;
 const FOCUSABLE_SELECTOR = 'a[href],button:not(:disabled),textarea:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex]:not([tabindex="-1"])';
 
 function getImageIdentity(image: ImageRecord) {
+  // Separate jobs can share the same stored file, but carry different settings.
+  if (image.generation_job_id) return image.id;
   return image.thumb_path || image.preview_path || image.original_path || image.id;
 }
 
@@ -39,6 +46,7 @@ function isReferenceImage(image?: ImageRecord) {
 function generationProviderLabel(provider?: string | null) {
   if (!provider || provider === 'manual_upload') return '';
   if (provider === 'openai_codex_oauth_native') return 'ChatGPT / Codex';
+  if (provider === 'openai_images_api') return 'OpenAI API';
   if (provider === 'xai' || provider === 'xai_grok_oauth') return 'Grok';
   return provider.replace(/[_-]+/g, ' ').replace(/\b\w/g, character => character.toUpperCase());
 }
@@ -53,7 +61,7 @@ function generationSourceLabel(image?: ImageRecord) {
 function resolvePromptRecord<T extends { language: string; text: string }>(
   prompts: T[],
   selectedLanguage: string,
-  preferredLanguage: PromptLanguage,
+  preferredLanguage: string,
 ): T | undefined {
   const usable = prompts.filter(prompt => prompt.text.trim().length > 0);
   return usable.find(prompt => prompt.language === selectedLanguage)
@@ -63,13 +71,47 @@ function resolvePromptRecord<T extends { language: string; text: string }>(
 }
 
 
-function resolveInitialPromptLanguage(prompts: PromptRecord[], preferredLanguage: PromptCopyLanguage): PromptLanguage {
+function resolveInitialPromptLanguage(prompts: PromptRecord[], preferredLanguage: PromptCopyLanguage): string {
   if (preferredLanguage === 'origin') {
     const originalLanguage = resolveOriginalPrompt(prompts)?.language;
-    if (originalLanguage === 'en' || originalLanguage === 'zh_hant' || originalLanguage === 'zh_hans') return originalLanguage;
-    return 'en';
+    return originalLanguage || 'en';
   }
   return preferredLanguage;
+}
+
+type InlineFields = NonNullable<ItemEdits['fields']>;
+type InlineDirtyChange = (key: string, draft: string | undefined) => void;
+type InlineSaveIssue = Extract<Awaited<ReturnType<typeof saveItemEdits>>, { status: 'conflict' | 'deleted' }>;
+type PendingInlineSave = { base: ItemDetail; edits: ItemEdits; issue: InlineSaveIssue; finish: (saved: boolean) => void };
+
+function useInlineEditor(value: string, onCommit: (value: string) => Promise<boolean>, onDirtyChange: InlineDirtyChange, busy: boolean, t: Translator) {
+  const key = useId();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const baseline = useRef({ value, onCommit });
+  useUnsavedChanges(editing && draft !== baseline.current.value);
+  const start = () => {
+    if (busy) return;
+    baseline.current = { value, onCommit };
+    setDraft(value);
+    setEditing(true);
+  };
+  const change = (next: string) => {
+    onDirtyChange(key, next !== baseline.current.value ? next : undefined);
+    setDraft(next);
+  };
+  const finish = () => {
+    onDirtyChange(key, undefined);
+    setEditing(false);
+  };
+  const confirm = async () => {
+    if (!busy && await baseline.current.onCommit(draft)) finish();
+  };
+  const cancel = () => {
+    if (busy || (draft !== baseline.current.value && !window.confirm(t('itemEditDiscardDraft')))) return;
+    finish();
+  };
+  return { editing, draft, start, change, confirm, cancel };
 }
 
 function InlineEditableField({
@@ -79,6 +121,7 @@ function InlineEditableField({
   placeholder,
   inputList,
   onCommit,
+  onDirtyChange,
   editable = true,
   busy = false,
   children,
@@ -89,15 +132,12 @@ function InlineEditableField({
   placeholder?: string;
   inputList?: string;
   onCommit: (value: string) => Promise<boolean>;
+  onDirtyChange: InlineDirtyChange;
   editable?: boolean;
   busy?: boolean;
   children?: ReactNode;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
-  const confirm = async () => { if (!busy && await onCommit(draft)) setEditing(false); };
-  const cancel = () => { if (busy) return; setDraft(value); setEditing(false); };
+  const { editing, draft, start, change, confirm, cancel } = useInlineEditor(value, onCommit, onDirtyChange, busy, t);
   if (editing && editable) {
     return (
       <span className={`inline-editable ${className} is-editing`}>
@@ -107,8 +147,9 @@ function InlineEditableField({
           placeholder={placeholder}
           list={inputList}
           autoFocus
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => change(event.target.value)}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
             if (event.key === 'Enter') confirm();
             if (event.key === 'Escape') cancel();
           }}
@@ -125,7 +166,7 @@ function InlineEditableField({
     return <span className={`inline-editable ${className} is-read-only`}>{value || placeholder}</span>;
   }
   return (
-    <span className={`inline-editable ${className}`} onDoubleClick={() => setEditing(true)} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter') setEditing(true); }}>
+    <span className={`inline-editable ${className}`} onDoubleClick={start} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter') start(); }}>
       {value || placeholder}
     </span>
   );
@@ -137,6 +178,7 @@ function InlineEditableTextArea({
   value,
   placeholder,
   onCommit,
+  onDirtyChange,
   editable = true,
   busy = false,
 }: {
@@ -145,14 +187,11 @@ function InlineEditableTextArea({
   value: string;
   placeholder?: string;
   onCommit: (value: string) => Promise<boolean>;
+  onDirtyChange: InlineDirtyChange;
   editable?: boolean;
   busy?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
-  const confirm = async () => { if (!busy && await onCommit(draft)) setEditing(false); };
-  const cancel = () => { if (busy) return; setDraft(value); setEditing(false); };
+  const { editing, draft, start, change, confirm, cancel } = useInlineEditor(value, onCommit, onDirtyChange, busy, t);
   if (editing && editable) {
     return (
       <div className={`inline-editable ${className} is-editing`}>
@@ -161,8 +200,9 @@ function InlineEditableTextArea({
           disabled={busy}
           placeholder={placeholder}
           autoFocus
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => change(event.target.value)}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') confirm();
             if (event.key === 'Escape') cancel();
           }}
@@ -178,14 +218,28 @@ function InlineEditableTextArea({
     return <div className={`inline-editable ${className} is-read-only ${value ? '' : 'notes-empty'}`}>{value ? <p>{value}</p> : <span className="add-note-affordance">{placeholder}</span>}</div>;
   }
   return (
-    <div className={`inline-editable ${className} ${value ? '' : 'notes-empty'}`} onDoubleClick={() => setEditing(true)} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter') setEditing(true); }}>
+    <div className={`inline-editable ${className} ${value ? '' : 'notes-empty'}`} onDoubleClick={start} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter') start(); }}>
       {value ? <p>{value}</p> : <span className="add-note-affordance">{placeholder}</span>}
     </div>
   );
 }
 
+function releasePreview(image: HTMLImageElement | null) {
+  // A detached image without a src retains a fallback subtree in Chromium.
+  // Switch only pending transfers to an empty local image and let other
+  // consumers (including the visible hero) keep their original request.
+  if (image && !image.complete) image.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E';
+}
+
+function saveDataEnabled() {
+  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+}
+
 export default function ItemDetailModal({
   id,
+  coverPreview,
+  initialImageId,
+  initialPromptLanguage,
   t,
   uiLanguage,
   preferredLanguage,
@@ -197,6 +251,8 @@ export default function ItemDetailModal({
   onChanged,
   onDelete,
   onOpenItem,
+  position,
+  onEditImage,
   onGenerate,
   onGenerationHistory,
   showMutations = true,
@@ -204,6 +260,9 @@ export default function ItemDetailModal({
   canGenerate = false,
 }: {
   id?: string;
+  coverPreview?: ImageRecord;
+  initialImageId?: string;
+  initialPromptLanguage?: PromptCopyLanguage;
   t: Translator;
   uiLanguage: UiLanguage;
   preferredLanguage: PromptCopyLanguage;
@@ -215,8 +274,10 @@ export default function ItemDetailModal({
   onChanged: () => void;
   onDelete?: (item: ItemDetail) => void | Promise<void>;
   onOpenItem?: (id: string) => void;
+  position?: { previous?: string; next?: string; index: number; total: number };
+  onEditImage: (item: ItemDetail, image: ImageRecord, language: string) => void;
   onGenerate: (item: ItemDetail, draft: GenerationDraftContext) => void;
-  onGenerationHistory: (item: ItemDetail, jobId: string) => void;
+  onGenerationHistory: (item: ItemDetail, jobId: string, imageId: string | undefined, language: string) => void;
   showMutations?: boolean;
   showManagementActions?: boolean;
   canGenerate?: boolean;
@@ -225,20 +286,32 @@ export default function ItemDetailModal({
   const [item, setItem] = useState<ItemDetail>();
   const [loadError, setLoadError] = useState<string>();
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [lang, setLang] = useState<string>(preferredLanguage);
+  const [lang, setLang] = useState<string>(initialPromptLanguage ?? preferredLanguage);
+  const [titleScrolled, setTitleScrolled] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [addingTag, setAddingTag] = useState(false);
   const [inlineMutationBusy, setInlineMutationBusy] = useState(false);
   const [inlineMutationError, setInlineMutationError] = useState<string>();
   const inlineMutationBusyRef = useRef(false);
+  const inlineDirtyFields = useRef(new Map<string, InlineFields>());
+  const [pendingInlineSave, setPendingInlineSave] = useState<PendingInlineSave>();
+  const recoveryRequestId = useRef<string>(undefined);
+  const pendingInlineSaveRef = useRef<PendingInlineSave>(undefined);
+  const inlineLocked = inlineMutationBusy || Boolean(pendingInlineSave);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [tagQuery, setTagQuery] = useState('');
   const [editingPromptLanguage, setEditingPromptLanguage] = useState<string>();
   const [promptDraft, setPromptDraft] = useState('');
-  const [selectedImageId, setSelectedImageId] = useState<string>();
-  const [isClosing, setIsClosing] = useState(false);
+  const promptEditBase = useRef<ItemDetail>(undefined);
+  const [selectedImageId, setSelectedImageId] = useState(initialImageId);
+  const [pendingThumbnail, setPendingThumbnail] = useState<string>();
+  const [failedImagePath, setFailedImagePath] = useState<string>();
+  const closing = useRef(false);
   const [isHeroFullscreen, setIsHeroFullscreen] = useState(false);
   const lastDefaultPromptKeyRef = useRef('');
   const heroImageRef = useRef<HTMLImageElement | null>(null);
+  const versionRail = useRef<HTMLDivElement>(null);
+  const railOffset = useRef(0);
   const heroFullscreenFrameRef = useRef<HTMLDivElement | null>(null);
   const heroFullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
   const heroFullscreenCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -247,20 +320,49 @@ export default function ItemDetailModal({
   const modalRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
-  const handleClose = () => {
-    if (isClosing) return;
-    setIsClosing(true);
+  const nextAfterLoad = useRef<ImageRecord | undefined>(undefined);
+  const warmImage = useRef<HTMLImageElement | null>(null);
+  const warmTimer = useRef<number | undefined>(undefined);
+  const cancelWarmup = () => {
+    nextAfterLoad.current = undefined;
+    window.clearTimeout(warmTimer.current);
+  };
+  const stopWarming = () => {
+    cancelWarmup();
+    releasePreview(warmImage.current);
+    warmImage.current = null;
+  };
+  useEffect(() => stopWarming, []);
+
+  const draftFieldsChanged = Boolean(
+    (editingPromptLanguage && promptDraft !== itemPromptText(promptEditBase.current, editingPromptLanguage))
+    || (addingTag && tagQuery.trim()));
+  useUnsavedChanges(draftFieldsChanged || Boolean(pendingInlineSave));
+  const inlineDirty = () => Boolean(inlineDirtyFields.current.size || pendingInlineSaveRef.current || draftFieldsChanged);
+  const canLeaveInlineEditor = () => !inlineMutationBusyRef.current
+    && (!inlineDirty() || window.confirm(t('itemEditDiscardDraft')));
+
+  const closeDetail = () => {
+    closing.current = true;
     const opener = openerRef.current;
-    const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
-    window.setTimeout(() => {
-      onClose();
-      window.setTimeout(() => {
-        const fallbacks = Array.from(document.querySelectorAll<HTMLElement>('[data-card-id]'))
-          .filter(element => element.getAttribute('data-card-id') === id);
-        const searchFallback = document.querySelector<HTMLElement>('.toolbar-search input');
-        focusFirstAvailable([opener, ...fallbacks, searchFallback]);
-      }, 0);
-    }, delay);
+    onClose();
+    window.requestAnimationFrame(() => {
+      if (!shouldRestoreFocus() || document.querySelector('[role="dialog"][aria-modal="true"]:not([aria-hidden="true"]), dialog[open]')) return;
+      const current = Array.from(document.querySelectorAll<HTMLElement>('[data-card-id]'))
+        .find(element => element.getAttribute('data-card-id') === id);
+      focusFirstAvailable([opener, current, document.querySelector('.toolbar-search input'), document.querySelector('.gallery-brand')]);
+      if (current && document.activeElement === current) {
+        const rect = current.getBoundingClientRect();
+        if (rect.top > window.innerHeight || rect.bottom < 0) current.scrollIntoView({ block: 'center' });
+      }
+    });
+  };
+  const handleClose = () => {
+    if (closing.current || deleteBusy || !canLeaveInlineEditor()) return;
+    closeDetail();
+  };
+  const moveTo = (nextId?: string) => {
+    if (nextId && onOpenItem && !closing.current && !deleteBusy && canLeaveInlineEditor()) onOpenItem(nextId);
   };
 
   const closeHeroFullscreen = async () => {
@@ -276,6 +378,8 @@ export default function ItemDetailModal({
       return;
     }
     if (!heroFullscreenFrameRef.current) return;
+    railOffset.current = versionRail.current?.scrollLeft ?? 0;
+    stopWarming();
     try {
       if (heroFullscreenFrameRef.current.requestFullscreen) {
         await heroFullscreenFrameRef.current.requestFullscreen();
@@ -287,31 +391,38 @@ export default function ItemDetailModal({
     }
   };
 
-  useEffect(() => { setLang(preferredLanguage); }, [preferredLanguage, id]);
-  useEffect(() => { if (id) setIsClosing(false); }, [id]);
-
-  useEffect(() => {
+  useEffect(() => { setLang(initialPromptLanguage ?? preferredLanguage); }, [preferredLanguage, initialPromptLanguage, id]);
+  useLayoutEffect(() => {
     if (!id) return undefined;
     const activeElement = document.activeElement;
     if (activeElement instanceof HTMLElement && !backdropRef.current?.contains(activeElement)) {
       openerRef.current = activeElement;
     }
-    const timer = window.setTimeout(() => {
-      modalRef.current?.focus({ preventScroll: true });
-    }, 0);
-    return () => window.clearTimeout(timer);
+    modalRef.current?.focus({ preventScroll: true });
   }, [id]);
 
   useEffect(() => {
     if (!id) return undefined;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setItem(undefined);
     setLoadError(undefined);
-    api.item(id)
-      .then(nextItem => { if (!cancelled) setItem(nextItem); })
-      .catch(error => { if (!cancelled) setLoadError(error instanceof Error ? error.message : t('loadFailed')); });
-    return () => { cancelled = true; };
+    api.item(id, signal)
+      .then(nextItem => { if (!signal.aborted) setItem(nextItem); })
+      .catch(error => { if (!signal.aborted) setLoadError(error instanceof Error ? error.message : t('loadFailed')); });
+    return () => controller.abort();
   }, [id, loadAttempt, t]);
+
+  // Fetch the visible card's preview in parallel with the fresh, editable
+  // item. Only the detail response decides which image to show.
+  const previewPath = !initialImageId || coverPreview?.id === initialImageId ? coverPreview?.preview_path : undefined;
+  useEffect(() => {
+    if (!previewPath || isHeroFullscreen || heroImageRef.current || document.hidden || saveDataEnabled()) return;
+    const preview = new Image();
+    preview.src = mediaUrl(previewPath);
+    void preview.decode().catch(() => undefined);
+    return () => releasePreview(preview);
+  }, [previewPath, isHeroFullscreen]);
 
   useEffect(() => {
     const syncHeroFullscreenState = () => setIsHeroFullscreen(document.fullscreenElement === heroFullscreenFrameRef.current);
@@ -333,34 +444,108 @@ export default function ItemDetailModal({
     return () => window.cancelAnimationFrame(frame);
   }, [isHeroFullscreen]);
 
+  // Firefox discards the scroll position of a hidden strip. Reapply it
+  // before painting, then reveal the selection if the viewport changed
+  // or the editor returned directly to a later version.
+  useLayoutEffect(() => {
+    const rail = versionRail.current;
+    if (isHeroFullscreen || !rail) return;
+    rail.scrollLeft = railOffset.current;
+    const selected = rail.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!selected) return;
+    const start = selected.offsetLeft;
+    const end = start + selected.offsetWidth;
+    if (start < rail.scrollLeft) rail.scrollLeft = start;
+    else if (end > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = end - rail.clientWidth;
+  }, [isHeroFullscreen, item?.id]);
+
+  const promptDisplayOrder = useMemo(() => {
+    const original = resolveOriginalPrompt(item?.prompts)?.language;
+    return original && !standardLanguages.includes(original) ? [...standardLanguages, original] : standardLanguages;
+  }, [item]);
+
   const availablePromptRecords = useMemo(() => {
     if (!item) return [];
     return promptDisplayOrder
       .map(promptLanguage => item.prompts.find(prompt => prompt.language === promptLanguage && prompt.text.trim().length > 0))
       .filter((prompt): prompt is NonNullable<typeof prompt> => Boolean(prompt));
-  }, [item]);
+  }, [item, promptDisplayOrder]);
 
   useEffect(() => {
-    if (!item || !id) return;
+    // An intentionally selected empty tab must survive a round trip to
+    // the editor or composer, even when generation uses a fallback prompt.
+    if (!item || !id || initialPromptLanguage) return;
     const defaultPromptKey = `${id}:${preferredLanguage}`;
     if (lastDefaultPromptKeyRef.current === defaultPromptKey) return;
     const initialLanguage = resolveInitialPromptLanguage(item.prompts, preferredLanguage);
     const nextPrompt = resolvePromptRecord(availablePromptRecords, initialLanguage, initialLanguage);
     if (nextPrompt) setLang(nextPrompt.language);
     lastDefaultPromptKeyRef.current = defaultPromptKey;
-  }, [item, availablePromptRecords, preferredLanguage, id]);
+  }, [item, availablePromptRecords, preferredLanguage, initialPromptLanguage, id]);
 
-  const uniqueImages = dedupeImages(item?.images || []);
+  const uniqueImages = useMemo(() => dedupeImages(item?.images || []), [item?.images]);
   const primaryImage = selectPrimaryImage(uniqueImages);
   const selectedImage = uniqueImages.find(image => image.id === selectedImageId) || primaryImage;
+  const selectedImageIndex = selectedImage ? uniqueImages.findIndex(image => image.id === selectedImage.id) : -1;
+  // Warm at most one likely preview at a time. Never preload originals
+  // or download every version just to populate the thumbnail strip.
+  const warmVersion = (img: ImageRecord, delay = 55) => {
+    cancelWarmup();
+    if (!img.preview_path || img.preview_path === img.original_path || img.id === selectedImage?.id || saveDataEnabled()) return;
+    const src = mediaUrl(img.preview_path);
+    warmTimer.current = window.setTimeout(() => {
+      if (document.hidden || closing.current || heroFullscreenWasOpenRef.current || saveDataEnabled()) return;
+      const current = warmImage.current;
+      // A preview now used by the hero is no longer speculative.
+      if (current?.getAttribute('src') === src) return;
+      if (current && !current.complete && current.getAttribute('src') !== heroImageRef.current?.getAttribute('src')) return;
+      releasePreview(current);
+      const next = new Image();
+      next.fetchPriority = 'low';
+      next.src = src;
+      warmImage.current = next;
+      void next.decode().catch(() => undefined);
+    }, delay);
+  };
+
+  const selectVersion = (index: number, button: HTMLButtonElement) => {
+    cancelWarmup();
+    const step = index - selectedImageIndex;
+    if (!step) return;
+    const image = uniqueImages[index];
+    setSelectedImageId(image.id);
+
+    // Reuse the visible thumbnail only if the selected preview misses the
+    // next frame. A rapid second selection must invalidate the first.
+    const thumb = button.querySelector('img');
+    if (image.thumb_path && thumb?.complete && thumb.naturalWidth && thumb.getAttribute('src') === mediaUrl(image.thumb_path)) {
+      window.requestAnimationFrame(() => {
+        const hero = heroImageRef.current;
+        if (hero && (!hero.complete || !hero.naturalWidth) && hero.getAttribute('src') === mediaUrl(imageHeroPath(image))) {
+          setPendingThumbnail(image.id);
+        }
+      });
+    }
+
+    // Continue a one-step move in the same direction. After a jump, wait
+    // for this preview to load before preparing the next one in the rail.
+    const direction = step === -1 ? -1 : 1;
+    const next = uniqueImages[index + direction] ?? uniqueImages[index - direction];
+    if (!next) return;
+    if (Math.abs(step) === 1) warmVersion(next, 10);
+    else nextAfterLoad.current = next;
+  };
+
   const selectedImageGenerationSource = generationSourceLabel(selectedImage);
   const hasDistinctGenerationPrompt = Boolean(selectedImage?.generation_prompt_text?.trim() && !item?.prompts.some(entry => entry.text.trim() === selectedImage.generation_prompt_text!.trim()));
-  const selectedImageIndex = selectedImage ? uniqueImages.findIndex(image => image.id === selectedImage.id) : -1;
+  const heroPath = isHeroFullscreen ? imageOriginalPath(selectedImage) : imageHeroPath(selectedImage);
+  const thumbnail = !isHeroFullscreen && selectedImage?.id === pendingThumbnail && selectedImage?.thumb_path;
   const heroStyle = selectedImage?.width && selectedImage.height
     ? ({ '--detail-image-aspect-ratio': `${selectedImage.width} / ${selectedImage.height}` } as CSSProperties)
     : undefined;
   useEffect(() => {
-    if (!item || uniqueImages.length === 0) {
+    if (!item) return;
+    if (uniqueImages.length === 0) {
       setSelectedImageId(undefined);
       return;
     }
@@ -381,43 +566,143 @@ export default function ItemDetailModal({
   if (!id) return null;
 
   const prompt = item?.prompts.find(promptRecord => promptRecord.language === lang);
+  const sourceNote = prompt?.provenance?.source_note;
   const displayTitle = item ? localizedDemoTitle(item, uiLanguage) : '';
+  const downloadPath = imageOriginalPath(selectedImage);
+  const downloadName = downloadFileName(
+    displayTitle || item?.title || '',
+    downloadPath,
+    uniqueImages.length > 1 ? selectedImageIndex + 1 : undefined,
+  );
   const originalPrompt = resolveOriginalPrompt(item?.prompts);
   const fallbackLanguage = preferredLanguage === 'origin' ? resolveInitialPromptLanguage(item?.prompts || [], preferredLanguage) : preferredLanguage;
   const resolvedPrompt = resolvePromptRecord(availablePromptRecords, lang, fallbackLanguage);
   const copyText = prompt?.text || resolvedPrompt?.text || resolvePromptText(item?.prompts, preferredLanguage, displayTitle || item?.title || '');
+  const canOpenGeneration = () => editingPromptLanguage === undefined && !inlineLocked && canLeaveInlineEditor();
+  const editSelectedImage = () => {
+    if (item && selectedImage && canOpenGeneration()) onEditImage(item, selectedImage, lang);
+  };
   const generateFromSelection = (withImage: boolean) => {
-    if (!item || editingPromptLanguage !== undefined || inlineMutationBusy) return;
+    if (!item || !canOpenGeneration()) return;
     onGenerate(item, {
       promptText: copyText,
+      returnLanguage: lang,
       promptLanguage: prompt?.text ? prompt.language : (resolvedPrompt?.language || originalPrompt?.language || 'en'),
       referenceImage: withImage ? selectedImage : undefined,
+      previewImage: selectedImage,
     });
   };
-  const toggleFavorite = () => {
-    if (!item) return;
-    api.favorite(item.id).then(updated => { setItem(updated); onChanged(); });
+  const openGenerationHistory = (jobId: string) => {
+    if (item && canOpenGeneration()) onGenerationHistory(item, jobId, selectedImage?.id, lang);
   };
-  const commitInlineUpdate = async (payload: Record<string, unknown>) => {
-    if (!item || inlineMutationBusyRef.current) return false;
+  const setPendingSave = (pending?: PendingInlineSave) => {
+    recoveryRequestId.current = undefined;
+    pendingInlineSaveRef.current = pending;
+    setPendingInlineSave(pending);
+  };
+  const saveInlineUpdate = async (base: ItemDetail, edits: ItemEdits, finish: (saved: boolean) => void) => {
+    if (inlineMutationBusyRef.current) {
+      finish(false);
+      return;
+    }
     inlineMutationBusyRef.current = true;
     setInlineMutationBusy(true);
     setInlineMutationError(undefined);
     try {
-      const updated = await api.updateItem(item.id, payload);
-      setItem(updated);
+      const outcome = await saveItemEdits(api, base, edits);
+      if (outcome.status === 'conflict' || outcome.status === 'deleted') {
+        setPendingSave({ base, edits, issue: outcome, finish });
+        return;
+      }
+      if (outcome.status === 'busy') {
+        setInlineMutationError(t('itemEditChangedAgain'));
+      } else {
+        setPendingSave();
+        setItem(outcome.item);
+        onChanged();
+        finish(true);
+        return;
+      }
+    } catch {
+      setInlineMutationError(t('saveFailed'));
+    } finally {
+      inlineMutationBusyRef.current = false;
+      setInlineMutationBusy(false);
+    }
+    if (!pendingInlineSaveRef.current) finish(false);
+  };
+  const commitInlineUpdate = (edits: ItemEdits, base = item): Promise<boolean> => {
+    if (!base || pendingInlineSaveRef.current) return Promise.resolve(false);
+    return new Promise(resolve => {
+      void saveInlineUpdate(base, dirtyItemEdits(base, edits), resolve);
+    });
+  };
+  const bindInlineField = (fields: (value: string) => InlineFields) => ({
+    onCommit: (value: string) => commitInlineUpdate({ fields: fields(value) }),
+    onDirtyChange: (key: string, draft: string | undefined) => {
+      if (draft === undefined) inlineDirtyFields.current.delete(key);
+      else inlineDirtyFields.current.set(key, fields(draft));
+    },
+  });
+  const applyInlineChoices = (keepDraft: Set<ItemEditConflict['key']>) => {
+    if (pendingInlineSave?.issue.status !== 'conflict') return;
+    const { issue, finish } = pendingInlineSave;
+    void saveInlineUpdate(issue.current, resolveItemEdits(issue, keepDraft), finish);
+  };
+  const cancelInlineChoices = () => {
+    pendingInlineSave?.finish(false);
+    setPendingSave();
+  };
+  const recoverInlineDraft = async () => {
+    if (!pendingInlineSave || inlineMutationBusyRef.current) return;
+    inlineMutationBusyRef.current = true;
+    setInlineMutationBusy(true);
+    setInlineMutationError(undefined);
+    try {
+      const { base, edits, finish } = pendingInlineSave;
+      // Opening a new item remounts all the inline editors. Include the other
+      // dirty fields and use the latest copy we saw before the remote delete.
+      const latest = item && item.updated_at > base.updated_at ? item : base;
+      const fields: InlineFields = {};
+      for (const draft of inlineDirtyFields.current.values()) Object.assign(fields, draft);
+      Object.assign(fields, edits.fields);
+      if (addingTag && tagQuery.trim() && !fields.tags) {
+        fields.tags = editTags([...latest.tags.map(tag => tag.name), tagQuery]);
+      }
+      const promptTexts = { ...edits.promptTexts };
+      if (editingPromptLanguage && promptDraft !== itemPromptText(promptEditBase.current, editingPromptLanguage)) {
+        promptTexts[editingPromptLanguage] = promptDraft.trim();
+      }
+      const payload = itemCreateFromEdits(latest, { ...edits, fields, promptTexts });
+      if (!payload.prompts.some(prompt => prompt.text.trim())) {
+        setInlineMutationError(t('itemEditLastPrompt'));
+        return;
+      }
+      recoveryRequestId.current ??= newRequestId();
+      const saved = await api.createItem(payload, recoveryRequestId.current);
+      setPendingSave();
+      setItem(saved);
       onChanged();
-      return true;
+      finish(true);
+      onOpenItem?.(saved.id);
     } catch (error) {
-      setInlineMutationError(error instanceof Error ? error.message : t('saveFailed'));
-      return false;
+      if (error && typeof error === 'object' && 'status' in error && error.status === 410) recoveryRequestId.current = undefined;
+      setInlineMutationError(t('saveFailed'));
     } finally {
       inlineMutationBusyRef.current = false;
       setInlineMutationBusy(false);
     }
   };
+  const toggleArchive = async () => {
+    if (!item || inlineLocked || deleteBusy || !canLeaveInlineEditor()) return;
+    if (await commitInlineUpdate({ fields: { archived: !item.archived } })) closeDetail();
+  };
+  const toggleFavorite = () => {
+    if (!item || inlineLocked) return;
+    void commitInlineUpdate({ fields: { favorite: !item.favorite } });
+  };
   const handleDelete = async () => {
-    if (!item || deleteBusy) return;
+    if (!item || deleteBusy || inlineLocked || !canLeaveInlineEditor()) return;
     setDeleteBusy(true);
     try {
       await onDelete?.(item);
@@ -429,45 +714,43 @@ export default function ItemDetailModal({
     const copied = await copyTextToClipboard(text);
     onCopyPrompt(copied);
   };
-  const commitPrompt = (language: string, text: string) => {
-    if (!item) return;
-    const merged = new Map(item.prompts.map(existing => [existing.language, existing.text]));
-    if (text.trim()) merged.set(language, text.trim());
-    else merged.delete(language);
-    const orderedPromptTexts = promptDisplayOrder.map(promptLanguage => ({ promptLanguage, text: merged.get(promptLanguage)?.trim() || '' }));
-    const primaryLanguage = orderedPromptTexts.find(nextPrompt => nextPrompt.text)?.promptLanguage;
-    const prompts = orderedPromptTexts
-      .map(nextPrompt => ({ language: nextPrompt.promptLanguage, text: nextPrompt.text, is_primary: nextPrompt.promptLanguage === primaryLanguage }))
-      .filter(nextPrompt => nextPrompt.text);
-    return commitInlineUpdate({ prompts });
-  };
   const startPromptEdit = (language: string, text: string) => {
-    if (inlineMutationBusyRef.current) return;
+    if (!item || inlineLocked || editingPromptLanguage) return;
     setInlineMutationError(undefined);
+    promptEditBase.current = item;
     setEditingPromptLanguage(language);
     setPromptDraft(text);
   };
-  const cancelPromptEdit = () => {
-    if (inlineMutationBusyRef.current) return;
+  const endPromptEdit = () => {
+    promptEditBase.current = undefined;
     setEditingPromptLanguage(undefined);
     setPromptDraft('');
   };
+  const cancelPromptEdit = () => {
+    if (inlineLocked) return false;
+    if (editingPromptLanguage && promptDraft !== itemPromptText(promptEditBase.current, editingPromptLanguage)
+      && !window.confirm(t('itemEditDiscardDraft'))) return false;
+    endPromptEdit();
+    return true;
+  };
   const confirmPromptEdit = async () => {
-    if (!editingPromptLanguage || inlineMutationBusyRef.current) return;
-    if (await commitPrompt(editingPromptLanguage, promptDraft)) cancelPromptEdit();
+    if (!editingPromptLanguage || !promptEditBase.current || inlineLocked) return;
+    if (await commitInlineUpdate({ promptTexts: { [editingPromptLanguage]: promptDraft.trim() } }, promptEditBase.current)) endPromptEdit();
   };
   const unlinkTag = (tagName: string) => {
-    if (!item) return;
-    commitInlineUpdate({ tags: item.tags.filter(tag => tag.name !== tagName).map(tag => tag.name) });
+    if (!item || inlineLocked) return;
+    const tags = editTags(item.tags.filter(tag => tag.name !== tagName).map(tag => tag.name));
+    void commitInlineUpdate({ fields: { tags } });
   };
-  const addTag = (tagName: string) => {
-    if (!item) return;
+  const addTag = async (tagName: string) => {
+    if (!item || inlineLocked) return;
     const nextTag = tagName.trim();
     if (!nextTag) return;
-    const nextTags = Array.from(new Set([...item.tags.map(tag => tag.name), nextTag]));
-    commitInlineUpdate({ tags: nextTags });
-    setAddingTag(false);
-    setTagQuery('');
+    const tags = editTags([...item.tags.map(tag => tag.name), nextTag]);
+    if (await commitInlineUpdate({ fields: { tags } })) {
+      setAddingTag(false);
+      setTagQuery('');
+    }
   };
 
   const focusableModalElements = () => {
@@ -477,6 +760,14 @@ export default function ItemDetailModal({
   };
 
   const handleModalKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && position && !isHeroFullscreen
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && !(event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], [role=tablist], [role=menu], .image-gallery-rail, details[open]')) {
+      event.preventDefault();
+      moveTo(event.key === 'ArrowLeft' ? position.previous : position.next);
+      return;
+    }
     if (event.key === 'Escape') {
       const target = event.target as HTMLElement | null;
       if (isHeroFullscreen) {
@@ -491,6 +782,11 @@ export default function ItemDetailModal({
     }
 
     if (event.key !== 'Tab') return;
+    if (isHeroFullscreen) {
+      event.preventDefault();
+      heroFullscreenCloseRef.current?.focus({ preventScroll: true });
+      return;
+    }
     const focusable = focusableModalElements();
     if (focusable.length === 0) {
       event.preventDefault();
@@ -514,6 +810,15 @@ export default function ItemDetailModal({
     }
   };
 
+  const stepper = position && position.total > 1 && !isHeroFullscreen && (
+    <div className="detail-stepper">
+      <button type="button" aria-label={t('galleryPrevious')} title={`${t('galleryPrevious')} (←)`} aria-keyshortcuts="ArrowLeft"
+        disabled={!position.previous || inlineMutationBusy || deleteBusy} onClick={() => moveTo(position.previous)}><ChevronLeft size={18} /></button>
+      <span>{position.index + 1} / {position.total}</span>
+      <button type="button" aria-label={t('galleryNext')} title={`${t('galleryNext')} (→)`} aria-keyshortcuts="ArrowRight"
+        disabled={!position.next || inlineMutationBusy || deleteBusy} onClick={() => moveTo(position.next)}><ChevronRight size={18} /></button>
+    </div>
+  );
   const managementActions = item && (showMutations || allowManagementActions) && (
     <details className="detail-management-actions" onKeyDown={event => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return;
@@ -524,14 +829,17 @@ export default function ItemDetailModal({
     }}>
       <summary tabIndex={0} aria-label={t('moreActions')} title={t('moreActions')}><MoreHorizontal size={20} /></summary>
       <div className="detail-management-menu">
-        {showMutations && <button type="button" onClick={() => onEdit(item)}><Pencil size={16} />{t('edit')}</button>}
+        {showMutations && <button type="button" onClick={() => { if (!inlineLocked && canLeaveInlineEditor()) onEdit(item); }}><Pencil size={16} />{t('edit')}</button>}
+        {allowManagementActions && <button type="button" disabled={deleteBusy || inlineLocked} onClick={toggleArchive}>
+          {item.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}{t(item.archived ? 'galleryUnarchive' : 'galleryArchive')}
+        </button>}
         {allowManagementActions && <button type="button" className="danger" disabled={deleteBusy} onClick={handleDelete}><Trash2 size={16} />{t('deleteReference')}</button>}
       </div>
     </details>
   );
 
   return (
-    <div ref={backdropRef} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={handleClose} onKeyDown={handleModalKeyDown}>
+    <div ref={backdropRef} className="modal-backdrop detail-backdrop" onClick={handleClose} onKeyDown={handleModalKeyDown}>
       <div
         ref={modalRef}
         className="detail modal polished-modal"
@@ -541,8 +849,8 @@ export default function ItemDetailModal({
         aria-label={displayTitle || item?.title || t('loading')}
         tabIndex={-1}
       >
-        <header className="detail-compact-header">
-          <span>{displayTitle || item?.title || t('loading')}</span>
+        <header className="detail-compact-header" inert={isHeroFullscreen}>
+          <span>{!item || titleScrolled ? displayTitle || item?.title || t('loading') : item.cluster?.name || t('cards')}</span>
           <button type="button" className="modal-icon-button" onClick={handleClose} aria-label={t('close')}><X size={20} /></button>
         </header>
         {!item ? (
@@ -554,7 +862,9 @@ export default function ItemDetailModal({
           ) : <p className="modal-loading" role="status">{t('loading')}</p>
         ) : (
           <div className="detail-modal-content">
-            <div className="detail-layout">
+            <div className="detail-layout" onScroll={event => {
+              if (titleRef.current) setTitleScrolled(titleRef.current.getBoundingClientRect().bottom <= event.currentTarget.getBoundingClientRect().top);
+            }}>
               <section
                 className={`modal-hero${uniqueImages.length === 1 ? ' has-single-hero' : ''}${isHeroFullscreen ? ' is-mobile-fullscreen' : ''}`}
                 style={heroStyle}
@@ -562,12 +872,38 @@ export default function ItemDetailModal({
                 {selectedImage ? (
                   <>
                     <div ref={heroFullscreenFrameRef} className={`detail-fullscreen-frame${isHeroFullscreen ? ' is-mobile-fullscreen' : ''}`}>
+                      {thumbnail && <img className="version-preview" alt="" src={mediaUrl(thumbnail)} onError={() => setPendingThumbnail(undefined)} />}
                       <img
+                        key={selectedImage.id}
                         ref={heroImageRef}
                         className="hero-image"
-                        src={mediaUrl(isHeroFullscreen ? imageOriginalPath(selectedImage) : imageHeroPath(selectedImage))}
+                        onError={() => {
+                          nextAfterLoad.current = undefined;
+                          setFailedImagePath(heroPath);
+                        }}
+                        onLoad={() => {
+                          if (!isHeroFullscreen) setPendingThumbnail(undefined);
+                          setFailedImagePath(undefined);
+                          if (nextAfterLoad.current) {
+                            warmVersion(nextAfterLoad.current, 10);
+                            return;
+                          }
+                          // On first open, let the primary image finish first.
+                          // A hover, focus or selection takes priority over this guess.
+                          if (initialImageId || isHeroFullscreen || selectedImage !== primaryImage
+                              || warmTimer.current !== undefined) return;
+                          const neighbor = uniqueImages[selectedImageIndex + 1] ?? uniqueImages[selectedImageIndex - 1];
+                          if (neighbor) warmVersion(neighbor, 300);
+                        }}
+                        onClick={() => void toggleHeroFullscreen()}
+                        src={mediaUrl(heroPath)}
                         alt={displayTitle || item.title}
                       />
+                      {failedImagePath === heroPath && (
+                        <span className="version-preview-notice" role="status">
+                          {t(thumbnail ? 'showingThumbnail' : 'galleryPreviewUnavailable')}
+                        </span>
+                      )}
                        <button ref={heroFullscreenCloseRef} className="modal-icon-button detail-fullscreen-close" type="button" onClick={closeHeroFullscreen} aria-label={t('closeFullscreen')}><X size={20} strokeWidth={2.25} /></button>
                     </div>
                     {uniqueImages.length > 1 && <span className="image-counter">{selectedImageIndex + 1} / {uniqueImages.length}</span>}
@@ -579,35 +915,49 @@ export default function ItemDetailModal({
                 ) : (
                   <div className="placeholder hero-image">{t('noImage')}</div>
                 )}
+                {stepper}
                 <div className="mobile-hero-actions" aria-label={t('itemActions')}>
                   <button className="modal-icon-button mobile-hero-close" onClick={handleClose} aria-label={t('close')}>
                     <X size={20} strokeWidth={2.25} />
                   </button>
                   {(selectedImage || showMutations) && (
                     <span className="mobile-hero-primary-actions">
-                       {selectedImage && <a className="modal-icon-button download-button" href={mediaUrl(selectedImage.original_path || imageHeroPath(selectedImage))} download={downloadFileName(displayTitle || item.title, selectedImage?.original_path || imageHeroPath(selectedImage))} aria-label={t('download')} title={t('download')}><Download size={18} /></a>}
-                      {allowManagementActions && <button className="modal-icon-button favorite-button" onClick={toggleFavorite} aria-label={item.favorite ? t('saved') : t('favorite')}>
+                       {selectedImage && <a className="modal-icon-button download-button" href={mediaUrl(downloadPath)} download={downloadName} aria-label={t('download')} title={t('download')}><Download size={18} /></a>}
+                      {allowManagementActions && <button className="modal-icon-button favorite-button" onClick={toggleFavorite} disabled={inlineLocked} aria-label={item.favorite ? t('saved') : t('favorite')}>
                         <Heart size={18} fill={item.favorite ? 'currentColor' : 'none'} />
                       </button>}
                       {managementActions}
-                       {showMutations && canGenerate && <button className="modal-icon-button mobile-generate-variant-button" disabled={editingPromptLanguage !== undefined || inlineMutationBusy} onClick={() => generateFromSelection(true)} aria-label={t('editThisImage')} title={t('editThisImage')}>
+                       {showMutations && canGenerate && selectedImage && <button className="modal-icon-button mobile-generate-variant-button" disabled={editingPromptLanguage !== undefined || inlineLocked} onClick={editSelectedImage} aria-label={t('editThisImage')} title={t('editThisImage')}>
                          {imageEditIcon}
                       </button>}
                     </span>
                   )}
                 </div>
                 {uniqueImages.length > 1 && (
-                   <div className="rail glass-rail image-gallery-rail" aria-label={t('itemImages')}>
+                   <div ref={versionRail} className="rail glass-rail image-gallery-rail" aria-label={t('itemImages')}>
                     {uniqueImages.map((img, index) => (
                       <button
                         type="button"
                         key={getImageIdentity(img)}
                         className={`image-gallery-thumb ${selectedImage?.id === img.id ? 'active' : ''}`}
-                        onClick={() => setSelectedImageId(img.id)}
+                        onPointerEnter={event => { if (event.pointerType === 'mouse') warmVersion(img); }}
+                        onPointerLeave={cancelWarmup}
+                        onBlur={cancelWarmup}
+                        onFocus={event => { if (event.currentTarget.matches(':focus-visible')) warmVersion(img); }}
+                        onClick={event => selectVersion(index, event.currentTarget)}
                          aria-label={`${t('showImage')} ${index + 1} / ${uniqueImages.length}`}
                         aria-pressed={selectedImage?.id === img.id}
                       >
-                        <img src={mediaUrl(imageDisplayPath(img) || imageThumbnailPath(img))} alt="" loading="lazy" decoding="async" />
+                        <img
+                          src={mediaUrl(imageThumbnailPath(img) || imageDisplayPath(img))}
+                          alt="" loading="lazy" decoding="async"
+                          onError={({ currentTarget }) => {
+                            // Older libraries may have a missing thumbnail. Try the
+                            // display copy once without changing the selected version.
+                            const fallback = mediaUrl(imageDisplayPath(img));
+                            if (fallback && currentTarget.getAttribute('src') !== fallback) currentTarget.src = fallback;
+                          }}
+                        />
                          {isReferenceImage(img) && <span className="image-thumb-role-badge">{t('reference')}</span>}
                       </button>
                     ))}
@@ -615,12 +965,12 @@ export default function ItemDetailModal({
                 )}
               </section>
 
-              <aside className="detail-side">
+              <aside className="detail-side" inert={isHeroFullscreen}>
                 <div className="detail-side-actions">
                   <span className="detail-side-primary-actions">
-                     {showMutations && canGenerate && <button className="secondary generate-variant-button" disabled={editingPromptLanguage !== undefined || inlineMutationBusy} onClick={() => generateFromSelection(true)} aria-label={t('editThisImage')} title={t('editThisImage')}>{imageEditIcon}</button>}
-                     {selectedImage && <a className="modal-icon-button download-button" href={mediaUrl(selectedImage.original_path || imageHeroPath(selectedImage))} download={downloadFileName(displayTitle || item.title, selectedImage?.original_path || imageHeroPath(selectedImage))} aria-label={t('download')} title={t('download')}><Download size={18} /></a>}
-                    {allowManagementActions && <button className="modal-icon-button favorite-button" onClick={toggleFavorite} aria-label={item.favorite ? t('saved') : t('favorite')}>
+                     {showMutations && canGenerate && selectedImage && <button className="secondary generate-variant-button" disabled={editingPromptLanguage !== undefined || inlineLocked} onClick={editSelectedImage} aria-label={t('editThisImage')} title={t('editThisImage')}>{imageEditIcon}</button>}
+                     {selectedImage && <a className="modal-icon-button download-button" href={mediaUrl(downloadPath)} download={downloadName} aria-label={t('download')} title={t('download')}><Download size={18} /></a>}
+                    {allowManagementActions && <button className="modal-icon-button favorite-button" onClick={toggleFavorite} disabled={inlineLocked} aria-label={item.favorite ? t('saved') : t('favorite')}>
                       <Heart size={18} fill={item.favorite ? 'currentColor' : 'none'} />
                     </button>}
                     {managementActions}
@@ -630,18 +980,18 @@ export default function ItemDetailModal({
                   </button>
                 </div>
                 <div className="detail-identity">
-                <InlineEditableField t={t} className="collection-inline-edit" value={item.cluster?.name || ''} placeholder={t('unclustered')} inputList="detail-collection-suggestions" onCommit={value => commitInlineUpdate({ cluster_name: value.trim() || null })} editable={allowManagementActions} busy={inlineMutationBusy}>
+                <InlineEditableField t={t} className="collection-inline-edit" value={item.cluster?.name || ''} placeholder={t('unclustered')} inputList="detail-collection-suggestions" {...bindInlineField(value => ({ cluster_name: value.trim() || null }))} editable={allowManagementActions} busy={inlineLocked}>
                   <datalist id="detail-collection-suggestions">
                     {clusters.map(collection => <option key={collection.id} value={collection.name} />)}
                   </datalist>
                 </InlineEditableField>
-                <h2>
-                  <InlineEditableField t={t} className="title-inline-edit" value={showMutations ? item.title : (displayTitle || item.title)} placeholder={t('titlePlaceholder')} onCommit={value => commitInlineUpdate({ title: value.trim() || item.title })} editable={allowManagementActions} busy={inlineMutationBusy} />
+                <h2 ref={titleRef}>
+                  <InlineEditableField t={t} className="title-inline-edit" value={showMutations ? item.title : (displayTitle || item.title)} placeholder={t('titlePlaceholder')} {...bindInlineField(value => ({ title: value.trim() || item.title }))} editable={allowManagementActions} busy={inlineLocked} />
                 </h2>
                 <p className="muted metadata-row">
-                  <InlineEditableField t={t} className="metadata-inline-edit" value={item.model || t('defaultModel')} placeholder={t('imageGeneratedFrom')} onCommit={value => commitInlineUpdate({ model: value.trim() || item.model })} editable={allowManagementActions} busy={inlineMutationBusy} />
+                  <InlineEditableField t={t} className="metadata-inline-edit" value={item.model || t('defaultModel')} placeholder={t('imageGeneratedFrom')} {...bindInlineField(value => ({ model: value.trim() || item.model }))} editable={allowManagementActions} busy={inlineLocked} />
                   <span>·</span>
-                  <InlineEditableField t={t} className="metadata-inline-edit" value={`@${item.author || 'User'}`} placeholder="@User" onCommit={value => commitInlineUpdate({ author: value.replace(/^@/, '').trim() || 'User' })} editable={allowManagementActions} busy={inlineMutationBusy} />
+                  <InlineEditableField t={t} className="metadata-inline-edit" value={item.author ? (item.author.includes('/') ? item.author : '@' + item.author.replace(/^@+/, '')) : ''} placeholder={t('galleryAddAuthor')} {...bindInlineField(value => ({ author: value.replace(/^@/, '').trim() || null }))} editable={allowManagementActions} busy={inlineLocked} />
                   {item.source_url && (
                     <a className="source-icon-link" href={item.source_url} target="_blank" rel="noreferrer" aria-label={t('source')}>
                       <ExternalLink size={16} />
@@ -670,12 +1020,12 @@ export default function ItemDetailModal({
                                 <button
                                   type="button"
                                   role="tab"
-                                  disabled={inlineMutationBusy}
+                                  disabled={inlineLocked}
                                   aria-selected={lang === promptLanguage}
                                   aria-label={`${LANG_LABELS[promptLanguage] || promptLanguage}${isOriginalPrompt ? ` · ${t('origin')}` : ''}`}
                                   tabIndex={lang === promptLanguage ? 0 : -1}
                                   className={`prompt-language-tab ${lang === promptLanguage ? 'active' : ''} ${isOriginalPrompt ? 'is-original' : ''}`}
-                                  onClick={() => { setLang(promptLanguage); cancelPromptEdit(); }}
+                                  onClick={() => { if (lang !== promptLanguage && cancelPromptEdit()) setLang(promptLanguage); }}
                                   title={isOriginalPrompt ? t('origin') : tabPrompt?.text.trim() ? undefined : t('promptText')}
                                   key={promptLanguage}
                                 >
@@ -686,32 +1036,34 @@ export default function ItemDetailModal({
                           </div>
                           <span className="prompt-block-actions">
                             <button type="button" className="prompt-copy-icon" onClick={() => handleCopyPrompt(prompt?.text || '')} aria-label={t('copyPrompt')} title={t('copyPrompt')} disabled={!prompt?.text}>
-                              <Copy size={18} strokeWidth={1.75} aria-hidden="true" />
+                              <Copy size={16} strokeWidth={1.75} aria-hidden="true" /><span>{t('galleryCopy')}</span>
                             </button>
                             {allowManagementActions && <button type="button" className="prompt-edit-icon" onClick={() => startPromptEdit(lang, prompt?.text || '')} aria-label={t('edit')} title={t('edit')}>
                               <Pencil size={18} strokeWidth={1.75} aria-hidden="true" />
                             </button>}
-                            {showMutations && canGenerate && <button type="button" className="prompt-generate-action" disabled={editingPromptLanguage !== undefined || inlineMutationBusy} onClick={() => generateFromSelection(false)} aria-label={t('reusePrompt')} title={t('reusePrompt')}>{imageGenerateIcon}</button>}
                           </span>
                         </header>
                         <div className="prompt-panel-body">
+                          {typeof sourceNote === 'string' && sourceNote && editingPromptLanguage !== lang &&
+                            <p className="prompt-source-note" role="note">{sourceNote}</p>}
                           {allowManagementActions && editingPromptLanguage === lang ? (
                             <>
                               <textarea
                                 className="prompt-edit-textarea"
                                 value={promptDraft}
-                                disabled={inlineMutationBusy}
+                                disabled={inlineLocked}
                                 placeholder={t('promptText')}
                                 autoFocus
                                 onChange={event => setPromptDraft(event.target.value)}
                                 onKeyDown={event => {
+                                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                                   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') confirmPromptEdit();
                                   if (event.key === 'Escape') cancelPromptEdit();
                                 }}
                               />
                               <span className="prompt-edit-controls">
-                                 <button type="button" className="inline-edit-confirm" onClick={confirmPromptEdit} disabled={inlineMutationBusy} aria-label={t('confirmEdit')}><Check size={14} /></button>
-                                 <button type="button" className="inline-edit-cancel" onClick={cancelPromptEdit} disabled={inlineMutationBusy} aria-label={t('cancelEdit')}><X size={14} /></button>
+                                 <button type="button" className="inline-edit-confirm" onClick={confirmPromptEdit} disabled={inlineLocked} aria-label={t('confirmEdit')}><Check size={14} /></button>
+                                 <button type="button" className="inline-edit-cancel" onClick={cancelPromptEdit} disabled={inlineLocked} aria-label={t('cancelEdit')}><X size={14} /></button>
                               </span>
                             </>
                           ) : (
@@ -725,12 +1077,23 @@ export default function ItemDetailModal({
                   })()}
                 </div>
 
+                {pendingInlineSave?.issue.status === 'conflict' && (
+                  <ItemEditConflictPanel key={pendingInlineSave.issue.current.etag} t={t} conflicts={pendingInlineSave.issue.conflicts} busy={inlineMutationBusy} onContinue={applyInlineChoices} onCancel={cancelInlineChoices} />
+                )}
+                {pendingInlineSave?.issue.status === 'deleted' && (
+                  <section className="item-edit-conflict">
+                    <p role="status">{t('recoverAllInlineDrafts')}</p>
+                    <div className="item-edit-conflict-actions">
+                      {!recoveryRequestId.current && <button type="button" className="secondary" disabled={inlineMutationBusy} onClick={cancelInlineChoices}>{t('cancel')}</button>}
+                      <button type="button" className="primary" disabled={inlineMutationBusy} onClick={recoverInlineDraft}>{t('itemEditSaveAsNew')}</button>
+                    </div>
+                  </section>
+                )}
                 {inlineMutationError && <p className="provider-message" role="alert">{inlineMutationError}</p>}
                 {(selectedImage?.generation_job_id || selectedImageGenerationSource) && (
-                  <details className="generation-details">
-                    <summary tabIndex={0}>{t('generationDetails')}</summary>
+                  <GenerationDetails t={t} jobId={canGenerate ? selectedImage?.generation_job_id : undefined} imageId={selectedImage?.id}>
                     {selectedImageGenerationSource && <p className="image-generation-provenance"><span>{t('generatedWith')}</span><strong>{selectedImageGenerationSource}</strong></p>}
-                    {selectedImage?.generation_job_id && canGenerate && <button type="button" className="generation-history-link" onClick={() => onGenerationHistory(item, selectedImage.generation_job_id!)}>{t('imageGenerationHistory')}<ArrowRight size={14} aria-hidden="true" /></button>}
+                    {selectedImage?.generation_job_id && canGenerate && <button type="button" className="generation-history-link" disabled={editingPromptLanguage !== undefined || inlineLocked} onClick={() => openGenerationHistory(selectedImage.generation_job_id!)}>{t('imageGenerationHistory')}<ArrowRight size={14} aria-hidden="true" /></button>}
                     {selectedImage && hasDistinctGenerationPrompt && (
                       <section className="prompt-block prompt-panel active" aria-label={t('imagePrompt')}>
                         <header className="prompt-block-header">
@@ -742,27 +1105,35 @@ export default function ItemDetailModal({
                         <div className="prompt-panel-body"><div className="prompt-inline-edit"><p>{selectedImage.generation_prompt_text}</p></div></div>
                       </section>
                     )}
-                  </details>
+                  </GenerationDetails>
                 )}
-                <InlineEditableTextArea t={t} className="notes-inline-edit" value={item.notes || ''} placeholder={t('addNote')} onCommit={value => commitInlineUpdate({ notes: value.trim() || null })} editable={allowManagementActions} busy={inlineMutationBusy} />
+                <InlineEditableTextArea t={t} className="notes-inline-edit" value={item.notes || ''} placeholder={t('addNote')} {...bindInlineField(value => ({ notes: value.trim() || null }))} editable={allowManagementActions} busy={inlineLocked} />
 
                 <div className="tags detail-tags">
                   {item.tags.map(tag => (
-                     <span className="detail-tag-chip" key={tag.id}>#{tag.name}{allowManagementActions && <button type="button" className="tag-unlink-button" onClick={() => unlinkTag(tag.name)} aria-label={t('removeTag').replace('${tag}', tag.name)}><X size={12} /></button>}</span>
+                     <span className="detail-tag-chip" key={tag.id}>#{tag.name}{allowManagementActions && <button type="button" className="tag-unlink-button" disabled={inlineLocked} onClick={() => unlinkTag(tag.name)} aria-label={t('removeTag').replace('${tag}', tag.name)}><X size={12} /></button>}</span>
                   ))}
                   {allowManagementActions && (addingTag ? (
                     <span className="tag-add-popover">
-                      <input className="tag-add-input" autoFocus value={tagQuery} onChange={event => setTagQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') addTag(tagQuery); if (event.key === 'Escape') setAddingTag(false); }} placeholder={t('tags')} />
-                      <button type="button" className="inline-edit-confirm" onClick={() => addTag(tagQuery)}><Check size={12} /></button>
-                      <button type="button" className="inline-edit-cancel" onClick={() => setAddingTag(false)}><X size={12} /></button>
-                      {filteredTagSuggestions.length > 0 && <span className="tag-add-suggestions">{filteredTagSuggestions.map(tag => <button type="button" key={tag.id} onClick={() => addTag(tag.name)}>#{tag.name}</button>)}</span>}
+                      <input className="tag-add-input" autoFocus disabled={inlineLocked} aria-label={t('tags')} value={tagQuery} onChange={event => setTagQuery(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Enter') addTag(tagQuery); if (event.key === 'Escape') setAddingTag(false); }} placeholder={t('tags')} />
+                      <button type="button" className="inline-edit-confirm" disabled={inlineLocked || !tagQuery.trim()} aria-label={t('confirmEdit')} onClick={() => addTag(tagQuery)}><Check size={12} /></button>
+                      <button type="button" className="inline-edit-cancel" disabled={inlineLocked} aria-label={t('cancelEdit')} onClick={() => setAddingTag(false)}><X size={12} /></button>
+                      {filteredTagSuggestions.length > 0 && <span className="tag-add-suggestions">{filteredTagSuggestions.map(tag => <button type="button" key={tag.id} disabled={inlineLocked} onClick={() => addTag(tag.name)}>#{tag.name}</button>)}</span>}
                     </span>
                   ) : (
-                    <button type="button" className="add-tag-chip" onClick={() => setAddingTag(true)} aria-label={t('tags')}><Plus size={14} /></button>
+                    <button type="button" className="add-tag-chip" disabled={inlineLocked} onClick={() => setAddingTag(true)} aria-label={t('tags')}><Plus size={14} /></button>
                   ))}
                 </div>
               </aside>
             </div>
+            {showMutations && canGenerate && (
+              <div className="detail-reuse" inert={isHeroFullscreen}>
+                <button type="button" className="prompt-generate-action" disabled={editingPromptLanguage !== undefined || inlineLocked}
+                  onClick={() => generateFromSelection(false)}>{imageGenerateIcon}{t('galleryReuse')}</button>
+                {selectedImage && <button type="button" className="prompt-reference-action" disabled={editingPromptLanguage !== undefined || inlineLocked}
+                  onClick={() => generateFromSelection(true)}><ImagePlus size={18} />{t('galleryReuseImage')}</button>}
+              </div>
+            )}
           </div>
         )}
       </div>

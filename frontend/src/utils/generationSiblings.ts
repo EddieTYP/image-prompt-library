@@ -99,7 +99,7 @@ export type GenerationReviewSlot = {
   index: number;
   currentJobId?: string;
   originalJobId?: string;
-  /** Session-only metadata for the item created/updated by an accepted result. */
+  /** The live destination of a saved or attached result. */
   targetItemId?: string;
   targetItemTitle?: string;
   /** Keep the last usable result path when the API clears it on acceptance. */
@@ -193,6 +193,12 @@ export function isActionableGenerationResult(job?: GenerationJobRecord): boolean
   return Boolean(job && job.status === 'succeeded' && !job.accepted_image_id && job.result_path);
 }
 
+function generationReviewAcceptance(job?: GenerationJobRecord): Pick<GenerationReviewSlot, 'resolution' | 'targetItemId' | 'targetItemTitle'> {
+  const target = job?.status === 'accepted' ? job.accepted_destination : undefined;
+  if (!target) return {};
+  return { resolution: target.created_as_new ? 'saved' : 'attached', targetItemId: target.id, targetItemTitle: target.title };
+}
+
 export function createGenerationReviewSession(
   jobs: GenerationJobRecord[],
   current?: GenerationJobRecord,
@@ -213,6 +219,7 @@ export function createGenerationReviewSession(
       currentJobId: job?.id,
       originalJobId: job?.id,
       resultPath: job?.result_path || undefined,
+      ...generationReviewAcceptance(job),
     };
   });
   if (current.generation_group_index && !slots[current.generation_group_index - 1]?.currentJobId) {
@@ -221,6 +228,7 @@ export function createGenerationReviewSession(
       currentJobId: current.id,
       originalJobId: current.id,
       resultPath: current.result_path || undefined,
+      ...generationReviewAcceptance(current),
     };
   }
   return { generationGroupId, generationGroupSize, slots };
@@ -235,6 +243,14 @@ export function reconcileGenerationReviewSession(
   const slots = session.slots.map(slot => {
     const currentJob = slot.currentJobId ? jobs.find(job => job.id === slot.currentJobId) : undefined;
     if (currentJob) {
+      if (currentJob.status === 'accepted' && currentJob.accepted_destination !== undefined) {
+        const accepted = generationReviewAcceptance(currentJob);
+        const resolution = accepted.resolution || slot.resolution || 'saved';
+        if (slot.resolution !== resolution || slot.targetItemId !== accepted.targetItemId || slot.targetItemTitle !== accepted.targetItemTitle) {
+          changed = true;
+          return { ...slot, resolution, targetItemId: accepted.targetItemId, targetItemTitle: accepted.targetItemTitle };
+        }
+      }
       if (slot.resultPath && ['discarded', 'cancelled', 'failed'].includes(currentJob.status)) {
         changed = true;
         return { ...slot, resultPath: undefined };
@@ -248,6 +264,7 @@ export function reconcileGenerationReviewSession(
       ...slot,
       currentJobId: job.id,
       originalJobId: slot.originalJobId || job.id,
+      ...generationReviewAcceptance(job),
       resultPath: ['discarded', 'cancelled', 'failed'].includes(job.status)
         ? undefined
         : slot.resultPath || job.result_path || undefined,

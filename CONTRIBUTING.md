@@ -6,9 +6,9 @@ This project is a Local-first prompt/image reference manager. Please preserve th
 
 ## License model
 
-The core application code is licensed under **AGPL-3.0-or-later**. By contributing, you agree that your contribution is submitted under AGPL-3.0-or-later and may be included in versions distributed under alternative/commercial licensing terms by the project maintainer.
+By submitting code, you agree to license your contribution under the [MIT License](LICENSE). Only contribute code you have the right to license.
 
-Sample data and third-party assets are licensed separately and retain their original attribution/license terms.
+Sample data and third-party assets are licensed separately. Include the original source, credit, terms and evidence of permission for each intended use. If permission is unclear, submit a source link only.
 
 
 ## Local setup
@@ -43,9 +43,23 @@ If you have a running local server, also run:
 
 ## Release assets
 
-Release tags must use `v<major>.<minor>.<patch>` with an optional SemVer prerelease suffix, such as `v1.2.3` or `v1.2.3-rc.1`. Build-metadata suffixes (`+...`) are not accepted because release asset filenames must remain exact. Manual release workflow dispatches are candidate-only and must run from `main`: the workflow binds the schema-v2 manifest to that commit, verifies the package locally, creates the exact tag only after those checks, uploads only the archive, checksum, and manifest to a draft release, downloads them back through the GitHub API, verifies them again, and publishes the release as a prerelease without changing GitHub Latest. If a run stops after creating the draft, rerunning the same tag removes only those exact expected draft assets and resumes the gate. If publication completed, an exact three-asset published prerelease is reverified idempotently; incomplete, duplicate, unknown, orphaned, or retargeted release state is retained and rejected for manual review. Do not publish a draft or stable release manually without completing the same verification.
+### Prepare the release notes
 
-Before promoting a bare candidate tag, run the manual `Release candidate install update rollback smoke` workflow against the current stable baseline. It uses public assets and default user paths on Windows, macOS, and Ubuntu. Leave the release marked as a prerelease if any platform fails. After every job passes, update that existing GitHub release to `prerelease=false` and `make_latest=true`, then verify `/releases/latest` points to the same release ID; do not retag or re-upload the assets.
+Update [the changelog](CHANGELOG.md) and the links in all three READMEs. For a curated GitHub release, follow [the v0.13.0 example](docs/releases/v0.13.0.md). Start the heading with the exact tag. Keep preview status above `<!-- release-notes -->` and put the publishable copy below it. Use simple inline Markdown links and images with descriptive alt text.
+
+The release workflow pins relative links and images to the verified source commit. It compares the draft and published title and body with the reviewed text. A missing or empty v0.13.0 body stops the release. Other tags without a marked page keep GitHub's generated notes.
+
+### Verify the candidate
+
+Release tags must use `v<major>.<minor>.<patch>` with an optional SemVer prerelease suffix, such as `v1.2.3` or `v1.2.3-rc.1`. Build metadata (`+...`) is excluded from release asset filenames. Use a bare tag for a candidate intended for promotion.
+
+Manual release workflow dispatches are candidate-only and must run from `main`. The workflow verifies the package and source commit before creating the exact tag. It uploads the archive, checksum and schema-v2 manifest to a draft. After checking the downloads and release text, it publishes a prerelease and leaves GitHub Latest unchanged.
+
+If interrupted, rerun the same tag. A matching draft can replace only its expected assets. A complete, published prerelease gets a read-only verification. Resolve unexpected assets, incomplete published releases and tag mismatches before retrying.
+
+Before promotion, run `Release candidate install update rollback smoke` with the current stable baseline. Windows, macOS and Ubuntu use default installation paths and compare both downloads with the verified release files. For v0.12.0, the test opens a saved card in the running candidate, verifies its automatic backup with v0.12.0 and checks the original picture and prompt again after recovery.
+
+Leave the release marked as a prerelease if any platform fails. After every job passes, confirm the reviewed copy, file digests and release status. With release approval, promote the existing release with `prerelease=false` and `make_latest=true`. Verify that `/releases/latest` points to the same release ID and do not retag or re-upload the assets. Update the stable labels in the changelog, READMEs and guides.
 
 Manual `scripts/package-release.sh --skip-build` runs must set `IMAGE_PROMPT_LIBRARY_SOURCE_SHA` to the exact 40-character commit for the controlled frontend build being packaged; normal release workflow runs set this automatically after building.
 

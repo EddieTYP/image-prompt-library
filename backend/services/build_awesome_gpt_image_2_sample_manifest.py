@@ -298,7 +298,7 @@ def build_manifest(source_root: Path, commit: str | None = None) -> dict[str, An
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build freestylefly/awesome-gpt-image-2 sample-data manifest.")
     parser.add_argument("--source", required=True, help="Path to a local copy of freestylefly/awesome-gpt-image-2")
-    parser.add_argument("--out", default="sample-data/manifests/awesome-gpt-image-2/zh_hant.json")
+    parser.add_argument("--out", default=".local-work/curation/manifests/awesome-gpt-image-2/zh_hant.json")
     parser.add_argument("--commit", default=None)
     args = parser.parse_args()
     manifest = build_manifest(Path(args.source), commit=args.commit)

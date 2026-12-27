@@ -14,6 +14,7 @@ export default function SuggestedTitleField({
   t,
   onChange,
   autoFocus = false,
+  showProvider = false,
   className = '',
 }: {
   value: string;
@@ -22,6 +23,7 @@ export default function SuggestedTitleField({
   t: Translator;
   onChange: (value: string) => void;
   autoFocus?: boolean;
+  showProvider?: boolean;
   className?: string;
 }) {
   const [suggestion, setSuggestion] = useState('');
@@ -95,6 +97,7 @@ export default function SuggestedTitleField({
         <label htmlFor={inputId}>{t('title')}</label>
         <button type="button" className="suggest-title-button" onClick={requestSuggestion} disabled={busy || !promptText.trim() || providerAvailable !== true} title={providerAvailable === false ? t('titleSuggestionProviderLoginRequired').replace('${provider}', providerLabel(provider)) : undefined}>
           {busy ? t('suggestingTitle') : t('suggestTitle')}
+          {showProvider && ` · ${providerLabel(provider)}`}
         </button>
       </div>
       <input id={inputId} data-modal-initial-focus={autoFocus || undefined} placeholder={t('titlePlaceholder')} value={value} onChange={event => onChange(event.currentTarget.value)} />

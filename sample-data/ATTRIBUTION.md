@@ -1,23 +1,39 @@
-# Sample Data Attribution
+# Credits for the sample packs
 
-The optional Image Prompt Library sample bundle is derived from:
+The [MIT License for the app](../LICENSE) covers the code. The Image Prompt Library code license does not apply to third-party pictures, prompts or gallery materials. Their original terms still apply. A source link identifies a reference. It does not establish who can license it.
 
-- Source: [`wuyoscar/gpt_image_2_skill`](https://github.com/wuyoscar/gpt_image_2_skill)
-- Observed source commit during curation: `74a665173a19e461fa08f84ae76d800f85d2dd1e`
-- Observed license: **Attribution 4.0 International (CC BY 4.0)**
-- Upstream note: prompt patterns in `references/gallery.md` are curated from [`ZeroLu/awesome-gpt-image`](https://github.com/ZeroLu/awesome-gpt-image) under CC BY 4.0, with individual attributions preserved per entry where present.
+The [public demo](../frontend/showcase/README.md) uses 30 images generated for the project. Its credits file lists the generation method and the parent image of each edit.
 
-The second sample package is derived from:
+The full local sample preview lists credits in `demo-data/credits.txt`. Each local v2 image ZIP contains `CREDITS.txt` and the upstream repository's `LICENSE`. The source directory is a separate download containing only display titles, credits, identifiers and links.
 
-- Source: [`freestylefly/awesome-gpt-image-2`](https://github.com/freestylefly/awesome-gpt-image-2)
-- Observed source commit during curation: `01cfe2a9d656b1cd8d11405545bd41736d15397c`
-- Observed license: **MIT** (notice preserved in `sample-data/licenses/freestylefly-awesome-gpt-image-2-LICENSE`)
-- Permission note: upstream author granted permission to include this repository data as Image Prompt Library sample data. Keep the repository attribution and MIT license notice with redistributed sample assets.
+## Starter pack
 
-## License boundary
+- **162 original entries** from [wuyoscar/gpt_image_2_skill at 74a6651](https://github.com/wuyoscar/GPT-Image2-Skill/tree/74a665173a19e461fa08f84ae76d800f85d2dd1e). The [original license](https://github.com/wuyoscar/GPT-Image2-Skill/blob/74a665173a19e461fa08f84ae76d800f85d2dd1e/LICENSE) is [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [original copyright and attribution notice](licenses/wuyoscar-gpt_image_2_skill-v1-LICENSE) and the [scope for prompt patterns and gallery documentation](https://github.com/wuyoscar/GPT-Image2-Skill/blob/74a665173a19e461fa08f84ae76d800f85d2dd1e/skills/gpt-image/SKILL.md#L145-L147). The gallery credits [ZeroLu/awesome-gpt-image](https://github.com/ZeroLu/awesome-gpt-image) and individual contributors.
+- **29 additions** from [wuyoscar/GPT-Image2-Skill at a43ac26](https://github.com/wuyoscar/GPT-Image2-Skill/tree/a43ac26e6bd26bd58fafefa49e789321c68192f4). The repository now carries an [MIT notice](licenses/wuyoscar-GPT-Image2-Skill-LICENSE). Keep the original CC BY attribution and any separate contributor terms with their respective material.
 
-The Image Prompt Library code license does not apply to third-party sample data. The sample prompts/images remain subject to their own upstream license terms.
+CC BY 4.0 includes a **No additional restrictions** condition. Preserve credit, link the license and indicate changes when redistributing that material.
 
-CC BY 4.0 includes a **No additional restrictions** condition. Do not apply legal terms or technical measures that legally restrict others from doing anything that CC BY 4.0 permits for the sample-data material.
+## Second pack
 
-When publishing screenshots, demo GIFs, fixtures, or a sample-data release asset, include attribution to `wuyoscar/gpt_image_2_skill` and CC BY 4.0. For the second sample package, include attribution to `freestylefly/awesome-gpt-image-2` and the MIT license notice.
+[freestylefly/awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) supplied [371 entries at 3b72a53](https://github.com/freestylefly/awesome-gpt-image-2/tree/3b72a5326010ffd9efedd3d57d2f292b13fff304) and [173 additions at 1622bb6](https://github.com/freestylefly/awesome-gpt-image-2/tree/1622bb6547f7044acfcc7391af548e72d1b47029). Keep its [MIT notice](licenses/freestylefly-awesome-gpt-image-2-LICENSE).
+
+The [April 2026 project record](https://github.com/EddieTYP/image-prompt-library/blob/8c51ed96f0ec2dca820a3ac5a21bae781d30999e/sample-data/ATTRIBUTION.md) records permission from the maintainer to include an earlier collection as sample data. Coverage of later additions and of individual third-party works is unconfirmed. The [upstream statement](https://github.com/freestylefly/awesome-gpt-image-2/blob/1622bb6547f7044acfcc7391af548e72d1b47029/docs/disclaimer.md) identifies community sources, including YouMind and OpenNana, and reserves the rights of individual creators. Check the linked work's terms before reusing it elsewhere.
+
+## Changes in Image Prompt Library
+
+We selected examples, grouped them by subject, edited display titles and supplied translations. The sample packs preserve source prompts and image files. In the demo, images are resized and converted to WebP. The illustrated guides use crops and shorter captions. See the [screenshot credits](https://github.com/EddieTYP/image-prompt-library/blob/main/docs/assets/guide/CREDITS.md).
+
+## Distribution review
+
+Check the original author, any reference images, translations, screenshots and the intended use of each work. Where rights are unclear, share only the source directory. A repository license alone may leave individual works outside its scope.
+
+Before committing, run `python scripts/check-sample-distribution.py source` against the proposed Git index. Keep local previews and all prompt manifests outside the tracked tree. Ignoring an existing file does not untrack it or change historical releases.
+
+The public demo and installer have separate review records in `sample-data/distribution.json`. Check each surface before publication.
+
+| Command | Scope |
+| --- | --- |
+| `python scripts/check-sample-distribution.py demo` after `npm run build:demo` | The generated demo catalog, credits, artwork and previews |
+| `python scripts/check-sample-distribution.py installer` | The installer’s sample notices and the importer that selects and verifies optional downloads |
+
+Record the matching `sha256` and an HTTPS `evidence` link only after review. A pending record keeps the existing Pages site in place or stops the release before assets change. Keep private correspondence outside the repository. An installer review does not authorize republishing the optional packs. Review external archives, screenshots and any separate source directory before sharing them.

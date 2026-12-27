@@ -11,6 +11,12 @@ library/generation-references/*
 .env
 backups/
 .local-work/
+# Optional catalog materials stay on the host, including previously exported previews.
+/sample-data/manifests/
+/frontend/public/demo-data/
+/docs/assets/screenshots/
+/docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json
+/packs/
 .worktrees/
 .superpowers/
 .agents/

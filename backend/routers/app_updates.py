@@ -8,19 +8,27 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request as UrlRequest
 from urllib.request import url2pathname, urlopen
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from backend.config import resolve_app_version
 from backend.db import connect
-from backend.services.generation_jobs import GenerationJobRepository
+from backend.services.app_upgrade import (
+    claim_update, discard_stage, installed_prefix, prefix_transaction, previous_version, read_receipt, release_stage,
+    release_update, write_receipt,
+)
+from backend.services.generation_jobs import OPENAI_IMAGES_PROVIDER, GenerationJobRepository
+from backend.services.update_gate import local_update_browser
 
 router = APIRouter(tags=["app-updates"])
 
@@ -34,8 +42,8 @@ RELEASE_RE = re.compile(
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_RELEASE_BASE_URL = "https://github.com/EddieTYP/image-prompt-library/releases/download"
 LATEST_RELEASE_URL = "https://github.com/EddieTYP/image-prompt-library/releases/latest"
-UPDATE_TIMEOUT_SECONDS = 180
 UPDATE_LOCK = threading.Lock()
+UPDATE_PREPARATION = threading.Lock()
 UPDATE_CHECK_CACHE_LOCK = threading.Lock()
 UPDATE_CHECK_SUCCESS_TTL_SECONDS = 24 * 60 * 60
 UPDATE_CHECK_FAILURE_TTL_SECONDS = 15 * 60
@@ -49,6 +57,7 @@ class ReleaseCheckError(RuntimeError):
 class ActiveGenerationJobs(BaseModel):
     running: int = 0
     queued: int = 0
+    paid_running: int = 0
 
     @property
     def total(self) -> int:
@@ -72,19 +81,19 @@ class UpdateStatus(BaseModel):
 
 
 class AppUpdateRequest(BaseModel):
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     target_version: str | None = None
     cancel_active_generation_jobs: bool = False
 
 
 class AppUpdateResult(BaseModel):
+    job_id: str
     status: str
     target_version: str
     cancelled_generation_jobs: int = 0
     restart_mode: str = "manual"
     requires_manual_restart: bool = True
     message: str
-    stdout: str = ""
-    stderr: str = ""
 
 
 def utc_now() -> str:
@@ -101,7 +110,6 @@ def app_root() -> Path:
 
 def appctl_path() -> Path:
     return app_root() / "scripts" / "appctl.sh"
-
 
 
 def release_asset_urls(version: str) -> dict[str, str]:
@@ -122,11 +130,6 @@ def release_asset_urls(version: str) -> dict[str, str]:
 def open_url_text(url: str, timeout: int = 5) -> str:
     with urlopen(url, timeout=timeout) as response:  # noqa: S310 - controlled release URLs or local file:// override.
         return response.read().decode("utf-8")
-
-
-def open_url_bytes(url: str, timeout: int = 5) -> bytes:
-    with urlopen(url, timeout=timeout) as response:  # noqa: S310 - controlled release URLs or local file:// override.
-        return response.read()
 
 
 def resolve_url(url: str, timeout: int = 5) -> str:
@@ -164,7 +167,7 @@ def local_release_root() -> Path | None:
     parsed = urlparse(base)
     if parsed.scheme != "file":
         return None
-    path = unquote(parsed.path)
+    path = parsed.path
     if parsed.netloc and parsed.netloc.lower() not in {"", "localhost"}:
         path = f"//{parsed.netloc}{path}"
     return Path(url2pathname(path))
@@ -226,20 +229,25 @@ def github_release_versions(limit: int = 10) -> list[str]:
     return sorted(set(versions), key=version_sort_key, reverse=True)
 
 
-def release_manifest_is_compatible(version: str) -> bool:
+@lru_cache(maxsize=16)
+def _manifest_capabilities(url: str, version: str) -> frozenset[str]:
     try:
-        manifest = json.loads(open_url_text(release_asset_urls(version)["manifest"], timeout=5))
-    except Exception:
-        return False
-    capability = "windows-powershell-v1" if sys.platform == "win32" else "posix-shell-v1"
-    return bool(
-        isinstance(manifest, dict)
-        and manifest.get("name") == "image-prompt-library"
-        and manifest.get("version") == version
-        and manifest.get("artifact") == f"image-prompt-library-{version}.tar.gz"
-        and isinstance(manifest.get("capabilities"), list)
-        and capability in manifest["capabilities"]
-    )
+        manifest = json.loads(open_url_text(url, timeout=5))
+    except (OSError, ValueError, HTTPException, ReleaseCheckError):
+        return frozenset()
+    if (not isinstance(manifest, dict) or manifest.get("name") != "image-prompt-library"
+            or manifest.get("version") != version
+            or manifest.get("artifact") != f"image-prompt-library-{version}.tar.gz"
+            or not isinstance(manifest.get("capabilities"), list)
+            or not all(isinstance(cap, str) for cap in manifest["capabilities"])):
+        return frozenset()
+    return frozenset(manifest["capabilities"])
+
+
+def release_manifest_is_compatible(version: str, *, managed: bool = False) -> bool:
+    capabilities = _manifest_capabilities(release_asset_urls(version)["manifest"], version)
+    platform = "windows-powershell-v1" if sys.platform == "win32" else "posix-shell-v1"
+    return platform in capabilities and (not managed or "managed-update-v1" in capabilities)
 
 
 def github_latest_release_version() -> str:
@@ -264,6 +272,7 @@ def github_latest_release_version() -> str:
 
 
 def latest_complete_release() -> str | None:
+    _manifest_capabilities.cache_clear()
     if local_release_root() is not None:
         local_versions = local_release_versions()
         return local_versions[0] if local_versions else None
@@ -297,7 +306,7 @@ def cached_latest_complete_release(*, force_refresh: bool = False) -> str | None
         return latest
 
 
-def verify_complete_release(version: str) -> dict[str, str]:
+def verify_complete_release(version: str, *, stage: Path | None = None) -> dict[str, str]:
     version = validate_version(version)
     urls = release_asset_urls(version)
     manifest_raw = open_url_text(urls["manifest"])
@@ -315,8 +324,12 @@ def verify_complete_release(version: str) -> dict[str, str]:
         or manifest.get("artifact") != expected_artifact
     ):
         raise HTTPException(status_code=409, detail="Release manifest identity mismatch")
-    artifact_bytes = open_url_bytes(urls["artifact"])
-    actual_sha = hashlib.sha256(artifact_bytes).hexdigest()
+    if stage is not None:
+        platform = "windows-powershell-v1" if sys.platform == "win32" else "posix-shell-v1"
+        capabilities = manifest.get("capabilities")
+        if (not isinstance(capabilities, list)
+                or platform not in capabilities or "managed-update-v1" not in capabilities):
+            raise HTTPException(409, detail={"error": "incompatible_release"})
     expected_sha = str(manifest.get("sha256") or "").strip()
     checksum_lines = [line.strip() for line in checksum_raw.splitlines() if line.strip()]
     checksum_match = re.match(r"^([0-9a-fA-F]{64})(?:\s+.*)?$", checksum_lines[0]) if len(checksum_lines) == 1 else None
@@ -327,16 +340,31 @@ def verify_complete_release(version: str) -> dict[str, str]:
     checksum_sha = checksum_match.group(1)
     if expected_sha.lower() != checksum_sha.lower():
         raise HTTPException(status_code=409, detail="Release checksum sidecar mismatch")
+    digest = hashlib.sha256()
+    destination = (stage / expected_artifact).open("xb") if stage else nullcontext(None)
+    with destination as output, urlopen(urls["artifact"], timeout=30) as response:  # noqa: S310
+        while chunk := response.read(1024 * 1024):
+            digest.update(chunk)
+            if output:
+                output.write(chunk)
+    actual_sha = digest.hexdigest()
     if expected_sha.lower() != actual_sha.lower():
         raise HTTPException(status_code=409, detail="Release manifest checksum mismatch")
+    if stage:
+        (stage / f"image-prompt-library-{version}.manifest.json").write_bytes(manifest_raw.encode("utf8"))
+        (stage / (expected_artifact + ".sha256")).write_bytes(checksum_raw.encode("utf8"))
     return {"artifact_url": urls["artifact"], "sha256": actual_sha}
 
 
 def active_generation_jobs(library_path: Path) -> ActiveGenerationJobs:
-    with connect(library_path) as conn:
-        queued = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status='queued'").fetchone()[0]
-        running = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status='running'").fetchone()[0]
-    return ActiveGenerationJobs(queued=int(queued), running=int(running))
+    with closing(connect(library_path)) as conn:
+        queued, running, paid = conn.execute(
+            """SELECT COUNT(CASE WHEN status='queued' THEN 1 END),
+                      COUNT(CASE WHEN status='running' THEN 1 END),
+                      COUNT(CASE WHEN status='running' AND provider=? THEN 1 END)
+               FROM generation_jobs WHERE status IN ('queued','running')""", (OPENAI_IMAGES_PROVIDER,),
+        ).fetchone()
+    return ActiveGenerationJobs(queued=queued, running=running, paid_running=paid)
 
 
 def cancel_active_generation_jobs(library_path: Path) -> int:
@@ -372,49 +400,36 @@ def detect_service_mode() -> str:
     return "launchd" if detected_launchd_service_label() else "foreground"
 
 
-def detect_update_capability() -> tuple[str, str | None]:
+def detect_update_capability(request: Request) -> tuple[str, str | None]:
     """Return the truthful update path for this app checkout."""
     root = app_root()
     if (root / ".git").exists() or not (root / "VERSION").is_file():
         return "source", "source_checkout_managed_outside_app"
-    if sys.platform == "win32":
-        return "command_only", "windows_requires_powershell_cli"
+    if not local_update_browser(request):
+        return "local_only", "open_on_host"
+    if not getattr(request.app.state, "update_shutdown", None) or installed_prefix(root) is None:
+        return "command_only", "managed_start_required"
     return "in_app", None
 
 
-def run_installer_update(*, target_version: str) -> dict[str, str | bool]:
-    update_capability, update_reason = detect_update_capability()
-    if update_capability != "in_app":
-        raise HTTPException(
-            status_code=409,
-            detail={"error": "update_unavailable", "update_capability": update_capability, "reason": update_reason},
-        )
-    env = os.environ.copy()
-    env.setdefault("PYTHON", sys.executable)
-    command = ["bash", str(appctl_path()), "update", "--version", target_version]
-    result = subprocess.run(command, cwd=str(app_root()), env=env, text=True, capture_output=True, timeout=UPDATE_TIMEOUT_SECONDS)
-    if result.returncode != 0:
-        raise HTTPException(status_code=500, detail={"error": "update_failed", "stderr": result.stderr[-2000:]})
-    return {"ok": True, "target_version": target_version, "stdout": result.stdout[-4000:], "stderr": result.stderr[-4000:]}
-
-
-def schedule_launchd_restart() -> None:
-    label = os.environ.get("IMAGE_PROMPT_LIBRARY_SERVICE_LABEL") or detected_launchd_service_label() or "com.eddietyp.image-prompt-library"
-    command = 'sleep 1; exec "$1" service restart --label "$2"'
-    subprocess.Popen(
-        ["/bin/sh", "-c", command, "image-prompt-library-restart", str(appctl_path()), label],
-        cwd=str(app_root()),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+@router.get("/app-update/progress")
+def update_progress(request: Request, response: Response):
+    """Local, non-cached readback. Never check GitHub during restart polling."""
+    if not local_update_browser(request):
+        raise HTTPException(403, detail={"error": "local_update_only"})
+    response.headers["Cache-Control"] = "no-store"
+    prefix = getattr(request.app.state, "update_prefix", None)
+    preparing = getattr(request.app.state, "update_preparing", None)
+    job = preparing or (read_receipt(prefix) if prefix else None)
+    return {"version": resolve_app_version(app_root()), "job": job}
 
 
 @router.get("/update-status", response_model=UpdateStatus)
-def get_update_status(request: Request, refresh: bool = False):
-    current = os.environ.get("IMAGE_PROMPT_LIBRARY_VERSION") or resolve_app_version(app_root())
+def get_update_status(request: Request, response: Response, refresh: bool = False):
+    response.headers["Cache-Control"] = "no-store"
+    current = resolve_app_version(app_root())
     active = active_generation_jobs(request.app.state.library_path)
-    update_capability, update_reason = detect_update_capability()
+    update_capability, update_reason = detect_update_capability(request)
     service_mode = detect_service_mode()
     if update_capability == "source":
         return UpdateStatus(
@@ -424,8 +439,8 @@ def get_update_status(request: Request, refresh: bool = False):
             update_reason=update_reason,
             service_mode=service_mode,
             active_generation_jobs=active,
-            can_restart=service_mode == "launchd",
-            requires_manual_restart=service_mode != "launchd",
+            can_restart=update_capability == "in_app",
+            requires_manual_restart=update_capability != "in_app",
         )
     try:
         latest = cached_latest_complete_release(force_refresh=refresh)
@@ -438,29 +453,32 @@ def get_update_status(request: Request, refresh: bool = False):
             update_reason=update_reason,
             service_mode=service_mode,
             active_generation_jobs=active,
-            can_restart=service_mode == "launchd",
-            requires_manual_restart=service_mode != "launchd",
+            can_restart=update_capability == "in_app",
+            requires_manual_restart=update_capability != "in_app",
         )
     update_available = bool(latest and version_sort_key(latest) > version_sort_key(current))
+    if (update_available and update_capability == "in_app"
+            and not release_manifest_is_compatible(latest, managed=True)):
+        update_capability, update_reason = "command_only", "managed_release_required"
     return UpdateStatus(
         current_version=current,
         latest_version=latest,
         update_available=update_available,
         release_url=f"https://github.com/EddieTYP/image-prompt-library/releases/tag/{latest}" if latest else None,
-        update_command=f"image-prompt-library update --version {latest}" if latest and update_capability != "source" else None,
+        update_command=f"image-prompt-library update --version {latest}" if latest and update_capability != "local_only" else None,
         checked_at=utc_now(),
         update_capability=update_capability,
         update_reason=update_reason,
         service_mode=service_mode,
         active_generation_jobs=active,
-        can_restart=service_mode == "launchd",
-        requires_manual_restart=service_mode != "launchd",
+        can_restart=update_capability == "in_app",
+        requires_manual_restart=update_capability != "in_app",
     )
 
 
-@router.post("/app-update/jobs", response_model=AppUpdateResult)
+@router.post("/app-update/jobs", response_model=AppUpdateResult, status_code=202)
 def start_app_update(payload: AppUpdateRequest, request: Request):
-    update_capability, update_reason = detect_update_capability()
+    update_capability, update_reason = detect_update_capability(request)
     if update_capability != "in_app":
         raise HTTPException(
             status_code=409,
@@ -470,38 +488,88 @@ def start_app_update(payload: AppUpdateRequest, request: Request):
                 "reason": update_reason,
             },
         )
-    if not UPDATE_LOCK.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail={"error": "update_in_progress"})
+    state = request.app.state
+    if not UPDATE_PREPARATION.acquire(blocking=False):
+        raise HTTPException(409, detail={"error": "update_in_progress"})
+    job = payload.request_id or uuid.uuid4().hex
+    staged = False
     try:
+        if getattr(state, "update_installed", False):
+            raise HTTPException(409, detail={"error": "update_in_progress"})
+        current = resolve_app_version(app_root())
         if payload.target_version:
-            target_version = validate_version(payload.target_version)
-        else:
-            try:
-                target_version = validate_version(latest_complete_release() or "")
-            except (ReleaseCheckError, HTTPException, URLError, OSError, ValueError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=503, detail={"error": "release_check_failed"}) from exc
-        active = active_generation_jobs(request.app.state.library_path)
-        if active.total and not payload.cancel_active_generation_jobs:
-            raise HTTPException(status_code=409, detail={"error": "active_generation_jobs", "running_count": active.running, "queued_count": active.queued})
-        verify_complete_release(target_version)
-        cancelled = cancel_active_generation_jobs(request.app.state.library_path) if payload.cancel_active_generation_jobs else 0
-        active = active_generation_jobs(request.app.state.library_path)
-        if active.total:
-            raise HTTPException(status_code=409, detail={"error": "active_generation_jobs", "running_count": active.running, "queued_count": active.queued})
-        update_result = run_installer_update(target_version=target_version)
-        service_mode = detect_service_mode()
-        restart_mode = "launchd" if service_mode == "launchd" else "manual"
-        if restart_mode == "launchd":
-            schedule_launchd_restart()
-        return AppUpdateResult(
-            status="installed",
-            target_version=target_version,
-            cancelled_generation_jobs=cancelled,
-            restart_mode=restart_mode,
-            requires_manual_restart=restart_mode != "launchd",
-            message="Update installed. Restart the app to use the new version." if restart_mode != "launchd" else "Update installed. The macOS service will restart automatically.",
-            stdout=str(update_result.get("stdout") or ""),
-            stderr=str(update_result.get("stderr") or ""),
-        )
+            validate_version(payload.target_version)
+            # Survives a tab reload or dropped response during a slow download.
+            # Only an accepted job needs to survive this serving process.
+            state.update_preparing = {"id": job, "target_version": payload.target_version, "phase": "checking"}
+        try:
+            latest = cached_latest_complete_release(force_refresh=True)
+            target = validate_version(payload.target_version or latest or "")
+            if (target != latest or not is_stable_version(target)
+                    or version_sort_key(target) <= version_sort_key(current)):
+                raise HTTPException(409, detail={"error": "release_changed"})
+            if not payload.cancel_active_generation_jobs:
+                _require_idle(state.library_path)
+            # Download once, while the app is available. The installer checks
+            # these bytes again against the digest passed over the handoff.
+            stage = release_stage(state.update_prefix, job)
+            stage.mkdir(mode=0o700)
+            staged = True
+            verified = verify_complete_release(target, stage=stage)
+        except (ReleaseCheckError, URLError, OSError, ValueError) as exc:
+            raise HTTPException(409, detail={"error": "release_check_failed"}) from exc
+
+        # No network access under the paid-submission lock. Writers admitted
+        # during download must finish before the last queue check.
+        if not state.update_gate.freeze():
+            raise HTTPException(409, detail={"error": "write_in_progress"})
+        try:
+            with UPDATE_LOCK:
+                return _accept_update(state, payload, job, target, verified["sha256"])
+        finally:
+            if not getattr(state, "update_installed", False):
+                state.update_gate.resume()
     finally:
-        UPDATE_LOCK.release()
+        state.update_preparing = None
+        UPDATE_PREPARATION.release()
+        if staged and not getattr(state, "update_installed", False):
+            discard_stage(state.update_prefix, job, target)
+
+
+def _require_idle(library: Path) -> None:
+    active = active_generation_jobs(library)
+    if active.total:
+        raise HTTPException(409, detail={"error": "active_generation_jobs",
+                                         "running_count": active.running, "queued_count": active.queued})
+
+
+def _accept_update(state, payload: AppUpdateRequest, job: str, target: str, digest: str) -> AppUpdateResult:
+    prefix = state.update_prefix
+    try:
+        with prefix_transaction(prefix):
+            if installed_prefix(app_root()) != prefix:
+                raise HTTPException(409, detail={"error": "release_changed"})
+            previous_version(prefix)
+            claim_update(prefix, job, state.library_path)
+    except FileExistsError as exc:
+        raise HTTPException(409, detail={"error": "update_in_progress"}) from exc
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(503, detail={"error": "update_unavailable"}) from exc
+    try:
+        cancelled = cancel_active_generation_jobs(state.library_path) if payload.cancel_active_generation_jobs else 0
+        _require_idle(state.library_path)
+        write_receipt(prefix, job, target, "accepted")
+        try:
+            state.update_shutdown(job, target, digest)
+        except Exception:
+            write_receipt(prefix, job, target, "failed")
+            raise
+        state.update_installed = True
+    except Exception:
+        release_update(prefix, job, state.library_path)
+        raise
+    return AppUpdateResult(
+        job_id=job, status="accepted", target_version=target, cancelled_generation_jobs=cancelled,
+        restart_mode="managed", requires_manual_restart=False,
+        message="Update accepted. Waiting for the installed service to restart.",
+    )

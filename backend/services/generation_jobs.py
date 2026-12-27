@@ -9,15 +9,16 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from contextlib import nullcontext, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from io import BytesIO
-from threading import RLock
+from threading import Lock, RLock
+from typing import NamedTuple, Sequence
 
 from PIL import Image, UnidentifiedImageError
 
 from backend.config import resolve_library_storage_path
-from backend.db import connect, init_db
-from backend.repositories import ItemRepository, StoredImageInput, new_id, now
+from backend.db import connect
+from backend.repositories import ItemRepository, StoredImageInput, item_etag, new_id, now
 from backend.schemas import (
     GenerationJobAcceptAsNewItemRequest,
     GenerationJobAcceptResult,
@@ -27,20 +28,69 @@ from backend.schemas import (
     GenerationJobSetRecord,
     GenerationJobRetryResult,
     GenerationProviderQueueState,
+    ImageRecord,
     ItemCreate,
+    ItemDetail,
     PromptIn,
 )
 from backend.services.credential_safety import contains_embedded_credential, sanitize_structured_credentials
-from backend.services.image_store import MAX_IMAGE_PIXELS, _atomic_write_bytes, store_image
+from backend.services.library_cleanup import LibraryCleanupService
+from backend.services.image_store import (
+    MAX_IMAGE_PIXELS, PreparedImage, _atomic_write_bytes, _file_sha256, media_write_lock,
+    prepare_image, store_image, store_prepared_image,
+)
+
+
+class _SetMember(NamedTuple):
+    """The fields needed to resolve retries and count a set without loading its inputs."""
+    id: str
+    status: str
+    generation_group_id: str
+    generation_group_index: int | None
+    metadata: dict
+
+    @classmethod
+    def from_row(cls, row) -> _SetMember:
+        metadata = _from_json(row["metadata"], {})
+        return cls(row["id"], row["status"], row["generation_group_id"],
+                   row["generation_group_index"], metadata if isinstance(metadata, dict) else {})
 
 
 class GenerationJobConflict(ValueError):
-    pass
+    conflict_code: str | None = None
 
 
+class InterruptedGenerationSave(GenerationJobConflict):
+    conflict_code = "generation-save-interrupted"
+
+
+class GenerationSaveTargetLost(GenerationJobConflict):
+    conflict_code = "generation-save-target-lost"
+
+    def __init__(self):
+        super().__init__("The target item or image changed during the interrupted save. Download the result or discard it.")
+
+
+class MissingGenerationReceipt(GenerationJobConflict):
+    """Do not dispatch when a tab is looking up an unacknowledged request."""
+
+
+class GenerationSaveChanged(GenerationJobConflict):
+    """A retry changed the request after this result had already been saved."""
+
+    conflict_code = "generation-save-changed"
+
+    def __init__(self):
+        super().__init__(
+            "This result was already saved. The latest changes were not applied. Open the saved item to edit it."
+        )
+
+
+OPENAI_IMAGES_PROVIDER = "openai_images_api"
 MAX_GENERATION_INPUT_IMAGES = 4
+MAX_API_UPLOAD_BYTES = 30 * 1024 * 1024
 GENERATION_INPUT_LIMITS = {"xai_grok_oauth": 3}
-PreparedReferenceImage = tuple[bytes, str, str | None, str | None, str | None]
+PreparedReferenceImage = tuple[int, bytes, str, str | None, str | None, str | None]
 STALE_RUNNING_JOB_AFTER = timedelta(minutes=10)
 STALE_RUNNING_JOB_ERROR = "Generation took too long and may have stalled. Retry to run it again."
 GENERATION_RESULT_ROOT = "generation-results"
@@ -49,9 +99,19 @@ GENERATION_INPUT_IMAGE_ROOTS = {GENERATION_RESULT_ROOT, GENERATION_REFERENCE_ROO
 _ACCEPT_CLAIM_METADATA_KEY = "_generation_accept_claim"
 _ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY = "_generation_accept_claim_at"
 _ACCEPT_ARTIFACTS_METADATA_KEY = "_generation_accept_artifacts"
+_SELECT_JOBS_WITH_DESTINATION = """
+    SELECT generation_jobs.*,
+           accepted_item.id AS accepted_item_id,
+           accepted_item.title AS accepted_item_title
+    FROM generation_jobs
+    LEFT JOIN images AS accepted_image ON accepted_image.id=generation_jobs.accepted_image_id
+    LEFT JOIN items AS accepted_item ON accepted_item.id=accepted_image.item_id
+"""
 # Persist UTC wall-clock age so a lease remains recoverable after restart.
 ACCEPT_CLAIM_LEASE_AFTER = timedelta(minutes=10)
 _DISCARD_REPAIR_LOCK = RLock()
+_ACTIVE_DISCARDS: set[tuple[Path, str]] = set()
+_ACTIVE_DISCARDS_LOCK = Lock()
 logger = logging.getLogger(__name__)
 
 
@@ -65,16 +125,22 @@ def _verify_image_file(path: Path) -> str:
     return Image.MIME.get(image_format or "", "image/png")
 
 
-def _validate_storeable_image_bytes(data: bytes) -> None:
+def _validate_storeable_image_bytes(data: bytes, *, staging: bool = False) -> tuple[int, int]:
     try:
         with Image.open(BytesIO(data)) as image:
             width, height = image.size
             if width * height > MAX_IMAGE_PIXELS:
                 raise GenerationJobConflict(f"Generation image is too large: {width}x{height}")
-            image.verify()
+            # JPEG verify() only checks the header. Decode before publishing
+            # success, so a truncated response can't fail later at save time.
+            if staging and image.format == "JPEG":
+                image.load()
+            else:
+                image.verify()
+            return width, height
     except GenerationJobConflict:
         raise
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
         raise GenerationJobConflict("Generation image is invalid") from exc
 
 
@@ -160,6 +226,12 @@ def _from_json(raw: str | None, fallback):
 
 def _classify_error(message: str) -> str:
     lowered = (message or "").lower()
+    if lowered.startswith("direct input "):
+        return "direct_input"
+    if lowered.startswith("direct overlay "):
+        return "direct_overlay"
+    if lowered.startswith(("direct returned ", "direct requires ", "direct did not return ")):
+        return "direct_cutout"
     if any(term in lowered for term in ("rate limit", "rate_limit", "rate-limit", "too many", "slow down", "retry later", "429")):
         return "rate_limited"
     if any(term in lowered for term in ("timeout", "timed out")):
@@ -235,16 +307,98 @@ def sanitize_generation_error(error: str) -> str:
     return message[:1000]
 
 
+def reported_image_quality(image: dict, envelope: dict) -> str | None:
+    """A response may report a level the provider doesn't offer as an input."""
+    for entry in (image, envelope):
+        value = entry.get("quality")
+        if isinstance(value, str) and value.strip().lower() in {"auto", "low", "medium", "standard", "high", "xhigh", "max"}:
+            return value.strip().lower()
+    return None
+
+
 def sanitize_generation_parameters(parameters: object, *, redact_image_data: bool = False) -> dict:
     return sanitize_structured_credentials(parameters, redact_image_data=redact_image_data)
+
+
+def _has_private_cutout_inputs(parameters: dict) -> bool:
+    edit = parameters.get("image_edit")
+    return isinstance(edit, dict) and (edit.get("mode") in ("refine", "local_cutout") or is_direct_cutout(parameters))
+
+
+def is_canvas_edit(parameters: dict) -> bool:
+    edit = parameters.get("image_edit")
+    return isinstance(edit, dict) and edit.get("mode") in ("whole", "notes", "erase")
+
+
+def canvas_source_sha256(job: GenerationJobRecord, spec: dict, library_path: Path) -> str:
+    """Recover the checksum of an editor snapshot, including pre-digest jobs."""
+    if spec.get("source_sha256"):
+        return spec["source_sha256"]
+    path = Path(spec.get("result_path") or "")
+    owner_id = job.metadata.get("legacy_edit_source_id", job.id)
+    if len(path.parts) != 3 or path.parts[:2] != (GENERATION_REFERENCE_ROOT, owner_id):
+        raise GenerationJobConflict("Reopen the source image to edit it again")
+    for item in job.metadata.get("reference_image_copies", []):
+        if isinstance(item, dict) and item.get("copied_path") == path.as_posix() and item.get("sha256"):
+            return item["sha256"]
+    # Older gallery snapshots have no copy metadata. Only accept the exact
+    # job-owned filename and content recorded by the historical gallery clone.
+    if spec.get("cloned_from_library") and spec.get("image_id") and spec.get("source") == "library":
+        source, _ = resolve_generation_input_image_path(library_path, path.as_posix())
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        if path.stem == f"from-library-{spec['image_id']}-{digest[:12]}":
+            return digest
+    raise GenerationJobConflict("This generation reference is no longer available")
+
+
+def is_direct_cutout(parameters: dict) -> bool:
+    edit = parameters.get("image_edit")
+    return isinstance(edit, dict) and edit.get("mode") == "cutout" and edit.get("method") == "direct"
+
+
+LOCAL_EDIT_MODES = ("resize", "refine", "local_cutout")
+
+
+def is_subject_cutout(job: GenerationJobRecord) -> bool:
+    edit = job.parameters.get("image_edit")
+    return isinstance(edit, dict) and edit.get("mode") == "local_cutout" and edit.get("method") == "subject"
 
 
 def _generation_provenance_parameters(parameters: dict) -> dict:
     # Working marks belong to the job, not the saved card or its exports.
     edit = parameters.get("image_edit")
-    if isinstance(edit, dict) and edit.get("mode") in ("notes", "selection", "erase"):
-        parameters = {**parameters, "image_edit": {"mode": edit["mode"]}}
+    if _has_private_cutout_inputs(parameters):
+        # The pre-cutout image and working cutout are local editor snapshots,
+        # not reusable generation references on the saved card.
+        parameters = {key: value for key, value in parameters.items() if key != "input_images"}
+    if isinstance(edit, dict) and edit.get("mode") in ("whole", "notes", "selection", "erase", "refine", "local_cutout"):
+        summary = {"mode": edit["mode"]}
+        if edit["mode"] == "refine" and edit.get("method") == "overlay":
+            summary["method"] = "overlay"
+        parameters = {**parameters, "image_edit": summary}
     return sanitize_generation_parameters(parameters, redact_image_data=True)
+
+
+def _saved_variant_prompts(prompts: list[PromptIn], provenance: dict) -> list[PromptIn]:
+    # The first stored prompt is displayed by default. It can be a translation.
+    usable = [i for i, prompt in enumerate(prompts) if prompt.text.strip()]
+    if not usable:
+        raise GenerationJobConflict("Provide a non-empty prompt to save the result")
+    originals = [i for i in usable if prompts[i].is_original]
+    if len(originals) > 1:
+        raise GenerationJobConflict("Choose one original prompt to save the result")
+    primary = next((i for i in usable if prompts[i].is_primary), usable[0])
+    original = originals[0] if originals else primary
+    result = []
+    for index, prompt in enumerate(prompts):
+        details = sanitize_generation_parameters(prompt.provenance, redact_image_data=True)
+        details.update(provenance, source_language=prompts[original].language)
+        result.append(PromptIn(
+            language=prompt.language, text=prompt.text, is_primary=index == primary,
+            is_original=index == original, provenance=details,
+        ))
+    result.insert(0, result.pop(primary))
+    return result
 
 
 def _parse_timestamp(value: str | None) -> datetime | None:
@@ -300,6 +454,11 @@ def _accept_claim_mode(metadata: dict) -> str | None:
     return None
 
 
+def _legacy_accept_claim(metadata: dict) -> bool:
+    claim = metadata.get(_ACCEPT_CLAIM_METADATA_KEY)
+    return bool(claim) and not (isinstance(claim, dict) and claim.get("atomic") is True)
+
+
 def _accept_claim_is_stale(metadata: dict, updated_at: str | None) -> bool:
     _, claimed_at, present = _accept_claim_info(metadata, updated_at)
     if not present or claimed_at is None:
@@ -311,10 +470,15 @@ class GenerationJobRepository:
 
     def __init__(self, library_path: Path | str):
         self.library_path = Path(library_path)
-        init_db(self.library_path)
+        # ItemRepository initializes the same database, including migrations.
         self.items = ItemRepository(self.library_path)
 
-    def _create_once(self, payload: GenerationJobCreate, request_id: str, count: int | None):
+    def create_once(self, payload: GenerationJobCreate, request_id: str, count: int | None, *, recover_only: bool = False):
+        """Return the durable result and whether this call actually inserted it.
+
+        A receipt replay can recover a lost response. It can never authorize
+        another paid execution, even if the original record still says queued.
+        """
         fingerprint = hashlib.sha256(json.dumps(
             {"job": payload.model_dump(), "count": count}, sort_keys=True, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
@@ -329,15 +493,41 @@ class GenerationJobRepository:
             if existing:
                 if existing["payload_hash"] != fingerprint:
                     raise GenerationJobConflict("Generation request ID was already used with different content")
+                if existing["result_id"] == "":
+                    raise MissingGenerationReceipt("This request is closed. Check API usage before sending again.")
                 try:
                     return (self.get_job(existing["result_id"], _connection=conn) if count is None
-                            else self.get_generation_set(existing["result_id"], _connection=conn))
+                            else self.get_generation_set(existing["result_id"], _connection=conn)), False
                 except KeyError as exc:
                     raise GenerationJobConflict("Original generation request is no longer available; it will not be recreated") from exc
-            result = (self._create_job(payload, _connection=conn) if count is None
-                      else self._create_job_set(payload, count, _connection=conn))
-            result_id = result.id if count is None else result.generation_group_id
+            if recover_only:
+                # A receipt lookup can overtake the original POST. Close its
+                # UUID in this transaction before allowing the tab to release
+                # it. An empty result ID cannot identify a real job or set.
+                conn.execute(
+                    "INSERT INTO generation_creation_requests(request_id, payload_hash, result_id, created_at) VALUES(?,?,?,?)",
+                    (request_id, fingerprint, "", now()),
+                )
+                conn.commit()
+                raise MissingGenerationReceipt("No matching receipt in this library. Check API usage before sending again.")
+            if payload.provider == OPENAI_IMAGES_PROVIDER:
+                payload = self._verified_sources(payload, conn)
+            created_ids = []
             try:
+                if count is None:
+                    # Reserve the ID before the first snapshot. A later reference
+                    # can fail validation before _create_job inserts a row.
+                    job_id = new_id("gen")
+                    directory = self.library_path / GENERATION_REFERENCE_ROOT / job_id
+                    if directory.exists() or directory.is_symlink():
+                        raise GenerationJobConflict("A reference directory already exists for this request")
+                    created_ids.append(job_id)
+                    result = self._create_job(payload, _connection=conn, _job_id=job_id)
+                    result_id = result.id
+                else:
+                    result = self._create_job_set(payload, count, _connection=conn)
+                    created_ids.extend(job.id for job in result.jobs)
+                    result_id = result.generation_group_id
                 conn.execute(
                     "INSERT INTO generation_creation_requests(request_id, payload_hash, result_id, created_at) VALUES(?,?,?,?)",
                     (request_id, fingerprint, result_id, now()),
@@ -345,26 +535,136 @@ class GenerationJobRepository:
                 conn.commit()
             except Exception:
                 conn.rollback()
-                for job in ([result] if count is None else result.jobs):
+                for job_id in created_ids:
                     # Do not remove references if a commit actually survived.
-                    if conn.execute("SELECT 1 FROM generation_jobs WHERE id=?", (job.id,)).fetchone() is None:
-                        self._cleanup_generation_reference_clones(job.id)
+                    if conn.execute("SELECT 1 FROM generation_jobs WHERE id=?", (job_id,)).fetchone() is None:
+                        self._cleanup_generation_reference_clones(job_id)
                 raise
-            return result
+            return result, True
+
+    def _verified_sources(self, payload: GenerationJobCreate, conn) -> GenerationJobCreate:
+        """Authorize only named originals and intact, recorded generation outputs.
+
+        Check after receipt replay so a lost acknowledgement is recoverable even
+        after the source was discarded. Bind the bytes used later by the worker.
+        """
+        inputs = []
+        remaining = MAX_API_UPLOAD_BYTES
+        for raw in payload.parameters.get("input_images", []):
+            spec = dict(raw)
+            if spec.get("data_url"):
+                # Decode once per submission. Each job retains a verified file
+                # for history, never a copy of the large data URL in SQLite.
+                header, _, encoded = spec.pop("data_url").partition(",")
+                suffix = {"data:image/png;base64": ".png", "data:image/jpeg;base64": ".jpg",
+                          "data:image/webp;base64": ".webp"}.get(header)
+                if not suffix or not encoded or len(encoded) > 4 * ((remaining + 2) // 3):
+                    raise GenerationJobConflict("Check image type and combined upload size")
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                    remaining -= len(data)
+                    if remaining < 0:
+                        raise GenerationJobConflict("Combined uploads exceed the limit")
+                    with Image.open(BytesIO(data)) as image:
+                        if image.width * image.height > MAX_IMAGE_PIXELS or Image.MIME.get(image.format) != header[5:-7]:
+                            raise GenerationJobConflict("Check image type and dimensions")
+                        image.verify()
+                except (Image.DecompressionBombError, OSError, ValueError, SyntaxError) as exc:
+                    raise GenerationJobConflict("Invalid API reference image") from exc
+                spec.update(source="uploaded", upload_bytes=data, upload_suffix=suffix,
+                            source_sha256=hashlib.sha256(data).hexdigest())
+            elif spec.get("image_id"):
+                image, _, _ = self.resolve_library_reference(spec["image_id"])
+                spec["source_sha256"] = image.file_sha256
+            elif spec.get("result_path"):
+                path = Path(spec["result_path"])
+                if len(path.parts) != 3 or path.parts[0] not in GENERATION_INPUT_IMAGE_ROOTS:
+                    raise GenerationJobConflict("Choose a recorded image result")
+                try:
+                    owner = self.get_job(path.parts[1], _connection=conn)
+                except KeyError as exc:
+                    raise GenerationJobConflict("Choose a recorded image result") from exc
+                digest = None
+                if path.parts[0] == GENERATION_RESULT_ROOT:
+                    if owner.status in ("succeeded", "accepted") and owner.result_path == path.as_posix():
+                        digest = owner.result_sha256
+                else:
+                    # 'Use these settings' can refer to a retained copy after
+                    # its original result has been discarded.
+                    for item in owner.metadata.get("reference_image_copies", []):
+                        if isinstance(item, dict) and item.get("copied_path") == path.as_posix():
+                            digest = item.get("sha256")
+                            break
+                    if not digest and (owner.provider == OPENAI_IMAGES_PROVIDER or is_direct_cutout(owner.parameters)
+                                       or is_canvas_edit(owner.parameters)):
+                        for item in owner.parameters.get("input_images", []):
+                            if isinstance(item, dict) and item.get("result_path") == path.as_posix():
+                                digest = (canvas_source_sha256(owner, item, self.library_path)
+                                          if is_canvas_edit(owner.parameters) else item.get("source_sha256"))
+                                break
+                if not digest:
+                    raise GenerationJobConflict("This generation reference is no longer available")
+                spec["source_sha256"] = digest
+            inputs.append(spec)
+        return payload.model_copy(update={"parameters": {**payload.parameters, "input_images": inputs}})
 
     def create_job(self, payload: GenerationJobCreate, *, request_id: str | None = None) -> GenerationJobRecord:
         if request_id:
-            return self._create_once(payload, request_id, None)
+            return self.create_once(payload, request_id, None)[0]
         return self._create_job(payload)
 
-    def _create_job(self, payload: GenerationJobCreate, *, _connection=None) -> GenerationJobRecord:
+    def _refinement_sources(self, parameters, conn):
+        # Never use an arbitrary second file as the restore brush. Both
+        # snapshots must be from the selected, completed cutout revision.
+        current, original = parameters["input_images"]
+        path = Path(current["result_path"])
+        if len(path.parts) != 3 or path.parts[0] != GENERATION_RESULT_ROOT:
+            raise GenerationJobConflict("Choose a completed cutout")
+        try:
+            parent = self.get_job(path.parts[1], _connection=conn)
+        except KeyError as exc:
+            raise GenerationJobConflict("Cutout is unavailable") from exc
+        if parameters["image_edit"].get("method") == "overlay" and (
+            not is_direct_cutout(parent.parameters) or parent.metadata.get("generation_route") != "images"
+        ):
+            raise GenerationJobConflict("Choose a completed Direct cutout")
+        refs = parent.parameters.get("input_images")
+        if (parent.status not in ("succeeded", "accepted") or not parent.result_sha256
+                or parent.result_path != current["result_path"]
+                or (parent.parameters.get("image_edit") or {}).get("mode") not in ("cutout", "refine", "local_cutout")
+                or not refs or refs[-1].get("result_path") != original["result_path"]):
+            raise GenerationJobConflict("Choose the original saved with this cutout")
+        raw_path = Path(original["result_path"])
+        if len(raw_path.parts) != 3 or raw_path.parts[:2] != (GENERATION_REFERENCE_ROOT, parent.id):
+            raise GenerationJobConflict("Cutout input is unavailable")
+        digest = refs[-1].get("source_sha256")
+        if not digest:
+            digest = next((item.get("sha256") for item in parent.metadata.get("reference_image_copies", [])
+                           if item.get("copied_path") == original["result_path"]), None)
+        if not digest:
+            raise GenerationJobConflict("Cutout input could not be verified")
+        return [{"source": "generated", "result_path": current["result_path"], "source_sha256": parent.result_sha256},
+                {"source": "generated", "result_path": original["result_path"], "source_sha256": digest}]
+
+    def _create_job(self, payload: GenerationJobCreate, *, _connection=None, _job_id=None) -> GenerationJobRecord:
         if payload.source_item_id:
             self.items.get_item(payload.source_item_id)
         parameters = sanitize_generation_parameters(payload.parameters)
         from backend.services.image_edit import validate_edit, open_edit_image
         try:
             validate_edit(parameters, payload.provider)
-            if "image_edit" in parameters:
+            if parameters.get("image_edit", {}).get("mode") == "refine":
+                parameters["input_images"] = self._refinement_sources(parameters, _connection)
+            elif "image_edit" in parameters:
+                if (parameters["image_edit"]["mode"] == "local_cutout" or is_direct_cutout(parameters)
+                        or (is_canvas_edit(parameters) and payload.provider != OPENAI_IMAGES_PROVIDER)):
+                    # Only client input must be exclusive. After admission a
+                    # gallery reference also has its own verified result_path.
+                    source = parameters["input_images"][0]
+                    if source.get("image_id") and source.get("result_path"):
+                        raise ValueError("Choose a single recorded source")
+                    checked = payload.model_copy(update={"parameters": parameters})
+                    parameters = self._verified_sources(checked, _connection).parameters
                 spec = parameters["input_images"][0]
                 if spec.get("image_id"):
                     _, source_path, _ = self.resolve_library_reference(spec["image_id"])
@@ -377,9 +677,9 @@ class GenerationJobRepository:
         input_limit = GENERATION_INPUT_LIMITS.get(payload.provider, MAX_GENERATION_INPUT_IMAGES)
         if isinstance(input_images, list) and len(input_images) > input_limit:
             raise GenerationJobConflict(f"Generation edit supports up to {input_limit} input images")
-        job_id = new_id("gen")
+        job_id = _job_id or new_id("gen")
         prepared_parameters, library_reference_ids = self._prepare_library_reference_inputs(job_id, parameters)
-        prepared_parameters, reference_image_copies = self._prepare_reference_input_clones(job_id, prepared_parameters)
+        prepared_parameters, reference_image_copies = self._prepare_reference_input_clones(job_id, prepared_parameters, paid=payload.provider == OPENAI_IMAGES_PROVIDER)
         prepared_parameters = sanitize_generation_parameters(prepared_parameters)
         metadata = {"reference_image_copies": reference_image_copies} if reference_image_copies else {}
         timestamp = now()
@@ -445,6 +745,12 @@ class GenerationJobRepository:
                 )
                 data = source_path.read_bytes()
                 sha = hashlib.sha256(data).hexdigest()
+                if "source_sha256" in spec:
+                    if spec["source_sha256"] and spec["source_sha256"] != sha:
+                        raise GenerationJobConflict("The selected library image has changed")
+                    # Older libraries may have a NULL file_sha256. Bind the
+                    # actual snapshot without altering the original image row.
+                    spec["source_sha256"] = sha
                 suffix = Path(image.original_path).suffix.lower()
                 if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
                     suffix = ".png"
@@ -459,6 +765,8 @@ class GenerationJobRepository:
                     raise GenerationJobConflict("Reference clone path collision")
                 if not copied_path.exists():
                     copied_path.write_bytes(data)
+                if prepared.get("image_edit", {}).get("mode") in ("cutout", "local_cutout"):
+                    spec["source_sha256"] = sha
                 spec.update({
                     "source": "library",
                     "image_id": image.id,
@@ -496,20 +804,24 @@ class GenerationJobRepository:
             and path.parts[0] == GENERATION_RESULT_ROOT
         )
 
-    def _clone_generation_result_input(self, *, job_id: str, result_path: str, name: str | None = None) -> tuple[str, dict] | None:
-        if not self._is_generation_result_path(result_path):
+    def _clone_generation_result_input(
+        self, *, job_id: str, result_path: str, name: str | None = None, expected_sha256: str | None = None,
+    ) -> tuple[str, dict] | None:
+        if not expected_sha256 and not self._is_generation_result_path(result_path):
             return None
         source_rel = Path(result_path)
         source_abs, _ = resolve_generation_input_image_path(
             self.library_path,
             result_path,
-            allowed_roots={GENERATION_RESULT_ROOT},
+            allowed_roots=GENERATION_INPUT_IMAGE_ROOTS if expected_sha256 else {GENERATION_RESULT_ROOT},
         )
         try:
             data = source_abs.read_bytes()
         except FileNotFoundError as exc:
             raise GenerationJobConflict("Generation reference source image is missing") from exc
         sha = hashlib.sha256(data).hexdigest()
+        if expected_sha256 and sha != expected_sha256:
+            raise GenerationJobConflict("The selected generation image has changed")
         suffix = source_rel.suffix.lower() or Path(name or "reference.png").suffix.lower() or ".png"
         if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
             suffix = ".png"
@@ -531,7 +843,9 @@ class GenerationJobRepository:
         }
         return dest_rel.as_posix(), copy_meta
 
-    def _prepare_reference_input_clones(self, job_id: str, parameters: dict) -> tuple[dict, list[dict]]:
+    def _prepare_reference_input_clones(
+        self, job_id: str, parameters: dict, *, paid: bool = False,
+    ) -> tuple[dict, list[dict]]:
         prepared = dict(parameters or {})
         raw_images = prepared.get("input_images")
         if not isinstance(raw_images, list):
@@ -543,12 +857,34 @@ class GenerationJobRepository:
                 cloned_specs.append(raw)
                 continue
             spec = dict(raw)
+            if paid and "upload_bytes" in spec:
+                data = spec.pop("upload_bytes")
+                filename = f"upload-{spec['source_sha256']}{spec.pop('upload_suffix')}"
+                relative = (Path(GENERATION_REFERENCE_ROOT) / job_id / filename).as_posix()
+                target = resolve_generation_write_path(self.library_path, relative, allowed_root=GENERATION_REFERENCE_ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes(target, data)
+                spec.update(result_path=relative, preview_path=relative)
+                cloned_specs.append(spec)
+                continue
             result_path = spec.get("result_path")
             if isinstance(result_path, str) and result_path:
-                clone = self._clone_generation_result_input(job_id=job_id, result_path=result_path, name=str(spec.get("name") or ""))
+                # A fresh library reference already belongs to this job. On
+                # retry, verify and copy the previous job's working snapshot.
+                verified_snapshot = (_has_private_cutout_inputs(prepared) or is_canvas_edit(prepared)) and (
+                    Path(result_path).parts[:2] != (GENERATION_REFERENCE_ROOT, job_id)
+                )
+                clone = self._clone_generation_result_input(
+                    job_id=job_id, result_path=result_path, name=str(spec.get("name") or ""),
+                    expected_sha256=spec.get("source_sha256") if (
+                        (paid and not spec.get("image_id")) or verified_snapshot
+                    ) else None,
+                )
                 if clone is not None:
                     copied_path, meta = clone
                     spec["result_path"] = copied_path
+                    if prepared.get("image_edit", {}).get("mode") in ("cutout", "local_cutout"):
+                        spec["source_sha256"] = meta["sha256"]
                     if spec.get("preview_path") == result_path:
                         spec["preview_path"] = copied_path
                     spec["source_result_path"] = result_path
@@ -562,14 +898,14 @@ class GenerationJobRepository:
         return prepared, copy_metadata
 
     def get_job(self, job_id: str, *, _connection=None) -> GenerationJobRecord:
-        with nullcontext(_connection) if _connection is not None else connect(self.library_path) as conn:
-            row = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
+        with nullcontext(_connection) if _connection is not None else closing(connect(self.library_path)) as conn:
+            row = conn.execute(f"{_SELECT_JOBS_WITH_DESTINATION} WHERE generation_jobs.id=?", (job_id,)).fetchone()
         if row is None:
             raise KeyError(job_id)
         return self._record_from_row(row)
 
     def get_generation_set(self, generation_group_id: str, *, _connection=None) -> GenerationJobSetRecord:
-        with nullcontext(_connection) if _connection is not None else connect(self.library_path) as conn:
+        with nullcontext(_connection) if _connection is not None else closing(connect(self.library_path)) as conn:
             group = conn.execute(
                 "SELECT * FROM generation_sets WHERE generation_group_id=?",
                 (generation_group_id,),
@@ -577,7 +913,7 @@ class GenerationJobRepository:
             if group is None:
                 raise KeyError(generation_group_id)
             rows = conn.execute(
-                "SELECT * FROM generation_jobs WHERE generation_group_id=? ORDER BY generation_group_index ASC",
+                f"{_SELECT_JOBS_WITH_DESTINATION} WHERE generation_group_id=? ORDER BY generation_group_index ASC",
                 (generation_group_id,),
             ).fetchall()
         return self._generation_set_from_rows(group, rows)
@@ -595,9 +931,9 @@ class GenerationJobRepository:
                 """
                 UPDATE generation_jobs
                 SET status='cancelled', cancelled_at=?, completed_at=?, updated_at=?
-                WHERE generation_group_id=? AND status IN ('queued', 'running')
+                WHERE generation_group_id=? AND (status='queued' OR (status='running' AND provider<>?))
                 """,
-                (timestamp, timestamp, timestamp, generation_group_id),
+                (timestamp, timestamp, timestamp, generation_group_id, OPENAI_IMAGES_PROVIDER),
             )
             conn.execute(
                 "UPDATE generation_sets SET updated_at=? WHERE generation_group_id=?",
@@ -607,7 +943,9 @@ class GenerationJobRepository:
         return self.get_generation_set(generation_group_id)
 
     @staticmethod
-    def _current_generation_set_records(records: list[GenerationJobRecord]) -> list[GenerationJobRecord]:
+    def _current_generation_set_records(
+        records: Sequence[GenerationJobRecord | _SetMember],
+    ) -> list[GenerationJobRecord | _SetMember]:
         records_by_id = {record.id: record for record in records}
         valid_replacements: dict[str, str] = {}
         for record in records:
@@ -645,8 +983,9 @@ class GenerationJobRepository:
 
     def _generation_set_from_rows(self, group, rows, *, include_jobs: bool = True) -> GenerationJobSetRecord:
         counts = {status: 0 for status in ("queued", "running", "succeeded", "failed", "accepted", "discarded", "cancelled")}
-        jobs = [self._record_from_row(row) for row in rows]
-        for record in self._current_generation_set_records(jobs):
+        jobs = [self._record_from_row(row) for row in rows] if include_jobs else []
+        members = jobs if include_jobs else [_SetMember.from_row(row) for row in rows]
+        for record in self._current_generation_set_records(members):
             counts[record.status] = counts.get(record.status, 0) + 1
         total = int(group["total"])
         completed = counts["succeeded"] + counts["failed"] + counts["accepted"] + counts["discarded"] + counts["cancelled"]
@@ -664,7 +1003,7 @@ class GenerationJobRepository:
             cancelled=counts["cancelled"],
             completed=completed,
             remaining=max(0, total - completed),
-            jobs=jobs if include_jobs else [],
+            jobs=jobs,
         )
 
     def list_jobs(
@@ -684,15 +1023,25 @@ class GenerationJobRepository:
             conditions.append("source_item_id=?")
             params.append(source_item_id)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        with connect(self.library_path) as conn:
-            total = conn.execute(f"SELECT COUNT(*) FROM generation_jobs {where}", params).fetchone()[0]
+        with closing(connect(self.library_path)) as conn, conn:
+            # Keep counts, groups and provider pauses consistent with this page.
+            conn.execute("BEGIN")
             status_rows = conn.execute(
                 "SELECT status, COUNT(*) AS count FROM generation_jobs GROUP BY status"
             ).fetchall()
-            rows = conn.execute(
-                f"SELECT * FROM generation_jobs {where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                (*params, limit, offset),
-            ).fetchall()
+            total = (
+                conn.execute(f"SELECT COUNT(*) FROM generation_jobs {where}", params).fetchone()[0]
+                if conditions else sum(row["count"] for row in status_rows)
+            )
+            # An unfiltered page has no leading index key. Sort small row IDs
+            # using a covering index before reading potentially large input blobs.
+            if conditions:
+                page = f"{where} ORDER BY generation_jobs.created_at DESC, generation_jobs.rowid LIMIT ? OFFSET ?"
+            else:
+                page = """WHERE generation_jobs.rowid IN (
+                    SELECT rowid FROM generation_jobs ORDER BY created_at DESC, rowid LIMIT ? OFFSET ?
+                ) ORDER BY generation_jobs.created_at DESC, generation_jobs.rowid"""
+            rows = conn.execute(f"{_SELECT_JOBS_WITH_DESTINATION} {page}", (*params, limit, offset)).fetchall()
             page_group_ids = list(dict.fromkeys(
                 row["generation_group_id"] for row in rows if row["generation_group_id"]
             ))
@@ -700,10 +1049,12 @@ class GenerationJobRepository:
             summary_params: list[object] = []
             if status is None:
                 source_filter = " AND jobs.source_item_id=?" if source_item_id is not None else ""
+                # Find active IDs once, including sets outside this page. A correlated
+                # lookup can scan one source's entire history for every historical set.
                 visibility.append(
-                    "EXISTS ("
-                    "SELECT 1 FROM generation_jobs AS jobs "
-                    "WHERE jobs.generation_group_id=sets.generation_group_id "
+                    "sets.generation_group_id IN ("
+                    "SELECT jobs.generation_group_id FROM generation_jobs AS jobs "
+                    "WHERE jobs.generation_group_id IS NOT NULL "
                     "AND jobs.status IN ('queued', 'running')"
                     f"{source_filter}"
                     ")"
@@ -723,7 +1074,7 @@ class GenerationJobRepository:
                         sets.total
                     FROM generation_sets AS sets
                     WHERE {' OR '.join(visibility)}
-                    ORDER BY sets.created_at DESC
+                    ORDER BY sets.created_at DESC, sets.rowid
                     """,
                     summary_params,
                 ).fetchall()
@@ -739,7 +1090,8 @@ class GenerationJobRepository:
                             group_job_params.append(source_item_id)
                         set_job_rows.extend(conn.execute(
                             f"""
-                            SELECT * FROM generation_jobs
+                            SELECT id, status, generation_group_id, generation_group_index, metadata
+                            FROM generation_jobs
                             WHERE generation_group_id IN ({','.join('?' for _ in group_id_chunk)})
                             {group_job_filter}
                             ORDER BY generation_group_id, generation_group_index ASC, created_at ASC
@@ -751,6 +1103,7 @@ class GenerationJobRepository:
             else:
                 set_rows = []
                 set_job_rows = []
+            provider_queue_states = self.list_provider_queue_states(_connection=conn)
         jobs = [self._record_from_row(row) for row in rows]
         set_jobs_by_group: dict[str, list[object]] = {}
         for row in set_job_rows:
@@ -782,19 +1135,19 @@ class GenerationJobRepository:
             offset=offset,
             status_counts=status_counts,
             generation_sets=generation_sets,
-            provider_queue_states=self.list_provider_queue_states(),
+            provider_queue_states=provider_queue_states,
         )
 
-    def mark_running(self, job_id: str) -> GenerationJobRecord:
+    def mark_running(self, job_id: str, *, queued_only: bool = False) -> GenerationJobRecord:
         timestamp = now()
         with connect(self.library_path) as conn:
             cursor = conn.execute(
                 """
                 UPDATE generation_jobs
                 SET status='running', error=NULL, started_at=COALESCE(started_at, ?), updated_at=?
-                WHERE id=? AND status IN ('queued', 'failed')
+                WHERE id=? AND (status='queued' OR (status='failed' AND provider<>? AND NOT ?))
                 """,
-                (timestamp, timestamp, job_id),
+                (timestamp, timestamp, job_id, OPENAI_IMAGES_PROVIDER, queued_only),
             )
             conn.commit()
         if cursor.rowcount != 1:
@@ -802,7 +1155,42 @@ class GenerationJobRepository:
             raise GenerationJobConflict(f"Generation job must be queued or failed before run; current status is {current.status}")
         return self.get_job(job_id)
 
-    def mark_failed(self, job_id: str, error: str, retry_after_seconds: int | None = None) -> GenerationJobRecord:
+    def record_api_attempt(self, job_id: str, ordinal: int) -> None:
+        """Persist the send boundary before the non-idempotent network call."""
+        with connect(self.library_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT metadata FROM generation_jobs WHERE id=? AND provider=? AND status='running'",
+                (job_id, OPENAI_IMAGES_PROVIDER),
+            ).fetchone()
+            metadata = _from_json(row["metadata"], {}) if row else None
+            if not isinstance(metadata, dict) or metadata.get("api_requests_started", 0) != ordinal - 1:
+                raise GenerationJobConflict("This API request cannot be sent again")
+            metadata["api_requests_started"] = ordinal
+            conn.execute("UPDATE generation_jobs SET metadata=?, updated_at=? WHERE id=?",
+                         (_to_json(metadata), now(), job_id))
+            conn.commit()
+
+    def recover_api_jobs(self) -> None:
+        """A restart drops all in-memory permissions. Never requeue API work."""
+        with connect(self.library_path) as conn:
+            rows = conn.execute(
+                "SELECT id, metadata FROM generation_jobs WHERE provider=? AND status IN ('queued', 'running')",
+                (OPENAI_IMAGES_PROVIDER,),
+            ).fetchall()
+        for row in rows:
+            metadata = _from_json(row["metadata"], {})
+            started = isinstance(metadata, dict) and metadata.get("api_requests_started")
+            self.mark_failed(
+                row["id"],
+                "OpenAI API interrupted. Check usage before sending again." if started
+                else "OpenAI API interrupted before sending.",
+                error_kind="api_unconfirmed" if started else "api_not_sent",
+            )
+
+    def mark_failed(
+        self, job_id: str, error: str, retry_after_seconds: int | None = None, *, error_kind: str | None = None,
+    ) -> GenerationJobRecord:
         timestamp = now()
         redacted_error = sanitize_generation_error(error)
         with connect(self.library_path) as conn:
@@ -816,7 +1204,7 @@ class GenerationJobRepository:
             if not isinstance(metadata, dict):
                 metadata = {}
             metadata = sanitize_generation_parameters(metadata, redact_image_data=True)
-            metadata["error_kind"] = _classify_error(str(error or ""))
+            metadata["error_kind"] = error_kind or _classify_error(str(error or ""))
             if retry_after_seconds is not None:
                 metadata["retry_after_seconds"] = max(0, min(300, int(retry_after_seconds)))
             cursor = conn.execute(
@@ -847,6 +1235,8 @@ class GenerationJobRepository:
 
     def mark_stale_running_failed(self, job_id: str) -> GenerationJobRecord:
         job = self.get_job(job_id)
+        if job.provider == OPENAI_IMAGES_PROVIDER:
+            raise GenerationJobConflict("An API request may still complete. Check usage before sending again.")
         if job.status != "running":
             raise GenerationJobConflict(f"Only running generation jobs can be marked failed; current status is {job.status}")
         started_at = _parse_timestamp(job.started_at or job.updated_at)
@@ -881,9 +1271,7 @@ class GenerationJobRepository:
         job = self.get_job(job_id)
         if job.status in {"accepted", "discarded", "cancelled"}:
             raise GenerationJobConflict("Generation job is already finalized")
-        _validate_storeable_image_bytes(data)
-        with Image.open(BytesIO(data)) as image:
-            width, height = image.size
+        width, height = _validate_storeable_image_bytes(data, staging=True)
         suffix = Path(filename).suffix.lower()
         if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
             suffix = ".png"
@@ -970,11 +1358,50 @@ class GenerationJobRepository:
         _validate_storeable_image_bytes(data)
         return data, Path(job.result_path or "generated.png").name
 
-    def _store_prepared_image(self, prepared_image: tuple[bytes, str]):
-        data, name = prepared_image
-        return store_image(self.library_path, data, name)
+    def export_cutout(self, job_id: str) -> bytes:
+        """Flatten hidden RGB for export, keeping the reversible working PNG intact."""
+        from backend.services.image_edit import open_edit_image
+
+        job = self.get_job(job_id)
+        edit = job.parameters.get("image_edit")
+        if (job.status not in ("succeeded", "accepted") or not isinstance(edit, dict)
+                or edit.get("mode") not in ("cutout", "local_cutout", "refine")):
+            raise KeyError(job_id)
+        data, _ = self._prepare_result_image(job)
+        image = open_edit_image(data)
+        image.paste((0, 0, 0, 0), mask=image.getchannel("A").point([255] + [0] * 255))
+        profile = image.info.get("icc_profile")
+        image.info.clear()
+        if profile:
+            # The pixel values still belong to the original RGB color space.
+            # Do not carry through unrelated EXIF, comments or invalid profiles.
+            try:
+                from PIL import ImageCms
+                color = ImageCms.ImageCmsProfile(BytesIO(profile))
+                if color.profile.xcolor_space.strip() == "RGB":
+                    image.info["icc_profile"] = profile
+            except (ImportError, OSError, TypeError, ValueError):
+                pass
+        out = BytesIO()
+        image.save(out, format="PNG")
+        return out.getvalue()
+
+    def _prepare_acceptance_image(self, job: GenerationJobRecord, artifacts: dict) -> PreparedImage | None:
+        data, name = self._prepare_result_image(job)
+        # Recovery validates the staged bytes too, but a journaled image is
+        # checked by _recorded_result under the lock and needs no new WebPs.
+        if artifacts.get("result_image_id"):
+            return None
+        return prepare_image(self.library_path, data, name)
+
+    def _store_prepared_image(self, prepared_image: PreparedImage | None):
+        if prepared_image is None:
+            raise GenerationJobConflict("The saved image could not be recovered")
+        return store_prepared_image(self.library_path, prepared_image)
 
     def _input_image_specs(self, job: GenerationJobRecord) -> list[dict]:
+        if _has_private_cutout_inputs(job.parameters):
+            return []
         raw_images = job.parameters.get("input_images") if isinstance(job.parameters, dict) else None
         if not isinstance(raw_images, list):
             return []
@@ -1001,7 +1428,22 @@ class GenerationJobRepository:
         claim_token: str | None = None,
     ) -> list[PreparedReferenceImage]:
         prepared: list[PreparedReferenceImage] = []
+        # Job inputs are ordered and immutable. A copied image may have been
+        # deleted by the user after its transaction but before the next input.
+        artifacts = self._acceptance_artifacts(job.metadata)
+        copied = artifacts.get("reference_copies", {})
+        if not isinstance(copied, dict):
+            raise GenerationJobConflict("Invalid generation reference receipt")
+        seen = set()
+        for receipt in copied.values():
+            if (not isinstance(receipt, dict) or not isinstance(receipt.get("sha256"), str)
+                    or not re.fullmatch("[a-f0-9]{64}", receipt["sha256"])
+                    or receipt.get("image_id") not in artifacts.get("image_ids", [])):
+                raise GenerationJobConflict("Invalid generation reference receipt")
+            seen.add(receipt["sha256"])
         for index, spec in enumerate(self._input_image_specs(job)):
+            if str(index) in copied:
+                continue
             if claim_token is not None:
                 self._require_acceptance_claim(job.id, claim_token)
             name = str(spec.get("name") or f"generation-reference-{index + 1}.png")
@@ -1054,57 +1496,140 @@ class GenerationJobRepository:
                     generation_provider, generation_model = self._generation_job_provenance(
                         spec.get("source_generation_job_id")
                     )
-                prepared.append((data, name, source_image_id, generation_provider, generation_model))
+                if not seen or hashlib.sha256(data).hexdigest() not in seen:
+                    prepared.append((index, data, name, source_image_id, generation_provider, generation_model))
         return prepared
 
     def _remove_unreferenced_image_files(self, paths: set[str]) -> None:
-        if not paths:
-            return
-        with connect(self.library_path) as conn:
-            for rel_path in paths:
-                if conn.execute(
-                    """SELECT 1 FROM images
-                       WHERE original_path=? OR thumb_path=? OR preview_path=?
-                       LIMIT 1""",
-                    (rel_path, rel_path, rel_path),
-                ).fetchone() is not None:
-                    continue
-                candidate = self.items._safe_library_file(rel_path)
-                if candidate and candidate.is_file():
-                    with suppress(OSError):
-                        candidate.unlink()
+        LibraryCleanupService(self.library_path).remove_unreferenced_media(paths)
 
-    def _remove_created_images(self, item_id: str, created_images: list[tuple[object, StoredImageInput]]) -> None:
-        if not created_images:
-            return
-        paths = {
-            path
-            for _, image in created_images
-            for path in (image.original_path, image.thumb_path, image.preview_path)
-            if path
-        }
-        with connect(self.library_path) as conn:
-            conn.executemany(
-                "DELETE FROM images WHERE id=? AND item_id=?",
-                [(record.id, item_id) for record, _ in created_images],
-            )
-            conn.commit()
-        self._remove_unreferenced_image_files(paths)
-
-    def _find_existing_image(self, item_id: str, image: StoredImageInput):
-        """Find an image record created by an earlier attempt for this item."""
-        with connect(self.library_path) as conn:
+    def _find_existing_reference(self, item_id: str, digest: str):
+        """Look up a partial save before writing to a possibly different monthly directory."""
+        with closing(connect(self.library_path)) as conn:
             row = conn.execute(
                 """SELECT id FROM images
-                   WHERE item_id=? AND original_path=? AND role=?
-                   ORDER BY created_at ASC LIMIT 1""",
-                (item_id, image.original_path, image.role),
+                   WHERE item_id=? AND file_sha256=? AND role='reference_image'
+                   ORDER BY created_at, id LIMIT 1""",
+                (item_id, digest),
             ).fetchone()
-        return self.items.get_image(row["id"]) if row is not None else None
+        if row is None:
+            return None
+        image = self.items.get_image(row["id"])
+        self._verify_saved_file(image.original_path, digest)
+        return image
+
+    def _verify_saved_file(self, original_path: str, digest: str) -> None:
+        if _file_sha256(resolve_library_storage_path(self.library_path, original_path)) != digest:
+            raise GenerationJobConflict("The saved image file changed. Check the item before continuing.")
 
     def _acceptance_artifacts(self, metadata: dict) -> dict:
         artifacts = metadata.get(_ACCEPT_ARTIFACTS_METADATA_KEY)
         return dict(artifacts) if isinstance(artifacts, dict) else {}
+
+    @staticmethod
+    def _save_target_lost(conn, row, artifacts: dict) -> bool:
+        """Only an exact identity can prove the user removed a save destination."""
+        item_id = artifacts.get("item_id")
+        image_id = artifacts.get("result_image_id")
+        if not isinstance(item_id, str) or not item_id.strip() or artifacts.get("mode") not in ("new_item", "existing_item"):
+            return False
+        if "request_hash" in artifacts:
+            digest = artifacts["request_hash"]
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                return False
+        if "result_image_id" not in artifacts:
+            # v0.12.0 journaled a new card before attaching its first image.
+            if artifacts["mode"] != "new_item" or artifacts.get("references_complete") is not False:
+                return False
+            if artifacts.get("image_ids", []) != []:
+                return False
+            if "request_hash" not in artifacts and set(artifacts) != {"mode", "item_id", "image_ids", "references_complete"}:
+                return False
+            return not conn.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone()
+        if not isinstance(image_id, str) or not image_id.strip() or not row["result_sha256"]:
+            return False
+        image = conn.execute(
+            "SELECT item_id, role, file_sha256 FROM images WHERE id=?", (image_id,),
+        ).fetchone()
+        return image is None or (
+            image["item_id"] == item_id and image["role"] == "reference_image"
+            and image["file_sha256"] == row["result_sha256"]
+        )
+
+    def _recorded_result(self, artifacts: dict, item_id: str, job: GenerationJobRecord):
+        image_id = artifacts.get("result_image_id")
+        if not image_id:
+            return None
+        try:
+            image = self.items.get_image(str(image_id))
+        except KeyError:
+            image = None
+        if (
+            image is None or image.item_id != item_id or image.role != "result_image"
+            or (job.result_sha256 and image.file_sha256 != job.result_sha256)
+        ):
+            raise GenerationJobConflict("The target image changed during the save. Check the item before continuing.")
+        self._verify_saved_file(image.original_path, job.result_sha256)
+        return image
+
+    def _append_claimed_result(
+        self, job_id: str, token: str, item_id: str, result: StoredImageInput,
+        *, mode: str, references_complete: bool,
+    ):
+        # Two edits may produce identical files. Only the same job may replay
+        # its image row. Commit the new identity and journal together.
+        with self._edit_acceptance_artifacts(job_id, token) as (conn, artifacts):
+            if not conn.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone():
+                raise KeyError(item_id)
+            image = self.items._append_image(conn, item_id, result)
+            artifacts.update(
+                mode=mode, item_id=item_id, result_image_id=image.id,
+                image_ids=[image.id], references_complete=references_complete,
+            )
+            return image
+
+    @contextmanager
+    def _edit_acceptance_artifacts(self, job_id: str, claim_token: str):
+        """Update the side effects and their recovery data under the same claim."""
+        with connect(self.library_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT metadata, updated_at FROM generation_jobs
+                   WHERE id=? AND status='succeeded' AND accepted_image_id IS NULL""", (job_id,),
+            ).fetchone()
+            if row is None:
+                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
+            metadata = _from_json(row["metadata"], {})
+            if not isinstance(metadata, dict):
+                metadata = {}
+            current_token, _, _ = _accept_claim_info(metadata, row["updated_at"])
+            if current_token != claim_token:
+                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
+            artifacts = self._acceptance_artifacts(metadata)
+            yield conn, artifacts
+            metadata[_ACCEPT_ARTIFACTS_METADATA_KEY] = artifacts
+            timestamp = now()
+            metadata[_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY] = timestamp
+            cursor = conn.execute(
+                "UPDATE generation_jobs SET metadata=?, updated_at=? WHERE id=? AND metadata=?",
+                (_to_json(metadata), timestamp, job_id, row["metadata"]),
+            )
+            if cursor.rowcount != 1:
+                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
+            conn.commit()
+
+    def _create_acceptance_item(
+        self, job_id: str, claim_token: str, payload: ItemCreate, request_hash: str, include_references: bool,
+        *, derive_traditional: bool,
+    ) -> ItemDetail:
+        with self._edit_acceptance_artifacts(job_id, claim_token) as (conn, artifacts):
+            item_id = self.items._insert_item(conn, payload, derive_traditional=derive_traditional)
+            artifacts.clear()
+            artifacts.update(
+                mode="new_item", item_id=item_id, request_hash=request_hash,
+                include_references=include_references, references_complete=False,
+            )
+            return self.items._get_item(conn, item_id)
 
     def _record_acceptance_artifacts(
         self,
@@ -1118,18 +1643,9 @@ class GenerationJobRepository:
         references_complete: bool | None = None,
     ) -> dict:
         """Persist side-effect identities while the acceptance lease is held."""
-        with connect(self.library_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT metadata, updated_at FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
-            if row is None:
-                raise KeyError(job_id)
-            metadata = _from_json(row["metadata"], {})
-            if not isinstance(metadata, dict):
-                metadata = {}
-            current_token, _, _ = _accept_claim_info(metadata, row["updated_at"])
-            if current_token != claim_token:
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            artifacts = self._acceptance_artifacts(metadata)
+        with self._edit_acceptance_artifacts(job_id, claim_token) as (_, artifacts):
+            if artifacts.get("item_id") != item_id or artifacts.get("mode") != mode:
+                artifacts.clear()
             artifacts["mode"] = mode
             artifacts["item_id"] = item_id
             if result_image_id:
@@ -1141,42 +1657,7 @@ class GenerationJobRepository:
             artifacts["image_ids"] = existing_ids
             if references_complete is not None:
                 artifacts["references_complete"] = bool(references_complete)
-            metadata[_ACCEPT_ARTIFACTS_METADATA_KEY] = artifacts
-            timestamp = now()
-            metadata[_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY] = timestamp
-            cursor = conn.execute(
-                "UPDATE generation_jobs SET metadata=?, updated_at=? WHERE id=? AND metadata=?",
-                (_to_json(metadata), timestamp, job_id, row["metadata"]),
-            )
-            if cursor.rowcount != 1:
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            conn.commit()
         return artifacts
-
-    def _find_recovered_acceptance_item(self, job: GenerationJobRecord, artifacts: dict, *, mode: str):
-        """Recover a new-item side effect from claim metadata or prompt provenance."""
-        if artifacts.get("mode") == mode and artifacts.get("item_id"):
-            try:
-                return self.items.get_item(str(artifacts["item_id"]))
-            except KeyError:
-                pass
-        if mode != "new_item":
-            return None
-        marker = f'"source_generation_job_id": "{job.id}"'
-        with connect(self.library_path) as conn:
-            row = conn.execute(
-                """SELECT DISTINCT i.id
-                   FROM items AS i JOIN prompts AS p ON p.item_id=i.id
-                   WHERE p.provenance LIKE ?
-                   ORDER BY i.created_at ASC LIMIT 1""",
-                (f"%{marker}%",),
-            ).fetchone()
-        if row is None:
-            return None
-        try:
-            return self.items.get_item(row["id"])
-        except KeyError:
-            return None
 
     def _store_input_reference_images(
         self,
@@ -1184,79 +1665,119 @@ class GenerationJobRepository:
         item_id: str,
         *,
         copy_library_images: bool,
-        image_ids: list[str] | None = None,
-        claim_job_id: str | None = None,
-        claim_token: str | None = None,
-    ) -> list[tuple[object, StoredImageInput]]:
-        created_images: list[tuple[object, StoredImageInput]] = []
-
-        def claim_still_owned() -> bool:
-            return not claim_job_id or not claim_token or self._refresh_acceptance_claim(claim_job_id, claim_token)
-
-        def cleanup_lost_claim(extra_images: list[tuple[object, StoredImageInput]] | None = None, paths: set[str] | None = None) -> None:
-            if not claim_job_id or not claim_token or not self._acceptance_claim_can_cleanup(claim_job_id, claim_token):
-                return
-            if paths:
-                self._remove_unreferenced_image_files(paths)
-            self._remove_created_images(item_id, [*created_images, *(extra_images or [])])
-
-        for data, name, source_image_id, generation_provider, generation_model in prepared_images:
-            if not claim_still_owned():
-                cleanup_lost_claim()
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            if source_image_id and not copy_library_images:
-                try:
-                    if self.items.get_image(source_image_id).item_id == item_id:
-                        if image_ids is not None and source_image_id not in image_ids:
-                            image_ids.append(source_image_id)
-                        continue
-                except KeyError:
-                    pass
-            try:
-                stored = store_image(self.library_path, data, name)
-            except Exception:
-                if claim_still_owned():
-                    self._remove_created_images(item_id, created_images)
-                raise
-            stored_paths = {path for path in (stored.original_path, stored.thumb_path, stored.preview_path) if path}
-            if not claim_still_owned():
-                cleanup_lost_claim(paths=stored_paths)
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            image_input = StoredImageInput(
-                original_path=stored.original_path,
-                thumb_path=stored.thumb_path,
-                preview_path=stored.preview_path,
-                width=stored.width,
-                height=stored.height,
-                file_sha256=stored.file_sha256,
-                generation_provider=generation_provider,
-                generation_model=generation_model,
-                role="reference_image",
-            )
-            existing = self._find_existing_image(item_id, image_input)
-            if existing is not None:
-                if image_ids is not None and existing.id not in image_ids:
-                    image_ids.append(existing.id)
+        image_ids: list[str],
+        claim_job_id: str,
+        claim_token: str,
+        created_images: list[ImageRecord],
+    ) -> None:
+        processed: set[str] = set()
+        for index, data, name, source_image_id, generation_provider, generation_model in prepared_images:
+            self._require_acceptance_claim(claim_job_id, claim_token)
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in processed:
                 continue
-            if not claim_still_owned():
-                cleanup_lost_claim(paths=stored_paths)
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            try:
-                image = self.items.add_image(item_id, image_input)
-            except Exception:
-                if claim_still_owned():
-                    self._remove_unreferenced_image_files({
-                        path for path in (stored.original_path, stored.thumb_path, stored.preview_path) if path
-                    })
-                    self._remove_created_images(item_id, created_images)
-                raise
-            created_images.append((image, image_input))
-            if not claim_still_owned():
-                cleanup_lost_claim()
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            if image_ids is not None:
-                image_ids.append(image.id)
-        return created_images
+            with media_write_lock(self.library_path):
+                existing = None
+                if source_image_id and not copy_library_images:
+                    try:
+                        source = self.items.get_image(source_image_id)
+                    except KeyError:
+                        source = None
+                    if source is not None and source.item_id == item_id:
+                        if not source.file_sha256:
+                            self._verify_saved_file(source.original_path, digest)
+                        existing = source
+                if existing is None:
+                    existing = self._find_existing_reference(item_id, digest)
+                stored = None if existing is not None else store_image(self.library_path, data, name)
+                try:
+                    with self._edit_acceptance_artifacts(claim_job_id, claim_token) as (conn, artifacts):
+                        if artifacts.get("item_id") != item_id or not conn.execute(
+                            "SELECT 1 FROM images WHERE id=? AND item_id=? AND role='result_image'",
+                            (artifacts.get("result_image_id"), item_id),
+                        ).fetchone():
+                            raise GenerationSaveTargetLost()
+                        if existing is not None:
+                            if (existing.file_sha256 or digest) != digest or not conn.execute(
+                                """SELECT 1 FROM images WHERE id=? AND item_id=? AND role=?
+                                   AND original_path=? AND file_sha256 IS ?""",
+                                (existing.id, item_id, existing.role, existing.original_path, existing.file_sha256),
+                            ).fetchone():
+                                raise InterruptedGenerationSave("The reference image changed. Refresh before saving.")
+                            image = existing
+                        else:
+                            image = self.items._append_image(conn, item_id, StoredImageInput(
+                                original_path=stored.original_path, thumb_path=stored.thumb_path,
+                                preview_path=stored.preview_path, width=stored.width, height=stored.height,
+                                file_sha256=stored.file_sha256, generation_provider=generation_provider,
+                                generation_model=generation_model, role="reference_image",
+                            ))
+                        # Reuse completes this input too. A later retry must not
+                        # add it back after the user removes it from the item.
+                        ids = artifacts.setdefault("image_ids", [])
+                        if image.id not in ids:
+                            ids.append(image.id)
+                        artifacts.setdefault("reference_copies", {})[str(index)] = {
+                            "image_id": image.id, "sha256": digest,
+                        }
+                except Exception:
+                    if stored is not None:
+                        self._remove_unreferenced_image_files({
+                            p for p in (stored.original_path, stored.thumb_path, stored.preview_path) if p
+                        })
+                    raise
+                if stored is not None:
+                    created_images.append(image)
+                if image.id not in image_ids:
+                    image_ids.append(image.id)
+                processed.add(digest)
+
+    def _recover_legacy_acceptance(self, conn, row, metadata: dict, mode: str, require_source_item: bool) -> None:
+        """Reserve any v0.12.0 side effects under the new claim's SQLite write lock."""
+        artifacts = self._acceptance_artifacts(metadata)
+        if artifacts.get("result_image_id") or "request_hash" in artifacts:
+            return
+        item_id = artifacts.get("item_id")
+        has_images = False
+        if mode == "new_item" and not item_id:
+            # v0.12.0 could stop between inserting the card and its journal.
+            previous = conn.execute(
+                """SELECT DISTINCT i.id, EXISTS(SELECT 1 FROM images WHERE item_id=i.id) AS has_images
+                   FROM items i JOIN prompts p ON p.item_id=i.id
+                   WHERE CASE WHEN json_valid(p.provenance)
+                         THEN json_extract(p.provenance, '$.source_generation_job_id') END = ?
+                   LIMIT 2""", (row["id"],),
+            ).fetchall()
+            if len(previous) > 1:
+                raise GenerationJobConflict("More than one item matches this interrupted save.")
+            if not previous:
+                return
+            item_id = previous[0]["id"]
+            has_images = bool(previous[0]["has_images"])
+            artifacts.update(mode=mode, item_id=item_id, references_complete=has_images, image_ids=[])
+        if not item_id and require_source_item:
+            item_id = row["source_item_id"]
+        if not item_id:
+            return
+        # Never borrow another job's pending or accepted revision, even for
+        # identical bytes. No fresh save searches for an existing result.
+        matching = conn.execute(
+            """SELECT id FROM images
+               WHERE item_id=? AND role='result_image' AND file_sha256=?
+               AND NOT EXISTS (
+                   SELECT 1 FROM generation_jobs g WHERE g.id!=? AND (
+                       g.accepted_image_id=images.id OR (g.status='succeeded' AND
+                           CASE WHEN json_valid(g.metadata) THEN
+                           json_extract(g.metadata, '$._generation_accept_artifacts.result_image_id') END=images.id)
+                   )
+               ) LIMIT 2""", (item_id, row["result_sha256"], row["id"]),
+        ).fetchall()
+        if len(matching) > 1 or (has_images and not matching):
+            raise GenerationJobConflict("Cannot identify the target image after an interrupted save.")
+        if matching:
+            artifacts.update(mode=mode, item_id=item_id, result_image_id=matching[0]["id"])
+        if artifacts:
+            metadata[_ACCEPT_ARTIFACTS_METADATA_KEY] = artifacts
 
     def _claim_acceptance(
         self,
@@ -1272,8 +1793,6 @@ class GenerationJobRepository:
             row = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 raise KeyError(job_id)
-            if require_source_item and not row["source_item_id"]:
-                raise GenerationJobConflict("Generation job has no source item to attach to")
             if row["status"] != "succeeded" or not row["result_path"]:
                 raise GenerationJobConflict("Generation job must be succeeded before accept")
             if row["accepted_image_id"]:
@@ -1281,18 +1800,25 @@ class GenerationJobRepository:
             metadata = _from_json(row["metadata"], {})
             if not isinstance(metadata, dict):
                 metadata = {}
-            if metadata.get(_ACCEPT_CLAIM_METADATA_KEY):
-                if not _accept_claim_is_stale(metadata, row["updated_at"]):
-                    raise GenerationJobConflict("Generation job is already being accepted")
-                existing_mode = _accept_claim_mode(metadata)
-                if existing_mode is not None and existing_mode != requested_mode:
-                    raise GenerationJobConflict(
-                        "This result has an interrupted save. Resume the same save action before choosing another."
-                    )
+            if metadata.get(_ACCEPT_CLAIM_METADATA_KEY) and not _accept_claim_is_stale(metadata, row["updated_at"]):
+                raise GenerationJobConflict("Generation job is already being accepted")
+            if self._save_target_lost(conn, row, self._acceptance_artifacts(metadata)):
+                raise GenerationSaveTargetLost()
+            if require_source_item and not row["source_item_id"]:
+                raise GenerationJobConflict("Generation job has no source item to attach to")
+            existing_mode = _accept_claim_mode(metadata)
+            if existing_mode is not None and existing_mode != requested_mode:
+                raise InterruptedGenerationSave(
+                    "This result has an interrupted save. Resume the same save action before choosing another."
+                )
+            if _legacy_accept_claim(metadata):
+                self._recover_legacy_acceptance(conn, row, metadata, requested_mode, require_source_item)
+
             metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
             metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
             claim_timestamp = now()
-            metadata[_ACCEPT_CLAIM_METADATA_KEY] = {"token": claim_token, "mode": requested_mode}
+            # Without a journal, an atomic claim has not created any item or result.
+            metadata[_ACCEPT_CLAIM_METADATA_KEY] = {"token": claim_token, "mode": requested_mode, "atomic": True}
             metadata[_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY] = claim_timestamp
             cursor = conn.execute(
                 """UPDATE generation_jobs
@@ -1305,69 +1831,124 @@ class GenerationJobRepository:
             conn.commit()
         return self.get_job(job_id), claim_token
 
-    def _clear_stale_acceptance_claim(self, job_id: str) -> GenerationJobRecord:
-        with connect(self.library_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
-            if row is None:
-                raise KeyError(job_id)
-            metadata = _from_json(row["metadata"], {})
-            if not isinstance(metadata, dict):
-                metadata = {}
-            if not _accept_claim_is_stale(metadata, row["updated_at"]):
-                conn.commit()
-                return self._record_from_row(row)
-            marker = f'"source_generation_job_id": "{job_id}"'
-            recovered_item = conn.execute(
-                """SELECT 1
-                   FROM items AS i JOIN prompts AS p ON p.item_id=i.id
-                   WHERE p.provenance LIKE ?
-                   LIMIT 1""",
-                (f"%{marker}%",),
-            ).fetchone()
-            recovered_image = None
-            if row["source_item_id"] and row["result_sha256"]:
-                recovered_image = conn.execute(
-                    """SELECT 1 FROM images
-                       WHERE item_id=? AND role='result_image' AND file_sha256=?
-                       LIMIT 1""",
-                    (row["source_item_id"], row["result_sha256"]),
-                ).fetchone()
-            if (
-                self._acceptance_artifacts(metadata)
-                or recovered_item is not None
-                or recovered_image is not None
-            ):
-                conn.commit()
-                raise GenerationJobConflict(
-                    "This result has an interrupted save. Save it again before discarding or retrying."
-                )
-            metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
-            metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
-            cursor = conn.execute(
-                "UPDATE generation_jobs SET metadata=?, updated_at=? WHERE id=? AND metadata=?",
-                (_to_json(metadata), now(), job_id, row["metadata"]),
-            )
-            conn.commit()
-        if cursor.rowcount != 1:
-            return self.get_job(job_id)
-        return self.get_job(job_id)
+    def _discard_metadata(self, conn, job: GenerationJobRecord) -> dict:
+        """Validate the live row inside the terminal discard transaction."""
+        row = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job.id,)).fetchone()
+        if row is None:
+            raise KeyError(job.id)
+        metadata = _from_json(row["metadata"], None)
+        if (
+            row["status"] != "succeeded" or row["accepted_image_id"]
+            or row["result_path"] != job.result_path or row["result_sha256"] != job.result_sha256
+            or row["source_item_id"] != job.source_item_id or not isinstance(metadata, dict)
+            or (metadata.get(_ACCEPT_CLAIM_METADATA_KEY) and not _accept_claim_is_stale(metadata, row["updated_at"]))
+        ):
+            raise GenerationJobConflict("The generation result changed or is being saved. Refresh before discarding.")
+        if conn.execute(
+            "SELECT 1 FROM images WHERE original_path=? OR thumb_path=? OR preview_path=? LIMIT 1",
+            (job.result_path,) * 3,
+        ).fetchone():
+            raise GenerationJobConflict("Generation result is saved to library data and cannot be discarded")
 
-    def _release_acceptance(self, job_id: str, claim_token: str) -> None:
-        with connect(self.library_path) as conn:
+        # A failed replay can release the claim while leaving the journal intact.
+        # Never delete library images or infer ownership from another equal file.
+        if _ACCEPT_ARTIFACTS_METADATA_KEY in metadata:
+            if not self._save_target_lost(conn, row, self._acceptance_artifacts(metadata)):
+                raise InterruptedGenerationSave("This result has an interrupted save. Resume it before discarding or retrying.")
+        elif _legacy_accept_claim(metadata):
+            # Old saves could insert a card or image before recording its identity.
+            item = conn.execute(
+                """SELECT 1 FROM items i JOIN prompts p ON p.item_id=i.id
+                   WHERE CASE WHEN json_valid(p.provenance)
+                         THEN json_extract(p.provenance, '$.source_generation_job_id') END = ? LIMIT 1""",
+                (job.id,),
+            ).fetchone()
+            image = conn.execute(
+                "SELECT 1 FROM images WHERE item_id=? AND role='result_image' AND file_sha256=? LIMIT 1",
+                (row["source_item_id"], row["result_sha256"]),
+            ).fetchone()
+            if item or image:
+                raise InterruptedGenerationSave("This result has an interrupted save. Resume it before discarding or retrying.")
+
+        for key in (_ACCEPT_CLAIM_METADATA_KEY, _ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, _ACCEPT_ARTIFACTS_METADATA_KEY):
+            metadata.pop(key, None)
+        cleaned = sanitize_generation_parameters(metadata, redact_image_data=True)
+        cleaned["discarded_result_path"] = job.result_path
+        cleaned["discard_repair_pending"] = True
+        return cleaned
+
+    def _rollback_acceptance(
+        self, conn, metadata: dict, destination: ItemDetail, created_item: bool, images: list[ImageRecord],
+    ) -> set[str]:
+        """Undo only unchanged rows this attempt owns. Never infer a deletion from a missing row."""
+        artifacts = self._acceptance_artifacts(metadata)
+        item_id = artifacts.get("item_id")
+        if destination.id != item_id:
+            return set()
+        try:
+            current = self.items._get_item(conn, item_id)
+        except KeyError:
+            return set()
+        records = {image.id: image for image in current.images}
+        result_id = artifacts.get("result_image_id")
+        if result_id and (result_id not in records or records[result_id].role != "result_image"):
+            return set()
+        # Another tab can reclassify the previous cover, making our revision
+        # the only result left. Retain the receipt for any concurrent image edit.
+        if records != {image.id: image for image in (*destination.images, *images)}:
+            return set()
+        if created_item:
+            expected = destination.model_copy(update={
+                "images": images, "first_image": images[0] if images else None,
+                "updated_at": images[-1].created_at if images else destination.updated_at,
+            })
+            if item_etag(expected) != item_etag(current):
+                return set()
+            self.items._delete_item(conn, item_id)
+            metadata.pop(_ACCEPT_ARTIFACTS_METADATA_KEY, None)
+        else:
+            removed = {
+                image.id for image in images if conn.execute(
+                    """DELETE FROM images WHERE id=? AND item_id=?
+                       AND NOT EXISTS (SELECT 1 FROM generation_jobs WHERE accepted_image_id=images.id)""",
+                    (image.id, item_id),
+                ).rowcount == 1
+            }
+            if result_id in removed and artifacts.get("mode") != "new_item":
+                metadata.pop(_ACCEPT_ARTIFACTS_METADATA_KEY, None)
+            elif removed:
+                if result_id in removed:
+                    artifacts.pop("result_image_id")
+                artifacts["image_ids"] = [i for i in artifacts.get("image_ids", []) if i not in removed]
+                if "reference_copies" in artifacts:
+                    artifacts["reference_copies"] = {
+                        i: ref for i, ref in artifacts["reference_copies"].items() if ref["image_id"] not in removed
+                    }
+                    if not artifacts["reference_copies"]:
+                        artifacts.pop("reference_copies")
+                artifacts["references_complete"] = False
+                metadata[_ACCEPT_ARTIFACTS_METADATA_KEY] = artifacts
+        return {p for image in images for p in (image.original_path, image.thumb_path, image.preview_path) if p}
+
+    def _release_acceptance(
+        self, job_id: str, claim_token: str, *, destination: ItemDetail | None = None, created_item: bool = False,
+        created_images: list[ImageRecord] | None = None,
+    ) -> None:
+        # A late worker must not undo a user's edit, a discard or a subsequent
+        # worker's save. Check ownership and undo the side effects atomically.
+        undo = destination is not None and bool(created_item or created_images)
+        with media_write_lock(self.library_path) if undo else nullcontext(), connect(self.library_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT status, metadata, updated_at FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
+            row = conn.execute(
+                """SELECT metadata, updated_at FROM generation_jobs
+                   WHERE id=? AND status='succeeded' AND accepted_image_id IS NULL""", (job_id,),
+            ).fetchone()
             if row is None:
-                conn.commit()
                 return
             metadata = _from_json(row["metadata"], {})
-            if not isinstance(metadata, dict):
-                conn.commit()
+            if not isinstance(metadata, dict) or _accept_claim_info(metadata, row["updated_at"])[0] != claim_token:
                 return
-            current_token, _, _ = _accept_claim_info(metadata, row["updated_at"])
-            if current_token != claim_token:
-                conn.commit()
-                return
+            paths = self._rollback_acceptance(conn, metadata, destination, created_item, created_images or []) if undo else set()
             metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
             metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
             conn.execute(
@@ -1375,17 +1956,8 @@ class GenerationJobRepository:
                 (_to_json(metadata), now(), job_id),
             )
             conn.commit()
-
-    def _acceptance_claim_owned(self, job_id: str, claim_token: str) -> bool:
-        with connect(self.library_path) as conn:
-            row = conn.execute("SELECT metadata, updated_at FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            return False
-        metadata = _from_json(row["metadata"], {})
-        if not isinstance(metadata, dict):
-            return False
-        current_token, _, _ = _accept_claim_info(metadata, row["updated_at"])
-        return current_token == claim_token
+            if paths:
+                self._remove_unreferenced_image_files(paths)
 
     def _refresh_acceptance_claim(self, job_id: str, claim_token: str) -> bool:
         """Heartbeat a live acceptance lease without changing its ownership."""
@@ -1435,7 +2007,10 @@ class GenerationJobRepository:
         if not self._refresh_acceptance_claim(job_id, claim_token):
             raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
 
-    def _finalize_acceptance(self, job_id: str, image_id: str, claim_token: str) -> GenerationJobRecord:
+    def _finalize_acceptance(
+        self, job_id: str, image_id: str, claim_token: str, *, require_matching_prompt: bool = False,
+        new_item_request_hash: str | None = None,
+    ) -> GenerationJobRecord:
         timestamp = now()
         with connect(self.library_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1451,7 +2026,34 @@ class GenerationJobRepository:
                 or current_token != claim_token
             ):
                 raise GenerationJobConflict(f"Generation job cannot be accepted; current status is {row['status']}")
+            artifacts = self._acceptance_artifacts(metadata)
+            target = conn.execute(
+                "SELECT item_id FROM images WHERE id=? AND role='result_image'", (image_id,)
+            ).fetchone()
+            if not target or target["item_id"] != artifacts.get("item_id"):
+                raise GenerationJobConflict("The target image changed during the save. Please retry.")
+            if image_id != artifacts.get("result_image_id") or conn.execute(
+                "SELECT 1 FROM generation_jobs WHERE accepted_image_id=? LIMIT 1", (image_id,),
+            ).fetchone():
+                raise GenerationJobConflict("The target image already belongs to another save.")
+            if require_matching_prompt:
+                # Recheck under the same write reservation as the receipt. Media preparation
+                # can take long enough for another tab to change the original prompt.
+                source = conn.execute(
+                    "SELECT source_item_id, prompt_language, prompt_text, edited_prompt_text FROM generation_jobs WHERE id=?",
+                    (job_id,),
+                ).fetchone()
+                text = (source["edited_prompt_text"] or source["prompt_text"]).strip()
+                if not text or source["source_item_id"] != target["item_id"] or not any(
+                    row["text"].strip() == text for row in conn.execute(
+                        "SELECT text FROM prompts WHERE item_id=? AND language=?",
+                        (target["item_id"], source["prompt_language"] or "en"),
+                    )
+                ):
+                    raise GenerationJobConflict("The submitted prompt no longer matches the source item. Save it as a new item.")
             metadata["_generation_accept_mode"] = _accept_claim_mode(metadata)
+            if new_item_request_hash is not None:
+                metadata["_generation_accept_request_hash"] = new_item_request_hash
             metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
             metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
             metadata.pop(_ACCEPT_ARTIFACTS_METADATA_KEY, None)
@@ -1466,93 +2068,91 @@ class GenerationJobRepository:
             conn.commit()
         return self.get_job(job_id)
 
-    def accept_result(self, job_id: str, target_item_id: str | None = None) -> GenerationJobAcceptResult:
-        job, claim_token = self._claim_acceptance(
-            job_id,
-            require_source_item=target_item_id is None,
-            acceptance_mode="existing_item" if target_item_id else None,
-        )
+    def accept_result(
+        self, job_id: str, target_item_id: str | None = None, *, require_matching_prompt: bool = False,
+    ) -> GenerationJobAcceptResult:
+        try:
+            job, claim_token = self._claim_acceptance(
+                job_id,
+                require_source_item=target_item_id is None,
+                acceptance_mode="existing_item" if target_item_id else None,
+            )
+        except GenerationJobConflict:
+            if target_item_id:
+                job = self.get_job(job_id)
+                destination = job.accepted_destination
+                if (
+                    job.status == "accepted" and destination and destination.id == target_item_id
+                    and job.metadata.get("_generation_accept_mode") == "existing_item"
+                ):
+                    return GenerationJobAcceptResult(job=job, item=self.items.get_item(target_item_id))
+            raise
         destination_item_id = target_item_id or job.source_item_id
         if not destination_item_id:
             self._release_acceptance(job_id, claim_token)
             raise GenerationJobConflict("A target item is required to accept this result")
         try:
-            self.items.get_item(destination_item_id)
+            destination = self.items.get_item(destination_item_id)
+            if require_matching_prompt:
+                submitted_prompt = (job.edited_prompt_text or job.prompt_text).strip()
+                if not submitted_prompt or not any(
+                    prompt.language == (job.prompt_language or "en") and prompt.text.strip() == submitted_prompt
+                    for prompt in destination.prompts
+                ):
+                    raise GenerationJobConflict("The submitted prompt no longer matches the source item. Save it as a new item.")
         except Exception:
             self._release_acceptance(job_id, claim_token)
             raise
         acceptance_mode = "existing_item"
-        created_images: list[tuple[object, StoredImageInput]] = []
+        created_images: list[ImageRecord] = []
         finalized = False
         try:
             artifacts = self._acceptance_artifacts(job.metadata)
             artifact_item_id = artifacts.get("item_id") if artifacts.get("mode") == acceptance_mode else None
             if artifact_item_id and artifact_item_id != destination_item_id:
                 self._release_acceptance(job_id, claim_token)
-                raise GenerationJobConflict(
+                raise InterruptedGenerationSave(
                     "This result has an interrupted save. Resume it with the same target item."
                 )
-            if target_item_id:
-                artifacts = self._record_acceptance_artifacts(
-                    job.id,
-                    claim_token,
-                    mode=acceptance_mode,
-                    item_id=destination_item_id,
-                    references_complete=True,
-                )
-            input_reference_images = (
-                self._prepare_input_reference_images(job, claim_token=claim_token)
-                if target_item_id is None
-                else []
-            )
+            # Completed copies belong to the user, even if since removed.
+            copy_references = target_item_id is None and artifacts.get("references_complete") is not True
+            input_reference_images = self._prepare_input_reference_images(job, claim_token=claim_token) if copy_references else []
             self._require_acceptance_claim(job.id, claim_token)
-            result_image = self._prepare_result_image(job)
+            result_image = self._prepare_acceptance_image(job, artifacts)
             self._require_acceptance_claim(job.id, claim_token)
-            self._require_acceptance_claim(job.id, claim_token)
-            result_stored = self._store_prepared_image(result_image)
-            if not self._refresh_acceptance_claim(job.id, claim_token):
-                if self._acceptance_claim_can_cleanup(job.id, claim_token):
-                    self._remove_unreferenced_image_files({
-                        path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
-                    })
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            result_input = StoredImageInput(
-                original_path=result_stored.original_path,
-                thumb_path=result_stored.thumb_path,
-                preview_path=result_stored.preview_path,
-                width=result_stored.width,
-                height=result_stored.height,
-                file_sha256=result_stored.file_sha256,
-                generation_provider=job.provider,
-                generation_model=job.model,
-                role="result_image",
-            )
-            image = None
-            if artifacts.get("mode") == acceptance_mode and artifacts.get("item_id") == destination_item_id:
-                image_id = artifacts.get("result_image_id")
-                if image_id:
-                    try:
-                        candidate = self.items.get_image(str(image_id))
-                        if candidate.item_id == destination_item_id and candidate.role == "result_image":
-                            image = candidate
-                    except KeyError:
-                        pass
-            if image is None:
-                image = self._find_existing_image(destination_item_id, result_input)
-            if image is None:
-                try:
-                    image = self.items.add_image(destination_item_id, result_input)
-                except Exception:
+            with media_write_lock(self.library_path):
+                image = self._recorded_result(artifacts, destination_item_id, job)
+                result_stored = image or self._store_prepared_image(result_image)
+                if not self._refresh_acceptance_claim(job.id, claim_token):
                     if self._acceptance_claim_can_cleanup(job.id, claim_token):
                         self._remove_unreferenced_image_files({
                             path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
                         })
-                    raise
-                created_images.append((image, result_input))
-                if not self._refresh_acceptance_claim(job.id, claim_token):
-                    if self._acceptance_claim_can_cleanup(job.id, claim_token):
-                        self._remove_created_images(destination_item_id, created_images)
                     raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
+                result_input = StoredImageInput(
+                    original_path=result_stored.original_path,
+                    thumb_path=result_stored.thumb_path,
+                    preview_path=result_stored.preview_path,
+                    width=result_stored.width,
+                    height=result_stored.height,
+                    file_sha256=result_stored.file_sha256,
+                    generation_provider=job.provider,
+                    generation_model=job.model,
+                    role="result_image",
+                )
+                if image is None:
+                    try:
+                        image = self._append_claimed_result(
+                            job.id, claim_token, destination_item_id, result_input,
+                            mode=acceptance_mode, references_complete=target_item_id is not None,
+                        )
+                    except Exception:
+                        if self._acceptance_claim_can_cleanup(job.id, claim_token):
+                            self._remove_unreferenced_image_files({
+                                path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
+                            })
+                        raise
+                    created_images.append(image)
             image_ids = [image.id]
             self._record_acceptance_artifacts(
                 job.id,
@@ -1561,17 +2161,18 @@ class GenerationJobRepository:
                 item_id=destination_item_id,
                 result_image_id=image.id,
                 image_ids=image_ids,
-                references_complete=target_item_id is not None,
+                references_complete=not copy_references,
             )
-            if target_item_id is None:
-                created_images.extend(self._store_input_reference_images(
+            if copy_references:
+                self._store_input_reference_images(
                     input_reference_images,
                     destination_item_id,
                     copy_library_images=False,
                     image_ids=image_ids,
                     claim_job_id=job.id,
                     claim_token=claim_token,
-                ))
+                    created_images=created_images,
+                )
             self._record_acceptance_artifacts(
                 job.id,
                 claim_token,
@@ -1581,18 +2182,23 @@ class GenerationJobRepository:
                 image_ids=image_ids,
                 references_complete=True,
             )
-            accepted_job = self._finalize_acceptance(job_id, image.id, claim_token)
+            accepted_job = self._finalize_acceptance(
+                job_id, image.id, claim_token, require_matching_prompt=require_matching_prompt,
+            )
             finalized = True
             return GenerationJobAcceptResult(job=accepted_job, item=self.items.get_item(destination_item_id))
         except Exception:
-            if not finalized and self._acceptance_claim_can_cleanup(job_id, claim_token):
-                try:
-                    self._remove_created_images(destination_item_id, created_images)
-                finally:
-                    self._release_acceptance(job_id, claim_token)
+            if not finalized:
+                self._release_acceptance(job_id, claim_token, destination=destination, created_images=created_images)
             raise
 
     def accept_result_as_new_item(self, job_id: str, overrides: GenerationJobAcceptAsNewItemRequest | None = None) -> GenerationJobAcceptResult:
+        overrides = overrides or GenerationJobAcceptAsNewItemRequest()
+        # The request is never stored as metadata. An exact retry can recover a
+        # lost acknowledgement without treating later edits as already saved.
+        request_hash = hashlib.sha256(json.dumps(
+            overrides.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         try:
             job, claim_token = self._claim_acceptance(job_id, require_source_item=False)
         except GenerationJobConflict:
@@ -1605,6 +2211,8 @@ class GenerationJobRepository:
                 except KeyError:
                     pass
                 else:
+                    if job.metadata.get("_generation_accept_request_hash") != request_hash:
+                        raise GenerationSaveChanged()
                     return GenerationJobAcceptResult(job=job, item=saved_item)
             raise
         try:
@@ -1616,7 +2224,6 @@ class GenerationJobRepository:
         if not prompt_text:
             self._release_acceptance(job_id, claim_token)
             raise GenerationJobConflict("Generation job has no prompt text for a new item")
-        overrides = overrides or GenerationJobAcceptAsNewItemRequest()
         provenance = {
             "kind": "generation_variant" if job.source_item_id else "generation_standalone",
             "source_language": job.prompt_language or "en",
@@ -1629,17 +2236,7 @@ class GenerationJobRepository:
         }
         try:
             if overrides.prompts:
-                prompts = []
-                for index, prompt in enumerate(overrides.prompts):
-                    prompt_provenance = sanitize_generation_parameters(prompt.provenance, redact_image_data=True)
-                    prompt_provenance.update(provenance)
-                    prompts.append(PromptIn(
-                        language=prompt.language,
-                        text=prompt.text,
-                        is_primary=prompt.is_primary or index == 0,
-                        is_original=prompt.is_original or index == 0,
-                        provenance=prompt_provenance,
-                    ))
+                prompts = _saved_variant_prompts(overrides.prompts, provenance)
             else:
                 prompts = [PromptIn(
                     language=job.prompt_language or "en",
@@ -1653,18 +2250,38 @@ class GenerationJobRepository:
             raise
         default_title = f"{source_item.title} Variant" if source_item else "Generated image"
         default_notes = f"Variant generated from item {job.source_item_id} via GenerationJob {job.id}." if source_item else f"Generated via GenerationJob {job.id}."
-        new_item = self._find_recovered_acceptance_item(job, self._acceptance_artifacts(job.metadata), mode="new_item")
+        artifacts = self._acceptance_artifacts(job.metadata)
+        new_item = None
         created_item = False
-        created_images: list[tuple[object, StoredImageInput]] = []
+        created_images: list[ImageRecord] = []
         finalized = False
         try:
-            input_reference_images = self._prepare_input_reference_images(job, claim_token=claim_token)
+            saved_hash = request_hash
+            include_references = overrides.include_reference_images
+            if include_references is None:
+                include_references = "image_edit" not in job.parameters
+            if artifacts.get("item_id"):
+                try:
+                    new_item = self.items.get_item(str(artifacts["item_id"]))
+                except KeyError as exc:
+                    raise GenerationJobConflict("The target item was deleted during the save.") from exc
+                # v0.12.0 always copied inputs, and did not record a request hash.
+                saved_hash = artifacts.get("request_hash")
+                include_references = (
+                    artifacts.get("references_complete") is False
+                    and artifacts.get("include_references", "request_hash" not in artifacts) is True
+                )
+            if _has_private_cutout_inputs(job.parameters):
+                include_references = False
+            input_reference_images = self._prepare_input_reference_images(job, claim_token=claim_token) if include_references else []
             self._require_acceptance_claim(job.id, claim_token)
-            result_image = self._prepare_result_image(job)
+            result_image = self._prepare_acceptance_image(job, artifacts)
             self._require_acceptance_claim(job.id, claim_token)
             if new_item is None:
                 self._require_acceptance_claim(job.id, claim_token)
-                new_item = self.items.create_item(ItemCreate(
+                # An edited copy carries the source's chosen languages, including any translation the user removed.
+                copy_prompts = job.mode == "image_edit" and source_item is not None and bool(overrides.prompts)
+                new_item = self._create_acceptance_item(job.id, claim_token, ItemCreate(
                     title=(overrides.title or default_title).strip() or default_title,
                     model=overrides.model or job.model or (source_item.model if source_item else "ChatGPT Image2"),
                     source_name=overrides.source_name if overrides.source_name is not None else "Generation variant",
@@ -1675,65 +2292,42 @@ class GenerationJobRepository:
                     tags=overrides.tags if overrides.tags is not None else ([tag.name for tag in source_item.tags] if source_item else []),
                     prompts=prompts,
                     notes=overrides.notes if overrides.notes is not None else default_notes,
-                ))
+                ), request_hash, include_references, derive_traditional=not copy_prompts)
                 created_item = True
-                if not self._refresh_acceptance_claim(job.id, claim_token):
-                    if self._acceptance_claim_can_cleanup(job.id, claim_token):
-                        self.items.delete_item(new_item.id)
-                    raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-                self._record_acceptance_artifacts(
-                    job.id,
-                    claim_token,
-                    mode="new_item",
-                    item_id=new_item.id,
-                    references_complete=False,
-                )
-            artifacts = self._acceptance_artifacts(job.metadata)
             self._require_acceptance_claim(job.id, claim_token)
-            result_stored = self._store_prepared_image(result_image)
-            if not self._refresh_acceptance_claim(job.id, claim_token):
-                if self._acceptance_claim_can_cleanup(job.id, claim_token):
-                    self._remove_unreferenced_image_files({
-                        path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
-                    })
-                raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
-            result_input = StoredImageInput(
-                original_path=result_stored.original_path,
-                thumb_path=result_stored.thumb_path,
-                preview_path=result_stored.preview_path,
-                width=result_stored.width,
-                height=result_stored.height,
-                file_sha256=result_stored.file_sha256,
-                generation_provider=job.provider,
-                generation_model=job.model,
-                role="result_image",
-            )
-            image = None
-            if artifacts.get("mode") == "new_item" and artifacts.get("item_id") == new_item.id:
-                image_id = artifacts.get("result_image_id")
-                if image_id:
-                    try:
-                        candidate = self.items.get_image(str(image_id))
-                        if candidate.item_id == new_item.id and candidate.role == "result_image":
-                            image = candidate
-                    except KeyError:
-                        pass
-            if image is None:
-                image = self._find_existing_image(new_item.id, result_input)
-            if image is None:
-                try:
-                    image = self.items.add_image(new_item.id, result_input)
-                except Exception:
+            with media_write_lock(self.library_path):
+                image = self._recorded_result(artifacts, new_item.id, job)
+                result_stored = image or self._store_prepared_image(result_image)
+                if not self._refresh_acceptance_claim(job.id, claim_token):
                     if self._acceptance_claim_can_cleanup(job.id, claim_token):
                         self._remove_unreferenced_image_files({
                             path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
                         })
-                    raise
-                created_images.append((image, result_input))
-                if not self._refresh_acceptance_claim(job.id, claim_token):
-                    if self._acceptance_claim_can_cleanup(job.id, claim_token):
-                        self._remove_created_images(new_item.id, created_images)
                     raise GenerationJobConflict("Generation job acceptance claim is no longer owned")
+                result_input = StoredImageInput(
+                    original_path=result_stored.original_path,
+                    thumb_path=result_stored.thumb_path,
+                    preview_path=result_stored.preview_path,
+                    width=result_stored.width,
+                    height=result_stored.height,
+                    file_sha256=result_stored.file_sha256,
+                    generation_provider=job.provider,
+                    generation_model=job.model,
+                    role="result_image",
+                )
+                if image is None:
+                    try:
+                        image = self._append_claimed_result(
+                            job.id, claim_token, new_item.id, result_input,
+                            mode="new_item", references_complete=not input_reference_images,
+                        )
+                    except Exception:
+                        if self._acceptance_claim_can_cleanup(job.id, claim_token):
+                            self._remove_unreferenced_image_files({
+                                path for path in (result_stored.original_path, result_stored.thumb_path, result_stored.preview_path) if path
+                            })
+                        raise
+                    created_images.append(image)
             image_ids = [image.id]
             self._record_acceptance_artifacts(
                 job.id,
@@ -1742,16 +2336,17 @@ class GenerationJobRepository:
                 item_id=new_item.id,
                 result_image_id=image.id,
                 image_ids=image_ids,
-                references_complete=False,
+                references_complete=not input_reference_images,
             )
-            created_images.extend(self._store_input_reference_images(
+            self._store_input_reference_images(
                 input_reference_images,
                 new_item.id,
                 copy_library_images=True,
                 image_ids=image_ids,
                 claim_job_id=job.id,
                 claim_token=claim_token,
-            ))
+                created_images=created_images,
+            )
             self._record_acceptance_artifacts(
                 job.id,
                 claim_token,
@@ -1761,18 +2356,18 @@ class GenerationJobRepository:
                 image_ids=image_ids,
                 references_complete=True,
             )
-            accepted_job = self._finalize_acceptance(job_id, image.id, claim_token)
+            accepted_job = self._finalize_acceptance(
+                job_id, image.id, claim_token, new_item_request_hash=saved_hash,
+            )
             finalized = True
+            if saved_hash != request_hash and (saved_hash or overrides.model_dump(exclude_none=True)):
+                raise GenerationSaveChanged()
             return GenerationJobAcceptResult(job=accepted_job, item=self.items.get_item(new_item.id))
         except Exception:
-            if not finalized and self._acceptance_claim_can_cleanup(job_id, claim_token):
-                try:
-                    if created_item and new_item:
-                        self.items.delete_item(new_item.id)
-                    elif new_item:
-                        self._remove_created_images(new_item.id, created_images)
-                finally:
-                    self._release_acceptance(job_id, claim_token)
+            if not finalized:
+                self._release_acceptance(
+                    job_id, claim_token, destination=new_item, created_item=created_item, created_images=created_images,
+                )
             raise
 
     def _result_path_is_discardable(self, job: GenerationJobRecord) -> bool:
@@ -1800,16 +2395,6 @@ class GenerationJobRepository:
         except GenerationJobConflict:
             return False
         return True
-
-    def _result_path_has_item_image_references(self, result_path: str) -> bool:
-        with connect(self.library_path) as conn:
-            image_ref = conn.execute(
-                """SELECT 1 FROM images
-                   WHERE original_path=? OR thumb_path=? OR preview_path=?
-                   LIMIT 1""",
-                (result_path, result_path, result_path),
-            ).fetchone()
-            return image_ref is not None
 
     def _generation_jobs_referencing_result_path(self, job: GenerationJobRecord) -> list[GenerationJobRecord]:
         if not job.result_path:
@@ -1931,6 +2516,21 @@ class GenerationJobRepository:
             )
             conn.commit()
 
+    @contextmanager
+    def _claim_discard(self, job_id: str):
+        # The running app has an exclusive library lease. Within it, distinguish
+        # a live cleanup from a persisted repair left behind by an interruption.
+        key = (self.library_path.resolve(), job_id)
+        with _ACTIVE_DISCARDS_LOCK:
+            if key in _ACTIVE_DISCARDS:
+                raise GenerationJobConflict("This result is already being discarded")
+            _ACTIVE_DISCARDS.add(key)
+        try:
+            yield
+        finally:
+            with _ACTIVE_DISCARDS_LOCK:
+                _ACTIVE_DISCARDS.remove(key)
+
     def _resume_pending_discard_repair(self, job_id: str) -> GenerationJobRecord | None:
         with connect(self.library_path) as conn:
             row = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
@@ -1966,7 +2566,8 @@ class GenerationJobRepository:
             if not isinstance(metadata, dict) or not metadata.get("discard_repair_pending"):
                 continue
             try:
-                repaired = self._resume_pending_discard_repair(row["id"])
+                with self._claim_discard(row["id"]):
+                    repaired = self._resume_pending_discard_repair(row["id"])
             except (GenerationJobConflict, OSError):
                 logger.warning("Could not resume discard repair for %s", row["id"], exc_info=True)
                 continue
@@ -1975,16 +2576,18 @@ class GenerationJobRepository:
         return resumed
 
     def discard_job(self, job_id: str) -> GenerationJobRecord:
+        with self._claim_discard(job_id):
+            return self._discard_job(job_id)
+
+    def _discard_job(self, job_id: str) -> GenerationJobRecord:
         pending = self._resume_pending_discard_repair(job_id)
         if pending is not None:
             return pending
-        job = self._clear_stale_acceptance_claim(job_id)
+        job = self.get_job(job_id)
         if job.status == "accepted" or job.accepted_image_id:
             raise GenerationJobConflict("Accepted generation jobs cannot be discarded")
         if not self._result_path_is_discardable(job):
             raise GenerationJobConflict("Only transient generation results in a safe path can be discarded")
-        if self._result_path_has_item_image_references(job.result_path or ""):
-            raise GenerationJobConflict("Generation result is saved to library data and cannot be discarded")
         # The terminal transition owns the discard before any downstream repair
         # can mutate another job. A competing status update therefore wins or
         # loses before repair, never after a side effect has been applied.
@@ -1992,30 +2595,7 @@ class GenerationJobRepository:
         timestamp = now()
         with connect(self.library_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            current = conn.execute(
-                "SELECT status, result_path, accepted_image_id, metadata, updated_at FROM generation_jobs WHERE id=?",
-                (job_id,),
-            ).fetchone()
-            if current is None:
-                raise KeyError(job_id)
-            metadata = _from_json(current["metadata"], {})
-            if not isinstance(metadata, dict):
-                metadata = {}
-            if (
-                current["status"] != "succeeded"
-                or current["result_path"] != job.result_path
-                or current["accepted_image_id"]
-                or (
-                    metadata.get(_ACCEPT_CLAIM_METADATA_KEY)
-                    and not _accept_claim_is_stale(metadata, current["updated_at"])
-                )
-            ):
-                raise GenerationJobConflict(f"Only transient succeeded generation results can be discarded; current status is {current['status']}")
-            metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
-            metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
-            metadata = sanitize_generation_parameters(metadata, redact_image_data=True)
-            metadata["discarded_result_path"] = job.result_path
-            metadata["discard_repair_pending"] = True
+            metadata = self._discard_metadata(conn, job)
             cursor = conn.execute(
                 """
                 UPDATE generation_jobs
@@ -2034,6 +2614,13 @@ class GenerationJobRepository:
         self._mark_discard_repair_complete(job_id, job.result_path or "")
         return self.get_job(job_id)
 
+    def _retry_inputs(self, job: GenerationJobRecord, retry_id: str) -> tuple[dict, list[dict]]:
+        parameters = sanitize_generation_parameters(job.parameters)
+        if is_canvas_edit(parameters):
+            for spec in parameters["input_images"]:
+                spec["source_sha256"] = canvas_source_sha256(job, spec, self.library_path)
+        return self._prepare_reference_input_clones(retry_id, parameters)
+
     def retry_failed_job(self, job_id: str) -> GenerationJobRecord:
         retry_id = new_id("gen")
         timestamp = now()
@@ -2044,12 +2631,13 @@ class GenerationJobRepository:
             if row is None:
                 raise KeyError(job_id)
             job = self._record_from_row(row)
+            if job.provider == OPENAI_IMAGES_PROVIDER:
+                raise GenerationJobConflict("API jobs require a new explicit confirmation")
+            if is_direct_cutout(job.parameters):
+                raise GenerationJobConflict("Start a new Direct cutout from the editor")
             if job.status != "failed":
                 raise GenerationJobConflict(f"Only failed generation jobs can be retried; current status is {job.status}")
-            prepared_parameters, reference_image_copies = self._prepare_reference_input_clones(
-                retry_id,
-                sanitize_generation_parameters(job.parameters),
-            )
+            prepared_parameters, reference_image_copies = self._retry_inputs(job, retry_id)
             retry_metadata = {
                 "retry_of_generation_job_id": job.id,
                 "retry_reason": "failed_retry",
@@ -2118,20 +2706,29 @@ class GenerationJobRepository:
             raise
 
     def discard_and_retry_job(self, job_id: str) -> GenerationJobRetryResult:
+        with self._claim_discard(job_id):
+            return self._discard_and_retry_job(job_id)
+
+    def _discard_and_retry_job(self, job_id: str) -> GenerationJobRetryResult:
+        original = self.get_job(job_id)
+        if original.provider == OPENAI_IMAGES_PROVIDER:
+            raise GenerationJobConflict("API jobs require a new explicit confirmation")
+        if is_direct_cutout(original.parameters):
+            raise GenerationJobConflict("Start a new Direct cutout from the editor")
+        if _has_private_cutout_inputs(original.parameters):
+            raise GenerationJobConflict("Reopen the cutout editor to create another local version")
         pending = self._resume_pending_discard_repair(job_id)
         if pending is not None:
             retry_id = pending.metadata.get("retried_by_generation_job_id")
             if isinstance(retry_id, str) and retry_id:
                 return GenerationJobRetryResult(discarded_job=pending, retry_job=self.get_job(retry_id))
-        job = self._clear_stale_acceptance_claim(job_id)
+        job = original
         if job.status == "accepted" or job.accepted_image_id:
             raise GenerationJobConflict("Saved generation jobs cannot be retried. Create a variant instead.")
         if job.status != "succeeded" or not job.result_path:
             raise GenerationJobConflict("Only unsaved ready generation results can be retried")
         if not self._result_path_is_discardable(job):
             raise GenerationJobConflict("Only transient generation results in a safe path can be retried")
-        if self._result_path_has_item_image_references(job.result_path or ""):
-            raise GenerationJobConflict("Generation result is saved to library data and cannot be retried")
         # As with discard_job, claim the terminal state before repairing any
         # downstream generation references.
         result_abs = self._resolve_job_result_image_path(job)
@@ -2141,29 +2738,28 @@ class GenerationJobRepository:
             "retry_of_generation_job_id": job.id,
             "retry_reason": "discard_and_retry",
         }
+        # Do not sacrifice a working result for a retry with a missing or
+        # stale source. Each new canvas job must own its own verified copy.
+        try:
+            if is_canvas_edit(job.parameters):
+                parameters, copies = self._retry_inputs(job, retry_id)
+                retry_metadata["reference_image_copies"] = copies
+            else:
+                parameters = sanitize_generation_parameters(job.parameters)
+            self._commit_discard_retry(job, retry_id, parameters, retry_metadata, timestamp)
+        except Exception:
+            if is_canvas_edit(job.parameters):
+                self._cleanup_generation_reference_clones(retry_id)
+            raise
+        self._repair_generation_job_references_to_result(job)
+        self._remove_discarded_result_file(result_abs)
+        self._mark_discard_repair_complete(job_id, job.result_path or "")
+        return GenerationJobRetryResult(discarded_job=self.get_job(job.id), retry_job=self.get_job(retry_id))
+
+    def _commit_discard_retry(self, job, retry_id, parameters, retry_metadata, timestamp):
         with connect(self.library_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
-            current = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (job_id,)).fetchone()
-            if current is None:
-                raise KeyError(job_id)
-            current_metadata = _from_json(current["metadata"], {})
-            if not isinstance(current_metadata, dict):
-                current_metadata = {}
-            if (
-                current["status"] != "succeeded"
-                or current["result_path"] != job.result_path
-                or current["accepted_image_id"]
-                or (
-                    current_metadata.get(_ACCEPT_CLAIM_METADATA_KEY)
-                    and not _accept_claim_is_stale(current_metadata, current["updated_at"])
-                )
-            ):
-                raise GenerationJobConflict(f"Only unsaved ready generation results can be retried; current status is {current['status']}")
-            current_metadata.pop(_ACCEPT_CLAIM_METADATA_KEY, None)
-            current_metadata.pop(_ACCEPT_CLAIM_TIMESTAMP_METADATA_KEY, None)
-            discarded_metadata = sanitize_generation_parameters(current_metadata, redact_image_data=True)
-            discarded_metadata["discarded_result_path"] = job.result_path
-            discarded_metadata["discard_repair_pending"] = True
+            discarded_metadata = self._discard_metadata(conn, job)
             discarded_metadata["retried_by_generation_job_id"] = retry_id
             cursor = conn.execute(
                 """
@@ -2176,7 +2772,7 @@ class GenerationJobRepository:
             )
             if cursor.rowcount != 1:
                 conn.rollback()
-                current = self.get_job(job_id)
+                current = self.get_job(job.id)
                 raise GenerationJobConflict(f"Only unsaved ready generation results can be retried; current status is {current.status}")
             conn.execute(
                 """
@@ -2198,7 +2794,7 @@ class GenerationJobRepository:
                     job.prompt_text,
                     job.edited_prompt_text,
                     _to_json(job.reference_image_ids),
-                    _to_json(sanitize_generation_parameters(job.parameters)),
+                    _to_json(parameters),
                     _to_json(retry_metadata),
                     job.generation_group_id,
                     job.generation_group_index,
@@ -2208,13 +2804,11 @@ class GenerationJobRepository:
                 ),
             )
             conn.commit()
-        self._repair_generation_job_references_to_result(job)
-        self._remove_discarded_result_file(result_abs)
-        self._mark_discard_repair_complete(job_id, job.result_path or "")
-        return GenerationJobRetryResult(discarded_job=self.get_job(job.id), retry_job=self.get_job(retry_id))
 
     def cancel_job(self, job_id: str) -> GenerationJobRecord:
         job = self.get_job(job_id)
+        if job.provider == OPENAI_IMAGES_PROVIDER and job.status == "running":
+            raise GenerationJobConflict("An API request in progress cannot be cancelled or refunded here")
         if job.status not in {"queued", "running"}:
             raise GenerationJobConflict(f"Only queued or running generation jobs can be cancelled; current status is {job.status}")
         timestamp = now()
@@ -2223,9 +2817,9 @@ class GenerationJobRepository:
                 """
                 UPDATE generation_jobs
                 SET status='cancelled', cancelled_at=?, completed_at=?, updated_at=?
-                WHERE id=? AND status IN ('queued', 'running')
+                WHERE id=? AND (status='queued' OR (status='running' AND provider<>?))
                 """,
-                (timestamp, timestamp, timestamp, job_id),
+                (timestamp, timestamp, timestamp, job_id, OPENAI_IMAGES_PROVIDER),
             )
             conn.commit()
         if cursor.rowcount != 1:
@@ -2235,7 +2829,7 @@ class GenerationJobRepository:
 
     def create_job_set(self, payload: GenerationJobCreate, count: int, *, request_id: str | None = None) -> GenerationJobSetRecord:
         if request_id:
-            return self._create_once(payload, request_id, count)
+            return self.create_once(payload, request_id, count)[0]
         return self._create_job_set(payload, count)
 
     def _create_job_set(self, payload: GenerationJobCreate, count: int, *, _connection=None) -> GenerationJobSetRecord:
@@ -2269,7 +2863,7 @@ class GenerationJobRepository:
                 else:
                     preexisting_reference_paths[job_id] = set()
                 prepared_parameters, library_reference_ids = self._prepare_library_reference_inputs(job_id, parameters)
-                prepared_parameters, reference_image_copies = self._prepare_reference_input_clones(job_id, prepared_parameters)
+                prepared_parameters, reference_image_copies = self._prepare_reference_input_clones(job_id, prepared_parameters, paid=payload.provider == OPENAI_IMAGES_PROVIDER)
                 prepared_parameters = sanitize_generation_parameters(prepared_parameters)
                 metadata = {"reference_image_copies": reference_image_copies} if reference_image_copies else {}
                 prepared_rows.append((
@@ -2318,7 +2912,7 @@ class GenerationJobRepository:
     def _cleanup_generation_reference_clones(self, job_id: str, *, preserve_paths: set[Path] | None = None) -> None:
         preserved = preserve_paths or set()
         root = self.library_path / GENERATION_REFERENCE_ROOT / job_id
-        if not root.is_dir() or root.is_symlink():
+        if not root.is_dir() or root.is_symlink() or root.parent.is_symlink() or root.resolve() != self.library_path.resolve() / GENERATION_REFERENCE_ROOT / job_id:
             return
         for path in sorted(root.rglob("*"), key=lambda value: len(value.parts), reverse=True):
             if path in preserved or path.is_symlink() or not path.is_file():
@@ -2334,16 +2928,20 @@ class GenerationJobRepository:
             root.rmdir()
 
     def cancel_active_jobs(self) -> int:
-        """Cancel every queued or running job in one database update."""
+        """Cancel queued work and non-API runs. An in-flight paid request must finish before updating."""
         timestamp = now()
         with connect(self.library_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM generation_jobs WHERE status='running' AND provider=? LIMIT 1",
+                            (OPENAI_IMAGES_PROVIDER,)).fetchone():
+                return 0
             cursor = conn.execute(
                 """
                 UPDATE generation_jobs
                 SET status='cancelled', cancelled_at=?, completed_at=?, updated_at=?
-                WHERE status IN ('queued', 'running')
+                WHERE (status='queued' OR (status='running' AND provider<>?))
                 """,
-                (timestamp, timestamp, timestamp),
+                (timestamp, timestamp, timestamp, OPENAI_IMAGES_PROVIDER),
             )
             conn.commit()
         return int(cursor.rowcount)
@@ -2353,9 +2951,11 @@ class GenerationJobRepository:
             row = conn.execute("SELECT * FROM provider_queue_states WHERE provider=?", (provider,)).fetchone()
         return self._provider_queue_state_from_row(provider, row)
 
-    def list_provider_queue_states(self, providers: list[str] | None = None) -> list[GenerationProviderQueueState]:
+    def list_provider_queue_states(
+        self, providers: list[str] | None = None, *, _connection=None,
+    ) -> list[GenerationProviderQueueState]:
         requested = list(dict.fromkeys(str(provider) for provider in (providers or []) if provider))
-        with connect(self.library_path) as conn:
+        with nullcontext(_connection) if _connection is not None else closing(connect(self.library_path)) as conn:
             rows = conn.execute("SELECT * FROM provider_queue_states ORDER BY provider ASC").fetchall()
         by_provider = {row["provider"]: row for row in rows}
         names = requested or list(by_provider)
@@ -2454,18 +3054,80 @@ class GenerationJobRepository:
             backoff_seconds=int(row["backoff_seconds"] or 0),
         )
 
-    def next_queued_provider_jobs(self, provider: str, *, limit: int) -> list[GenerationJobRecord]:
+    def next_queued_provider_jobs(
+        self, provider: str, *, limit: int, local_only: bool = False, subject_available: bool = True,
+    ) -> list[GenerationJobRecord]:
+        # Filter before LIMIT. A long remote backlog must not hide local edits.
+        # Plain cutout can fall back to a provider, so it stays paused.
+        local_filter = """
+            AND CASE WHEN json_valid(parameters)
+                     THEN json_extract(parameters, '$.image_edit.mode') END IN (?, ?, ?)
+        """ if local_only else ""
+        # Stream in indexed order. Once the CPU slot is occupied, skip further
+        # subject predictions without blocking a resize later in the same queue.
+        jobs = []
         with connect(self.library_path) as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT * FROM generation_jobs
                 WHERE provider=? AND status='queued'
+                {local_filter}
                 ORDER BY created_at ASC
-                LIMIT ?
                 """,
-                (provider, limit),
-            ).fetchall()
-        return [self._record_from_row(row) for row in rows]
+                (provider, *LOCAL_EDIT_MODES) if local_only else (provider,),
+            )
+            for row in rows:
+                job = self._record_from_row(row)
+                edit = job.parameters.get("image_edit")
+                if local_only and (not isinstance(edit, dict) or edit.get("mode") not in LOCAL_EDIT_MODES):
+                    continue
+                if is_subject_cutout(job):
+                    if not subject_available:
+                        continue
+                    subject_available = False
+                jobs.append(job)
+                if len(jobs) >= limit:
+                    break
+        return jobs
+
+    def _resolve_legacy_retry(self, job: GenerationJobRecord) -> None:
+        # Older native retries shared the first job's copy. Resolve this on
+        # read only, without changing the stored job or trusting a client ID.
+        job.metadata.pop("legacy_edit_source_id", None)
+        parent = job.metadata.get("retry_of_generation_job_id")
+        if not parent or job.provider != "openai_codex_oauth_native" or not is_canvas_edit(job.parameters):
+            return
+        inputs = job.parameters.get("input_images")
+        if not isinstance(inputs, list) or len(inputs) != 1 or not isinstance(inputs[0], dict):
+            return
+        spec = inputs[0]
+        path = Path(str(spec.get("result_path") or ""))
+        if (spec.get("source_sha256") or len(path.parts) != 3
+                or path.parts[0] != GENERATION_REFERENCE_ROOT or path.parts[1] == job.id):
+            return
+        child = job.id
+        seen = {child}
+        with closing(connect(self.library_path)) as conn:
+            while isinstance(parent, str) and parent and parent not in seen:
+                ancestor = conn.execute(
+                    "SELECT parameters, metadata FROM generation_jobs WHERE id=? AND provider=? AND mode=?",
+                    (parent, job.provider, job.mode),
+                ).fetchone()
+                if not ancestor:
+                    return
+                meta = _from_json(ancestor["metadata"], {})
+                params = _from_json(ancestor["parameters"], {})
+                if (not isinstance(meta, dict) or meta.get("retried_by_generation_job_id") != child
+                        or not isinstance(params, dict) or not is_canvas_edit(params)
+                        or params.get("input_images") != inputs):
+                    return
+                if parent == path.parts[1]:
+                    job.metadata["legacy_edit_source_id"] = parent
+                    if meta.get("reference_image_copies"):
+                        job.metadata["reference_image_copies"] = meta["reference_image_copies"]
+                    return
+                seen.add(parent)
+                child, parent = parent, meta.get("retry_of_generation_job_id")
 
     def _record_from_row(self, row) -> GenerationJobRecord:
         data = dict(row)
@@ -2474,4 +3136,12 @@ class GenerationJobRepository:
         meta = _from_json(data.get("metadata"), {})
         data["parameters"] = params if isinstance(params, dict) else {}
         data["metadata"] = meta if isinstance(meta, dict) else {}
-        return GenerationJobRecord(**data)
+        if data.get("accepted_item_id"):
+            data["accepted_destination"] = {
+                "id": data["accepted_item_id"],
+                "title": data["accepted_item_title"],
+                "created_as_new": data["metadata"].get("_generation_accept_mode") == "new_item",
+            }
+        job = GenerationJobRecord(**data)
+        self._resolve_legacy_retry(job)
+        return job

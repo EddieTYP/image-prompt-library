@@ -1,13 +1,17 @@
 import json
+import os
 import subprocess
-import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from backend import db
 from backend.main import create_app
+from backend.routers import app_updates
+from backend.services import app_upgrade
 from backend.services.generation_jobs import GenerationJobRepository
 from backend.schemas import GenerationJobCreate
 
@@ -25,15 +29,199 @@ def write_release_assets(root: Path, version: str = "v9.9.9"):
     artifact.write_bytes(b"fake release artifact")
     digest = "6266cf02ee273cac9e41c184e209377d603ef8d7242298cfa37a314f695a3e5c"
     checksum.write_text(digest + f"  {artifact.name}\n", encoding="utf-8")
-    manifest.write_text(json.dumps({"name": "image-prompt-library", "version": version, "artifact": artifact.name, "sha256": digest}), encoding="utf-8")
+    manifest.write_text(json.dumps({
+        "name": "image-prompt-library", "version": version, "artifact": artifact.name, "sha256": digest,
+        "capabilities": ["windows-powershell-v1", "posix-shell-v1", "managed-update-v1"],
+    }), encoding="utf-8")
     return root
 
 
 def enable_packaged_mode(tmp_path: Path, monkeypatch):
-    app_root = tmp_path / "app"
-    app_root.mkdir()
-    (app_root / "VERSION").write_text("v9.9.8", encoding="utf-8")
-    monkeypatch.setattr("backend.routers.app_updates.app_root", lambda: app_root)
+    prefix = tmp_path / "prefix"
+    app_root = prefix / "app/versions/v1.0.0"
+    app_root.mkdir(parents=True)
+    (app_root / "VERSION").write_text(app_root.name, encoding="utf-8")
+    if os.name == "nt":
+        (prefix / "app/current-version").write_text(app_root.name, encoding="utf-8")
+    else:
+        (prefix / "app/current").symlink_to(app_root, target_is_directory=True)
+    monkeypatch.setattr(app_updates, "app_root", lambda: app_root)
+    return prefix
+
+
+ORIGIN = "http://127.0.0.1:8000"
+
+
+def local_client(app, *, managed=True, peer="127.0.0.1", url=ORIGIN):
+    if managed:
+        app.state.handoffs = []
+        app.state.update_prefix = app_upgrade.installed_prefix(app_updates.app_root())
+        app.state.update_shutdown = lambda *args: app.state.handoffs.append(args)
+    return TestClient(app, base_url=url, client=(peer, 47801), headers={"Origin": url})
+
+
+@pytest.fixture
+def packaged(tmp_path, monkeypatch):
+    enable_packaged_mode(tmp_path, monkeypatch)
+    release = write_release_assets(tmp_path / "release", "v2.0.0")
+    monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", release.as_uri())
+    return create_app(library_path=tmp_path / "library")
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_installed_launchers_offer_the_same_managed_update(packaged, monkeypatch, platform):
+    from types import SimpleNamespace
+    monkeypatch.setattr(app_updates, "sys", SimpleNamespace(platform=platform))
+    client = local_client(packaged)
+    status = client.get("/api/update-status").json()
+    assert status["update_capability"] == "in_app" and status["can_restart"]
+    assert not status["requires_manual_restart"]
+    response = client.post("/api/app-update/jobs", json={"request_id": "a" * 32})
+    assert response.status_code == 202 and response.json()["job_id"] == "a" * 32
+    assert client.get("/api/app-update/progress").json()["job"]["id"] == "a" * 32
+
+
+@pytest.mark.parametrize("peer,host,headers", [
+    ("192.168.0.33", ORIGIN, {}),
+    ("127.0.0.1", "http://192.168.0.11:8000", {}),
+    ("127.0.0.1", ORIGIN, {"X-Forwarded-For": "127.0.0.1"}),
+    ("127.0.0.1", ORIGIN, {"Forwarded": "host=localhost"}),
+    ("127.0.0.1", ORIGIN, {"X-Forwarded-Proto": "https"}),
+])
+def test_remote_browser_can_browse_but_cannot_update(packaged, peer, host, headers):
+    client = local_client(packaged, peer=peer, url=host)
+    assert client.get("/api/config", headers=headers).status_code == 200
+    status = client.get("/api/update-status", headers=headers).json()
+    assert status["update_capability"] == "local_only" and not status["update_command"]
+    assert client.post("/api/app-update/jobs", json={}, headers=headers).status_code == 403
+    assert client.get("/api/app-update/progress", headers=headers).status_code == 403
+    assert not packaged.state.handoffs
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"Origin": "http://localhost:8000"}, {"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"},
+    {"Origin": ORIGIN, "Host": "127.0.0.1:8001"},
+])
+def test_browser_write_needs_direct_same_origin(packaged, headers):
+    client = local_client(packaged)
+    del client.headers["origin"]
+    assert client.post("/api/app-update/jobs", json={}, headers=headers).status_code == 403
+    assert not packaged.state.handoffs
+
+
+def test_overlapping_installs_for_two_libraries_cannot_steal_receipt(packaged, tmp_path):
+    first = local_client(packaged)
+    second = local_client(create_app(library_path=tmp_path / "second"))
+    assert first.post("/api/app-update/jobs", json={"request_id": "a" * 32}).status_code == 202
+    assert second.post("/api/app-update/jobs", json={"request_id": "b" * 32}).status_code == 409
+    assert first.get("/api/app-update/progress").json()["job"]["id"] == "a" * 32
+    assert not second.app.state.handoffs
+    assert second.app.state.update_gate.admit()
+    second.app.state.update_gate.finish()
+
+
+@pytest.mark.parametrize("target", ["v2.0.1", "v2.0.0-alpha", "v1.0.0", "v0.9.0"])
+def test_settings_never_installs_an_unoffered_version(packaged, target):
+    response = local_client(packaged).post("/api/app-update/jobs", json={"target_version": target})
+    assert response.status_code == 409 and response.json()["detail"]["error"] == "release_changed"
+    assert not packaged.state.handoffs
+
+
+def test_release_without_managed_restart_rejected_before_shutdown(packaged, tmp_path):
+    path = tmp_path / "release/image-prompt-library-v2.0.0.manifest.json"
+    data = json.loads(path.read_text())
+    data["capabilities"].remove("managed-update-v1")
+    path.write_text(json.dumps(data))
+    client = local_client(packaged)
+    status = client.get("/api/update-status").json()
+    assert status["update_capability"] == "command_only" and not status["can_restart"]
+    response = client.post("/api/app-update/jobs", json={})
+    assert response.status_code == 409 and response.json()["detail"]["error"] == "incompatible_release"
+    assert not packaged.state.handoffs
+
+
+def test_busy_paid_request_protects_entire_queue(packaged):
+    repo = GenerationJobRepository(packaged.state.library_path)
+    queued, running = [repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text=text))
+                       for text in ("queued", "running")]
+    repo.mark_running(running.id)
+    with closing(db.connect(packaged.state.library_path)) as conn, conn:
+        conn.execute("UPDATE generation_jobs SET provider='openai_images_api' WHERE id=?", (running.id,))
+    client = local_client(packaged)
+    assert client.get("/api/update-status").json()["active_generation_jobs"]["paid_running"] == 1
+    response = client.post("/api/app-update/jobs", json={"cancel_active_generation_jobs": True})
+    assert response.status_code == 409
+    assert repo.get_job(queued.id).status == "queued" and repo.get_job(running.id).status == "running"
+    assert not packaged.state.handoffs
+    assert not (packaged.state.update_prefix / "app/update.active").exists()
+
+
+def test_writer_during_release_check_does_not_block_or_slip_through(packaged, monkeypatch):
+    original = app_updates.verify_complete_release
+
+    def verifying(version, **kwargs):
+        if kwargs.get("stage"):
+            assert not app_updates.UPDATE_LOCK.locked()
+            assert packaged.state.update_gate.admit()
+        return original(version, **kwargs)
+
+    monkeypatch.setattr(app_updates, "verify_complete_release", verifying)
+    response = local_client(packaged).post("/api/app-update/jobs", json={})
+    assert response.status_code == 409 and response.json()["detail"]["error"] == "write_in_progress"
+    assert not packaged.state.handoffs
+    packaged.state.update_gate.finish()
+
+
+def test_installer_already_holds_the_prefix_before_settings_claims(packaged):
+    client = local_client(packaged)
+    prefix = packaged.state.update_prefix
+    with app_upgrade.prefix_transaction(prefix):
+        response = client.post("/api/app-update/jobs", json={"request_id": "e" * 32})
+        assert response.status_code == 409 and response.json()["detail"]["error"] == "update_in_progress"
+    assert not packaged.state.handoffs and not (prefix / "app/update.active").exists()
+    assert client.get("/api/health").status_code == 200
+    assert client.post("/api/app-update/jobs", json={}).status_code == 202
+
+
+def test_preflight_is_visible_to_a_reloaded_tab_before_release_check(packaged, monkeypatch):
+    client = local_client(packaged)
+    check = app_updates.cached_latest_complete_release
+
+    def slow(**kwargs):
+        progress = client.get("/api/app-update/progress").json()
+        assert progress["job"] == {"id": "d" * 32, "target_version": "v2.0.0", "phase": "checking"}
+        return check(**kwargs)
+
+    monkeypatch.setattr(app_updates, "cached_latest_complete_release", slow)
+    response = client.post("/api/app-update/jobs", json={"request_id": "d" * 32, "target_version": "v2.0.0"})
+    assert response.status_code == 202, response.text
+    assert client.get("/api/app-update/progress").json()["job"]["phase"] == "accepted"
+
+
+def test_invalid_rollback_pointer_keeps_the_existing_server_running(packaged):
+    client = local_client(packaged)
+    app = packaged.state.update_prefix / "app"
+    if os.name == "nt":
+        (app / "previous-version").write_text("v1.0.2", encoding="ascii")
+    else:
+        (app / "previous").symlink_to(app / "versions/v1.0.2", target_is_directory=True)
+    response = client.post("/api/app-update/jobs", json={"request_id": "e" * 32})
+    assert response.status_code == 503
+    assert not packaged.state.handoffs and not (app / "update.active").exists()
+    assert client.get("/api/health").status_code == 200
+
+
+def test_worker_spawn_failure_leaves_server_available(packaged):
+    client = local_client(packaged)
+    def cannot_start(*args):
+        raise OSError("no worker")
+    packaged.state.update_shutdown = cannot_start
+    with pytest.raises(OSError, match="no worker"):
+        client.post("/api/app-update/jobs", json={})
+    assert client.get("/api/app-update/progress").json()["job"]["phase"] == "failed"
+    assert not (packaged.state.update_prefix / "app/update.active").exists()
+    assert packaged.state.update_gate.admit()
+    packaged.state.update_gate.finish()
 
 
 def test_update_status_detects_complete_local_release_assets(tmp_path, monkeypatch):
@@ -42,11 +230,11 @@ def test_update_status_detects_complete_local_release_assets(tmp_path, monkeypat
     monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_VERSION", "v9.9.8")
     enable_packaged_mode(tmp_path, monkeypatch)
     app = create_app(library_path=tmp_path / "library")
-    client = TestClient(app)
+    client = local_client(app)
 
     payload = client.get("/api/update-status").json()
 
-    assert payload["current_version"] == "v9.9.8"
+    assert payload["current_version"] == "v1.0.0" == client.get("/api/app-update/progress").json()["version"]
     assert payload["latest_version"] == "v9.9.9"
     assert payload["update_available"] is True
     assert payload["update_command"] == "image-prompt-library update --version v9.9.9"
@@ -67,7 +255,7 @@ def test_update_requires_explicit_cancel_when_generation_jobs_are_active(tmp_pat
     running = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="running prompt"))
     repo.mark_running(running.id)
     app = create_app(library_path=library)
-    client = TestClient(app)
+    client = local_client(app)
 
     response = client.post("/api/app-update/jobs", json={"target_version": "v9.9.9", "cancel_active_generation_jobs": False})
 
@@ -78,7 +266,7 @@ def test_update_requires_explicit_cancel_when_generation_jobs_are_active(tmp_pat
     assert detail["queued_count"] == 1
 
 
-def test_cancel_and_update_cancels_active_jobs_and_runs_installer(tmp_path, monkeypatch):
+def test_cancel_and_update_hands_off_verified_release_once(tmp_path, monkeypatch):
     release_dir = write_release_assets(tmp_path / "release", "v9.9.9")
     monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", release_dir.as_uri())
     monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_VERSION", "v9.9.8")
@@ -89,50 +277,26 @@ def test_cancel_and_update_cancels_active_jobs_and_runs_installer(tmp_path, monk
     queued = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="queued prompt"))
     running = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="running prompt"))
     repo.mark_running(running.id)
-    calls = []
-
-    def fake_run_installer_update(*, target_version: str):
-        calls.append(target_version)
-        return {"ok": True, "target_version": target_version, "stdout": "installed", "stderr": ""}
-
-    monkeypatch.setattr("backend.routers.app_updates.run_installer_update", fake_run_installer_update)
     app = create_app(library_path=library)
-    client = TestClient(app)
+    client = local_client(app)
 
     response = client.post("/api/app-update/jobs", json={"target_version": "v9.9.9", "cancel_active_generation_jobs": True})
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     payload = response.json()
-    assert payload["status"] == "installed"
+    assert payload["status"] == "accepted"
+    assert payload["requires_manual_restart"] is False
     assert payload["target_version"] == "v9.9.9"
     assert payload["cancelled_generation_jobs"] == 2
-    assert calls == ["v9.9.9"]
+    assert app.state.handoffs == [(payload["job_id"], "v9.9.9", "6266cf02ee273cac9e41c184e209377d603ef8d7242298cfa37a314f695a3e5c")]
+    assert client.post("/api/app-update/jobs", json={}).status_code == 409
+    assert len(app.state.handoffs) == 1
+    result = client.get("/api/app-update/progress")
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {"version": "v1.0.0", "job": {"id": payload["job_id"], "target_version": "v9.9.9", "phase": "accepted"}}
+    assert client.post("/api/items", json={}).status_code == 409
     assert repo.get_job(queued.id).status == "cancelled"
     assert repo.get_job(running.id).status == "cancelled"
-
-
-def test_run_installer_update_passes_current_python_to_installer(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append({"command": command, **kwargs})
-        return subprocess.CompletedProcess(command, 0, stdout="installed", stderr="")
-
-    monkeypatch.delenv("PYTHON", raising=False)
-    app_root = tmp_path / "app"
-    app_root.mkdir()
-    (app_root / "VERSION").write_text("v9.9.8", encoding="utf-8")
-    monkeypatch.setattr("backend.routers.app_updates.app_root", lambda: app_root)
-    monkeypatch.setattr("backend.routers.app_updates.sys.platform", "darwin")
-    monkeypatch.setattr("backend.routers.app_updates.subprocess.run", fake_run)
-
-    from backend.routers.app_updates import run_installer_update
-
-    result = run_installer_update(target_version="v9.9.9-beta")
-
-    assert result["ok"] is True
-    assert calls[0]["env"]["PYTHON"] == sys.executable
-    assert calls[0]["command"][-2:] == ["--version", "v9.9.9-beta"]
 
 
 def test_detect_service_mode_checks_edward_custom_launchd_label(monkeypatch):
@@ -194,6 +358,30 @@ def test_latest_web_redirect_avoids_rate_limited_api(monkeypatch):
     from backend.routers.app_updates import latest_complete_release
 
     assert latest_complete_release() == "v2.0.0"
+
+
+def test_manual_refresh_retries_the_same_manifest_after_timeout(monkeypatch):
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    monkeypatch.setattr(app_updates, "resolve_url", lambda *_args, **_kw:
+                        "https://github.com/EddieTYP/image-prompt-library/releases/tag/v2.0.0")
+    monkeypatch.setattr(app_updates, "github_release_versions", lambda: [])
+    calls = []
+
+    def manifest(url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise TimeoutError()
+        return json.dumps({
+            "name": "image-prompt-library", "version": "v2.0.0",
+            "artifact": "image-prompt-library-v2.0.0.tar.gz",
+            "capabilities": ["windows-powershell-v1", "posix-shell-v1", "managed-update-v1"],
+        })
+
+    monkeypatch.setattr(app_updates, "open_url_text", manifest)
+    assert app_updates.cached_latest_complete_release() is None
+    assert app_updates.cached_latest_complete_release(force_refresh=True) == "v2.0.0"
+    assert app_updates.release_manifest_is_compatible("v2.0.0", managed=True)
+    assert len(calls) == 2 and calls[0] == calls[1]
 
 
 def test_incompatible_latest_falls_back_to_older_compatible_release(monkeypatch):
@@ -367,7 +555,7 @@ def test_source_checkout_skips_release_lookup_and_rejects_update_before_mutation
     repo = GenerationJobRepository(library)
     job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="queued"))
     app = create_app(library_path=library)
-    client = TestClient(app)
+    client = local_client(app)
 
     status = client.get("/api/update-status").json()
     response = client.post("/api/app-update/jobs", json={"target_version": "v2.0.0", "cancel_active_generation_jobs": True})
@@ -380,7 +568,7 @@ def test_source_checkout_skips_release_lookup_and_rejects_update_before_mutation
     assert repo.get_job(job.id).status == "queued"
 
 
-def test_windows_packaged_update_is_command_only(tmp_path, monkeypatch):
+def test_windows_without_managed_launcher_is_command_only(tmp_path, monkeypatch):
     release_dir = write_release_assets(tmp_path / "release", "v2.0.0")
     monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", release_dir.as_uri())
     monkeypatch.setattr("backend.routers.app_updates.sys.platform", "win32")
@@ -388,7 +576,7 @@ def test_windows_packaged_update_is_command_only(tmp_path, monkeypatch):
     library = tmp_path / "library"
     repo = GenerationJobRepository(library)
     job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="queued"))
-    client = TestClient(create_app(library_path=library))
+    client = local_client(create_app(library_path=library), managed=False)
 
     status = client.get("/api/update-status").json()
     response = client.post("/api/app-update/jobs", json={"target_version": "v2.0.0", "cancel_active_generation_jobs": True})
@@ -397,31 +585,6 @@ def test_windows_packaged_update_is_command_only(tmp_path, monkeypatch):
     assert status["update_command"] == "image-prompt-library update --version v2.0.0"
     assert response.status_code == 409
     assert repo.get_job(job.id).status == "queued"
-
-
-def test_installer_helper_rejects_windows_without_spawning_bash(tmp_path, monkeypatch):
-    enable_packaged_mode(tmp_path, monkeypatch)
-    monkeypatch.setattr("backend.routers.app_updates.sys.platform", "win32")
-    monkeypatch.setattr("backend.routers.app_updates.subprocess.run", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("bash")))
-
-    from backend.routers.app_updates import run_installer_update
-
-    with pytest.raises(HTTPException) as error:
-        run_installer_update(target_version="v2.0.0")
-    assert error.value.status_code == 409
-
-
-def test_launchd_restart_uses_static_shell_and_positional_argv(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr("backend.routers.app_updates.app_root", lambda: tmp_path)
-    monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_SERVICE_LABEL", "safe; touch SHOULD_NOT_RUN")
-    monkeypatch.setattr("backend.routers.app_updates.subprocess.Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
-
-    from backend.routers.app_updates import schedule_launchd_restart
-
-    schedule_launchd_restart()
-    command = calls[0][0][0]
-    assert command == ["/bin/sh", "-c", 'sleep 1; exec "$1" service restart --label "$2"', "image-prompt-library-restart", str(tmp_path / "scripts" / "appctl.sh"), "safe; touch SHOULD_NOT_RUN"]
 
 
 @pytest.mark.parametrize("corruption", ["identity", "sidecar", "artifact"])
@@ -441,7 +604,7 @@ def test_release_identity_and_three_way_sha_rejection_happens_before_cancellatio
     library = tmp_path / "library"
     repo = GenerationJobRepository(library)
     job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="queued"))
-    client = TestClient(create_app(library_path=library))
+    client = local_client(create_app(library_path=library))
 
     response = client.post("/api/app-update/jobs", json={"target_version": "v2.0.0", "cancel_active_generation_jobs": True})
 
@@ -463,9 +626,8 @@ def test_final_active_job_recheck_blocks_installer_race(tmp_path, monkeypatch):
     from backend.routers.app_updates import ActiveGenerationJobs
 
     monkeypatch.setattr("backend.routers.app_updates.active_generation_jobs", lambda _path: ActiveGenerationJobs(**states.pop(0)))
-    monkeypatch.setattr("backend.routers.app_updates.run_installer_update", lambda **_kwargs: (_ for _ in ()).throw(AssertionError("installer")))
 
-    response = TestClient(app).post("/api/app-update/jobs", json={"target_version": "v2.0.0", "cancel_active_generation_jobs": False})
+    response = local_client(app).post("/api/app-update/jobs", json={"target_version": "v2.0.0", "cancel_active_generation_jobs": False})
 
     assert response.status_code == 409
     assert response.json()["detail"]["error"] == "active_generation_jobs"
@@ -483,21 +645,18 @@ def test_frontend_static_update_wizard_contract():
     assert "updateStatus: (refresh = false)" in client
     assert "/api/update-status?refresh=true" in client
     assert "startAppUpdate:" in client
-    assert "t('appUpdate')" in config
-    assert "t('cancelJobsAndUpdate')" in config
-    assert "t('updateLater')" in config
-    assert "Wait" not in config and "等待" not in config
-    assert "t('updateRestartRequired')" in config
-    assert "t('updateStatusFailed')" in config
-    assert "t('checkForUpdates')" in config
-    assert "onRefreshUpdateStatus(true)" in config
-    assert "!isDemoMode && !updateInstalled" in config
-    assert "onRefreshUpdateStatus().catch" not in config
-    assert "t('updateSourceManaged')" in config
-    assert "t('updatePowerShellHint')" in config
-    assert "result.requires_manual_restart" in config
+    section = (root / "frontend/src/components/AppUpdateSection.tsx").read_text(encoding="utf-8")
+    assert "<AppUpdateSection" in config
+    assert "t('appUpdate')" in section and "t('cancelJobsAndUpdate')" in section
+    assert "t('updateWait')" in section and "t('updateLater')" in section
+    assert "t('updateStatusFailed')" in section and "t('checkForUpdates')" in section
+    assert "refresh(true)" in section and "t('updateSourceManaged')" in section
+    assert "'updateCommandHelp'" in section and "t('updateOnHost')" in section
+    assert "'managed_release_required' ? 'updateCommandOnly'" in section
+    assert section.index("rememberUpdate(job)") < section.index("await api.startAppUpdate(")
+    assert "api.updateProgress" in section and "api.updateHealth" in section
+    assert "hasUnsavedChanges()" in section and "hasUnsavedChanges()" in app
     assert "t('updateAvailable')" in app
-    assert "t('restartRequired')" in app
     assert "handleUpdateInstalled" in app
     assert "updateBadgeLabel" in topbar
     assert "appUpdate: 'App update'" in i18n

@@ -7,6 +7,7 @@ other app state are never traversed or copied.
 
 from __future__ import annotations
 
+import errno
 import gc
 import gzip
 import hashlib
@@ -18,13 +19,16 @@ import sqlite3
 import stat
 import tarfile
 import tempfile
+import time
 import unicodedata
 import uuid
 import zlib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterator
+
+from PIL import Image
 
 from backend import config, db
 from backend.services.generation_jobs import sanitize_generation_error, sanitize_generation_parameters
@@ -33,6 +37,7 @@ ARCHIVE_FORMAT = "image-prompt-library"
 ARCHIVE_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 LIBRARY_PREFIX = "library"
+IMPORT_STAGING_ROOT = "import-staging"
 MANIFEST_KEYS = {
     "format",
     "format_version",
@@ -104,7 +109,8 @@ def _validate_tar_end(first_end_block: bytes | None, trailing: bytes) -> None:
 def _path_identities(path: Path | str) -> tuple[Path, Path]:
     absolute = Path(os.path.abspath(Path(path).expanduser()))
     try:
-        return absolute, absolute.resolve(strict=False)
+        # Resolve before collapsing '..' so that link/../file follows the filesystem.
+        return absolute, Path(path).expanduser().resolve(strict=False)
     except (OSError, RuntimeError) as exc:
         raise _error(f"Could not safely resolve path: {absolute}") from exc
 
@@ -213,7 +219,9 @@ def _collision_key(value: str) -> str:
     return unicodedata.normalize("NFKC", value).casefold()
 
 
-def _canonical_relative(value: str | Path, *, require_file_root: bool = True) -> str:
+def _canonical_relative(
+    value: str | Path, *, require_file_root: bool = True, allow_import_staging: bool = False
+) -> str:
     raw = str(value)
     if "\\" in raw:
         raise _error(f"Archive path must use canonical POSIX separators: {raw!r}")
@@ -224,8 +232,14 @@ def _canonical_relative(value: str | Path, *, require_file_root: bool = True) ->
         raise _error(f"Archive path contains traversal: {raw!r}")
     for part in p.parts:
         _safe_component(part)
-    if require_file_root and (p.parts[0] not in {"db.sqlite", *REQUIRED_STORAGE_ROOTS}):
-        raise _error(f"Archive path is outside the library payload allowlist: {raw!r}")
+    if require_file_root and p.parts[0] not in {"db.sqlite", *REQUIRED_STORAGE_ROOTS}:
+        if (
+            not allow_import_staging
+            or p.parts[0] != IMPORT_STAGING_ROOT
+            or len(p.parts) != 3
+            or re.fullmatch(r"rimp_[a-f0-9]{16}", p.parts[1]) is None
+        ):
+            raise _error(f"Archive path is outside the library payload allowlist: {raw!r}")
     canonical = p.as_posix()
     if canonical != raw:
         raise _error(f"Archive path is not canonical: {raw!r}")
@@ -283,24 +297,82 @@ def _stage_file(source: Path, destination: Path, expected_size: int, expected_ha
         raise _error(f"Library file changed during backup: {source}")
 
 
+def _pending_draft_media(conn: sqlite3.Connection) -> dict[str, str | None]:
+    if not conn.execute("PRAGMA table_info(import_drafts)").fetchall():
+        return {}
+    files: dict[str, str | None] = {}
+    for (payload,) in conn.execute("SELECT media FROM import_drafts WHERE status IN ('staged', 'duplicate')"):
+        try:
+            media = json.loads(payload)
+        except (TypeError, ValueError) as exc:
+            raise _error("Database contains invalid pending import draft media") from exc
+        if not isinstance(media, list) or any(not isinstance(entry, dict) for entry in media):
+            raise _error("Database contains invalid pending import draft media")
+        for entry in media:
+            value = entry.get("staged_path") or entry.get("original_path")
+            if value is None or value == "":
+                continue
+            if not isinstance(value, str) or value == "db.sqlite":
+                raise _error("Database contains an invalid pending import draft media path")
+            relative = _canonical_relative(value, allow_import_staging=True)
+            if PurePosixPath(relative).parts[0] != IMPORT_STAGING_ROOT:
+                files[relative] = None
+                continue
+            digest = entry.get("file_sha256")
+            if (
+                not isinstance(digest, str)
+                or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+                or not PurePosixPath(relative).stem.endswith(f"-{digest[:12]}")
+                or files.get(relative, digest) != digest
+            ):
+                raise _error(f"Database has an invalid SHA256 for pending import draft media: {relative}")
+            files[relative] = digest
+    return files
+
+
+def _validate_staged_media(
+    conn: sqlite3.Connection, library: Path, archived_staging: dict[str, str]
+) -> None:
+    expected_staging = {
+        relative: digest for relative, digest in _pending_draft_media(conn).items() if digest is not None
+    }
+    for relative, digest in expected_staging.items():
+        if archived_staging.get(relative) != digest:
+            raise _error(
+                f"Backup has missing or mismatched pending import draft media: {relative}. "
+                "Keep the original Library, including import-staging. Finish the pending import "
+                "in the original app or back up a stopped copy with the current version."
+            )
+        path = library / Path(*PurePosixPath(relative).parts)
+        try:
+            with Image.open(path) as image:
+                image.verify()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+            raise _error(f"Backup pending import draft media is not a readable image: {relative}") from exc
+    if archived_staging.keys() - expected_staging.keys():
+        raise _error("Backup contains import staging files with no pending import draft reference")
+
+
 def _iter_payload_files(library: Path) -> list[tuple[str, Path, int, str]]:
     entries: list[tuple[str, Path, int, str]] = []
     seen_case: set[str] = set()
     total = 0
 
-    def add_file(relative: str, source: Path) -> None:
+    def add_file(relative: str, source: Path, *, expected_digest: str | None = None) -> None:
         nonlocal total
-        canonical = _canonical_relative(relative)
+        canonical = _canonical_relative(relative, allow_import_staging=expected_digest is not None)
         key = _collision_key(canonical)
         if key in seen_case:
             raise _error(f"Library payload contains duplicate/case-colliding path: {canonical}")
         seen_case.add(key)
         size, digest = _file_hash(source)
+        if expected_digest is not None and digest != expected_digest:
+            raise _error(f"Library has mismatched pending import draft media: {relative}")
         total += size
         if total > MAX_TOTAL_UNCOMPRESSED_SIZE:
             raise _error("Library payload exceeds the total uncompressed size limit")
         entries.append((canonical, source, size, digest))
-        if len(entries) > MAX_MEMBER_COUNT:
+        if len(entries) + 1 > MAX_MEMBER_COUNT:
             raise _error("Library payload exceeds the member-count limit")
 
     db_path = library / "db.sqlite"
@@ -333,6 +405,20 @@ def _iter_payload_files(library: Path) -> list[tuple[str, Path, int, str]]:
 
     for root_name in REQUIRED_STORAGE_ROOTS:
         walk(library / root_name, root_name)
+    try:
+        with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            draft_media = _pending_draft_media(conn)
+    except sqlite3.Error as exc:
+        raise _error(f"Could not validate SQLite database: {db_path}") from exc
+    for relative, digest in draft_media.items():
+        if digest is None:
+            continue
+        source = library / Path(*PurePosixPath(relative).parts)
+        _assert_directory(source.parent.parent, label="Pending import draft media root")
+        _assert_directory(source.parent, label="Pending import draft media batch")
+        if not source.is_file():
+            raise _error(f"Library has missing pending import draft media: {relative}")
+        add_file(relative, source, expected_digest=digest)
     return sorted(entries, key=lambda row: row[0])
 
 
@@ -362,6 +448,8 @@ def _validate_schema_contract(conn: sqlite3.Connection, ledger: list[str]) -> No
         required_tables.update({"generation_sets", "provider_queue_states"})
     if migration_count >= 12:
         required_tables.add("generation_creation_requests")
+    if migration_count >= 13:
+        required_tables.add("item_write_receipts")
     schema_objects = {
         str(row[0]): (str(row[1]), str(row[2] or ""))
         for row in conn.execute("SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view')")
@@ -394,6 +482,8 @@ def _validate_schema_contract(conn: sqlite3.Connection, ledger: list[str]) -> No
         required_columns.setdefault("images", set()).update({"generation_provider", "generation_model"})
     if migration_count >= 12:
         required_columns.setdefault("generation_creation_requests", set()).update({"request_id", "payload_hash", "result_id", "created_at"})
+    if migration_count >= 13:
+        required_columns["item_write_receipts"] = {"request_id", "payload_hash", "result_id", "created_at"}
     for table, expected in required_columns.items():
         actual = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
         missing_columns = sorted(expected - actual)
@@ -401,7 +491,9 @@ def _validate_schema_contract(conn: sqlite3.Connection, ledger: list[str]) -> No
             raise _error(f"Library database schema is missing required column: {table}.{missing_columns[0]}")
 
 
-def _validate_database(path: Path, *, library: Path | None = None) -> list[str]:
+def _validate_database(
+    path: Path, *, library: Path | None = None, archived_staging: dict[str, str] | None = None
+) -> list[str]:
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(path)
@@ -417,6 +509,8 @@ def _validate_database(path: Path, *, library: Path | None = None) -> list[str]:
         _validate_no_stored_credentials(conn)
         if library is not None:
             _validate_referenced_paths(conn, library)
+            if archived_staging is not None:
+                _validate_staged_media(conn, library, archived_staging)
         return ledger
     except LibraryArchiveError:
         raise
@@ -451,7 +545,8 @@ def _validate_no_stored_credentials(conn: sqlite3.Connection) -> None:
                 claim = inspected_payload.get("_generation_accept_claim")
                 if isinstance(claim, dict):
                     valid_internal_claim = (
-                        set(claim) == {"token", "mode"}
+                        (set(claim) == {"token", "mode"}
+                         or (set(claim) == {"token", "mode", "atomic"} and claim["atomic"] is True))
                         and isinstance(claim.get("token"), str)
                         and _INTERNAL_ACCEPT_CLAIM_TOKEN_RE.fullmatch(claim["token"]) is not None
                         and claim.get("mode") in {"existing_item", "new_item"}
@@ -505,13 +600,16 @@ def _validate_referenced_paths(conn: sqlite3.Connection, library: Path) -> None:
         if "result_path" in columns:
             for row in conn.execute("SELECT result_path FROM generation_jobs"):
                 validate(row[0], "generation_jobs.result_path")
+        for relative, digest in _pending_draft_media(conn).items():
+            if digest is None:
+                validate(relative, "pending import draft media", required=True)
     except sqlite3.Error as exc:
         raise _error("Could not validate database library references") from exc
 
 
 def _manifest_bytes(manifest: dict[str, Any]) -> bytes:
     payload = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    if len(payload) > MAX_MANIFEST_BYTES:
+    if len(payload) > min(MAX_MANIFEST_BYTES, MAX_FILE_SIZE):
         raise _error("Archive manifest exceeds the size limit")
     return payload
 
@@ -618,6 +716,7 @@ class LibraryOperationLock:
         *,
         _lock_path: Path | None = None,
         _busy_message: str | None = None,
+        _wait_seconds: float = 0,
     ):
         if _lock_path is None:
             _, library = _path_identities(library_path)
@@ -628,6 +727,7 @@ class LibraryOperationLock:
             f"Library operation is busy; stop the running app or other backup/restore operation and retry ({self.path})"
         )
         self._handle = None
+        self._wait_seconds = _wait_seconds
 
     def acquire(self) -> "LibraryOperationLock":
         if self._handle is not None:
@@ -654,19 +754,15 @@ class LibraryOperationLock:
             except Exception:
                 os.close(fd)
                 raise
-            self._handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-
-                if self.path.stat().st_size == 0:
-                    self._handle.write(b"0")
-                    self._handle.flush()
-                self._handle.seek(0)
-                msvcrt.locking(self._handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + self._wait_seconds
+            while True:
+                try:
+                    self._lock_handle()
+                    break
+                except OSError as exc:
+                    if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.025)
         except LibraryArchiveError:
             self.release()
             raise
@@ -674,6 +770,21 @@ class LibraryOperationLock:
             self.release()
             raise _error(self._busy_message) from exc
         return self
+
+    def _lock_handle(self) -> None:
+        self._handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(self._handle.fileno()).st_size == 0:
+                self._handle.write(b"0")
+                self._handle.flush()
+            self._handle.seek(0)
+            msvcrt.locking(self._handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def release(self) -> None:
         if self._handle is None:
@@ -701,6 +812,40 @@ class LibraryOperationLock:
         self.release()
 
 
+def library_marker(library: Path) -> Path:
+    _, target = _path_identities(library)
+    return target.parent / f".{target.name}.library-update.active"
+
+
+def check_library_reservation(library: Path) -> None:
+    if os.path.lexists(library_marker(library)):
+        raise LibraryArchiveError("Library update in progress or interrupted. Check the original installation before restarting.")
+
+
+def library_update_lock(library_path: Path | str) -> LibraryOperationLock:
+    """Exclude another installation even while the operation lease passes to a trial."""
+    _, library = _path_identities(library_path)
+    return LibraryOperationLock(
+        library,
+        _lock_path=library.parent / f".{library.name}.library-update.lock",
+        _busy_message="Library update is in progress. Retry after it finishes.",
+    )
+
+
+def standalone_import_lock(library_path: Path | str) -> LibraryOperationLock:
+    """Exclude backup and replacement for a whole import, including gaps between item commits.
+
+    The running app holds the operation lock. Imports use this separate sibling
+    lease so users can still browse and edit while installing samples.
+    """
+    _, library = _path_identities(library_path)
+    return LibraryOperationLock(
+        library,
+        _lock_path=library.parent / f".{library.name}.library-import.lock",
+        _busy_message="Library is busy with an import, backup or restore. Retry after it finishes.",
+    )
+
+
 def _snapshot_database(source: Path, destination: Path) -> None:
     src: sqlite3.Connection | None = None
     dst: sqlite3.Connection | None = None
@@ -718,17 +863,65 @@ def _snapshot_database(source: Path, destination: Path) -> None:
     _validate_database(destination)
 
 
+def _safe_backup_output(output: Path, prefix: Path | None, *, use_default: bool) -> Path:
+    target, actual = _path_identities(output)
+    error = "Choose a backup path outside the installation and the active library using --output."
+    if prefix is not None:
+        root, installed = _path_identities(prefix)
+        # Leave old .env files and existing backups untouched. A rollback may
+        # bring back an uninstaller that removes the entire legacy directory.
+        if use_default and target.parent == root / "backups" and actual.parent == installed / "backups":
+            output = root.with_name(root.name + ".backups") / output.name
+            target, actual = _path_identities(output)
+        if _within(target, root) or _within(actual, installed):
+            raise _error(error)
+    # A different installation may still have an older, unguarded uninstaller.
+    for parent in set(target.parents) | set(actual.parents):
+        app = parent / "app"
+        if (app / "versions").is_dir() and (
+            os.path.lexists(app / "current") or os.path.lexists(app / "current-version")
+        ):
+            raise _error(error)
+    return output
+
+
+@contextmanager
+def _archive_locks(
+    library: Path, held: tuple[LibraryOperationLock, ...], *, restoring: bool = False,
+) -> Iterator[None]:
+    """Reuse only the exact leases held by a managed upgrade, never a flag from a caller."""
+    def owns(lease: LibraryOperationLock) -> bool:
+        return any(lock.path == lease.path and lock._handle is not None for lock in held)
+
+    with ExitStack() as stack:
+        if restoring:
+            # Another installation may have released the operation lock so
+            # its recovered service can start. Only its worker owns this lease.
+            update = library_update_lock(library)
+            if not owns(update):
+                stack.enter_context(update)
+                check_library_reservation(library)
+        for lease in (LibraryOperationLock(library), standalone_import_lock(library)):
+            if not owns(lease):
+                stack.enter_context(lease)
+        yield
+
+
 def backup_library(
     library_path: Path | str | None = None,
     output_path: Path | str | None = None,
     backup_dir: Path | str | None = None,
+    *,
+    install_prefix: Path | None = None,
+    _held: tuple[LibraryOperationLock, ...] = (),
 ) -> Path:
     library = _resolve_library_arg(library_path, create_default=False)
     _assert_active_library(library)
     output = Path(output_path).expanduser().absolute() if output_path is not None else _default_backup_path(library, Path(backup_dir).expanduser().absolute() if backup_dir else None)
+    output = _safe_backup_output(output, install_prefix, use_default=output_path is None and backup_dir is None)
     _assert_outside_library(output, library, label="Archive output")
 
-    with LibraryOperationLock(library):
+    with _archive_locks(library, _held):
         if os.path.lexists(output):
             raise _error(f"Archive output already exists; choose a new path: {output}")
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -761,7 +954,12 @@ def backup_library(
                 else:
                     _stage_file(source, staged, size, digest)
                 staged_entries.append((relative, staged, size, digest))
-            ledger = _validate_database(stage / "db.sqlite", library=stage)
+            archived_staging = {
+                relative: digest
+                for relative, _, _, digest in staged_entries
+                if relative.startswith(f"{IMPORT_STAGING_ROOT}/")
+            }
+            ledger = _validate_database(stage / "db.sqlite", library=stage, archived_staging=archived_staging)
             manifest = {
                 "format": ARCHIVE_FORMAT,
                 "format_version": ARCHIVE_VERSION,
@@ -776,6 +974,8 @@ def backup_library(
                 ],
             }
             manifest_payload = _manifest_bytes(manifest)
+            if manifest["total_size"] + len(manifest_payload) > MAX_TOTAL_UNCOMPRESSED_SIZE:
+                raise _error("Backup archive exceeds the total uncompressed size limit")
             temp_archive = output.with_name(f".{output.name}.{uuid.uuid4().hex}.tmp")
             with _claim_archive_output(output):
                 try:
@@ -899,7 +1099,7 @@ def _parse_manifest(manifest_data: bytes, members: dict[str, tarfile.TarInfo]) -
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         raise _error("Backup manifest must contain a non-empty files list")
-    if len(files) > MAX_MEMBER_COUNT:
+    if len(files) + 1 > MAX_MEMBER_COUNT:
         raise _error("Backup manifest exceeds the member-count limit")
     expected: dict[str, tuple[int, str]] = {}
     folded: set[str] = set()
@@ -910,7 +1110,7 @@ def _parse_manifest(manifest_data: bytes, members: dict[str, tarfile.TarInfo]) -
         path = item["path"]
         if not isinstance(path, str) or not path.startswith(f"{LIBRARY_PREFIX}/"):
             raise _error("Backup manifest file path is outside library/")
-        relative = _canonical_relative(path.removeprefix(f"{LIBRARY_PREFIX}/"))
+        relative = _canonical_relative(path.removeprefix(f"{LIBRARY_PREFIX}/"), allow_import_staging=True)
         canonical = f"{LIBRARY_PREFIX}/{relative}"
         if _collision_key(canonical) in folded:
             raise _error(f"Backup manifest contains duplicate/case-colliding path: {path}")
@@ -922,7 +1122,7 @@ def _parse_manifest(manifest_data: bytes, members: dict[str, tarfile.TarInfo]) -
         if not isinstance(digest, str) or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
             raise _error(f"Backup manifest has an invalid SHA256: {path}")
         total += size
-        if total > MAX_TOTAL_UNCOMPRESSED_SIZE:
+        if total + len(manifest_data) > MAX_TOTAL_UNCOMPRESSED_SIZE:
             raise _error("Backup manifest exceeds the total uncompressed size limit")
         expected[canonical] = (size, digest)
     if not isinstance(manifest.get("total_size"), int) or isinstance(manifest["total_size"], bool) or manifest["total_size"] != total:
@@ -1011,7 +1211,15 @@ def _extract_and_validate(archive: Path, stage_library: Path) -> dict[str, Any]:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             _assert_directory(root, label=f"Staged storage root {root_name}")
         _assert_active_library(stage_library)
-        ledger = _validate_database(stage_library / "db.sqlite", library=stage_library)
+        staging_prefix = f"{LIBRARY_PREFIX}/{IMPORT_STAGING_ROOT}/"
+        archived_staging = {
+            name.removeprefix(f"{LIBRARY_PREFIX}/"): digest
+            for name, (_, digest) in expected.items()
+            if name.startswith(staging_prefix)
+        }
+        ledger = _validate_database(
+            stage_library / "db.sqlite", library=stage_library, archived_staging=archived_staging
+        )
         if ledger != manifest["migrations"]:
             raise _error("Backup manifest migration ledger does not match the staged database")
         return manifest
@@ -1042,6 +1250,7 @@ def restore_library(
     library_path: Path | str | None = None,
     *,
     confirm: bool = False,
+    _held: tuple[LibraryOperationLock, ...] = (),
 ) -> Path:
     global LAST_PRESERVED_PATH
     LAST_PRESERVED_PATH = None
@@ -1053,7 +1262,7 @@ def restore_library(
     library = _resolve_library_arg(library_path, create_default=False)
     _assert_active_library(library, must_exist=False)
     _assert_outside_library(archive, library, label="Backup archive")
-    with LibraryOperationLock(library):
+    with _archive_locks(library, _held, restoring=True):
         active_exists = _assert_active_library(library, must_exist=False)
         preflight_members, preflight_data = _read_archive_members(archive)
         preflight_manifest = _parse_manifest(preflight_data, preflight_members)
@@ -1131,6 +1340,7 @@ __all__ = [
     "ARCHIVE_VERSION",
     "LibraryArchiveError",
     "LibraryOperationLock",
+    "standalone_import_lock",
     "backup_library",
     "verify_backup",
     "restore_library",

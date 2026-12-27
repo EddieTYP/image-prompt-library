@@ -188,7 +188,8 @@ def test_invalid_notes_rejected(mutate):
         validate_edit({"image_edit": edit, "input_images": [{"image_id": "image"}]}, "openai_codex_oauth_native")
 
 
-def test_native_notes_two_calls_and_saved_result_is_protected(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retain_reference", [False, True])
+def test_native_notes_two_calls_and_saved_result_is_protected(tmp_path, monkeypatch, retain_reference):
     library = tmp_path / "library"
     repo = GenerationJobRepository(library)
     original = Image.new("RGBA", (101, 71), (20, 40, 70, 85))
@@ -218,12 +219,14 @@ def test_native_notes_two_calls_and_saved_result_is_protected(tmp_path, monkeypa
     result = Image.open(BytesIO(result_bytes))
     assert result.size == original.size
     assert result.getpixel((100, 70)) == original.getpixel((100, 70))
-    accepted = repo.accept_result_as_new_item(completed.id, GenerationJobAcceptAsNewItemRequest(notes=""))
+    options = {"include_reference_images": True} if retain_reference else {}
+    accepted = repo.accept_result_as_new_item(completed.id, GenerationJobAcceptAsNewItemRequest(notes="", **options))
     assert accepted.item.id and not accepted.item.notes
-    assert len(accepted.item.images) == 2  # Result plus legitimate clean source; never the guide.
+    assert len(accepted.item.images) == (2 if retain_reference else 1)
     references = [image for image in accepted.item.images if image.role == "reference_image"]
-    assert len(references) == 1
-    assert Image.open(library / references[0].original_path).tobytes() == original.tobytes()
+    assert len(references) == int(retain_reference)
+    if retain_reference:
+        assert Image.open(library / references[0].original_path).tobytes() == original.tobytes()
     saved = next(image for image in accepted.item.images if image.role != "reference_image")
     assert Image.open(library / saved.original_path).tobytes() == result.tobytes()
     assert len(calls) == 2
@@ -241,6 +244,10 @@ def test_native_tool_dispatch(tmp_path, monkeypatch, mode):
     edit = {**selection(), "mode": "erase"} if mode == "erase" else {"mode": mode}
     if mode == "resize":
         edit.update(width=70, height=42)
+        monkeypatch.setattr(
+            "backend.services.openai_image_render._data_url_from_bytes",
+            lambda *args, **kwargs: pytest.fail("A local resize must not serialize its snapshot for upload"),
+        )
     calls = []
 
     def collect(self, prompt, **kwargs):

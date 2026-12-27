@@ -126,7 +126,7 @@ def build_manifest(source_root: Path, language: str) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Internal builder for curated GPT Image 2 sample-data manifests.")
     parser.add_argument("--source", required=True, help="Path to local wuyoscar/gpt_image_2_skill clone")
-    parser.add_argument("--out", default="sample-data/manifests", help="Manifest output directory")
+    parser.add_argument("--out", default=".local-work/curation/manifests", help="Manifest output directory")
     parser.add_argument("--commit", default=None, help="Source commit hash to record in manifests")
     args = parser.parse_args()
     source_root = Path(args.source).resolve()
