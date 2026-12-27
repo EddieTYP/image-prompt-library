@@ -19,11 +19,11 @@ Editing, private-library management, and generation are available only in a loca
 
 ## Quick start
 
-`v0.13.0` is the current stable release. [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [Previous release](docs/releases/v0.12.0.md)
+`v0.13.1` is the current stable release. [Library Upgrade Hotfix](docs/releases/v0.13.1.md) · [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [v0.12.0](docs/releases/v0.12.0.md)
 
-[v0.13.1 hotfix notes](docs/releases/v0.13.1.md) cover a backup check that can prevent older libraries from opening.
+**Update stopped at the backup check?** Keep your generation history and [follow the recovery steps](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade).
 
-**Already have a library?** [Make and verify a backup](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with your current version first. Opening it in v0.13.0 applies migration 013. If imports are unfinished, stop the app and keep a separate copy of the whole library, including `import-staging`. Rolling back the app leaves the database at its newer version.
+**Already have a library?** [Make and verify a backup](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with your current version first. Opening a pre-v0.13 library applies migration 013. If imports are unfinished, stop the app and keep a separate copy of the whole library, including `import-staging`. Rolling back the app leaves the database at its newer version.
 
 Install **Python 3.10+** first. Normal release installs do not require Node.js. You can [inspect the installer](docs/INSTALLATION.md) before running it.
 

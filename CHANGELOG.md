@@ -4,7 +4,7 @@
 
 ## v0.13.1 · Library Upgrade Hotfix
 
-[Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)
+**[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.1)** · [Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)
 
 A title and subtitle in a saved poster prompt could stop the backup that runs before an upgrade. The app now recognizes that layout and preserves the original prompt. [Recover a library that won't open](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade).
 
@@ -12,7 +12,7 @@ Paper now uses the same desktop gallery width as Daylight and Darkroom, up to 1,
 
 ## v0.13.0 · The Studio Update
 
-**[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.0)** · [Illustrated release notes](docs/releases/v0.13.0.md) · [繁體中文](docs/releases/v0.13.0_zh-TW.md) · [简体中文](docs/releases/v0.13.0_zh-CN.md)
+[GitHub release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.0) · [Illustrated release notes](docs/releases/v0.13.0.md) · [繁體中文](docs/releases/v0.13.0_zh-TW.md) · [简体中文](docs/releases/v0.13.0_zh-CN.md)
 
 > **Before updating**, stop the app and [make and verify a backup with v0.12.0](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013). If imports are pending, also copy the whole library, including `import-staging`. Keep both outside the app and library. Migration 013 changes the database. Going back requires the pre-upgrade data.
 

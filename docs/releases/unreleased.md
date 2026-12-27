@@ -1,10 +1,12 @@
 # Upgrading from v0.12.0
 
-See [v0.13.0](v0.13.0.md) for the current stable release. The steps below apply to upgrades from [v0.12.0](v0.12.0.md).
+See [v0.13.1](v0.13.1.md) for the current stable release. The steps below apply to upgrades from [v0.12.0](v0.12.0.md).
 
-[繁體中文](v0.13.0_zh-TW.md) · [简体中文](v0.13.0_zh-CN.md) · [Changelog](../../CHANGELOG.md) · [Illustrated guide](../GUIDE.md)
+[繁體中文](v0.13.1_zh-TW.md) · [简体中文](v0.13.1_zh-CN.md) · [Changelog](../../CHANGELOG.md) · [Illustrated guide](../GUIDE.md)
 
 ## Before updating
+
+If a backup reports a credential warning in generation metadata, [check the recovery steps](../INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade) before retrying.
 
 1. Finish imports if you can. Wait for saves and generation to finish, then stop the app.
 2. [Make and verify a backup](../BACKUP_AND_RESTORE.md#supported-commands) with v0.12.0. Save it outside the installation and library folders.
