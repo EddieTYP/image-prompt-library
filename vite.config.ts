@@ -13,8 +13,11 @@ const basePath = process.env.VITE_BASE_PATH || '/';
 export default defineConfig(({ mode }) => {
   const demo = loadEnv(mode, 'frontend', 'VITE_DEMO_MODE').VITE_DEMO_MODE === 'true';
   const catalog = demo && mode === 'catalog';
+  const collection = demo && mode === 'demo' && process.env.IPL_PAGES_COLLECTION;
+  const demoFiles = () => collection ? localCatalogFiles(collection) : catalog ? localCatalogFiles() : showcaseFiles();
   return {
     root: 'frontend',
+    define: { 'import.meta.env.VITE_COMMUNITY_GALLERY': JSON.stringify(Boolean(collection || catalog)) },
     base: basePath,
     plugins: [
       react(),
@@ -22,7 +25,7 @@ export default defineConfig(({ mode }) => {
         name: 'isolated-preview',
         apply: 'serve',
         configureServer(server) {
-          const files = demo ? (catalog ? localCatalogFiles() : showcaseFiles()) : new Map();
+          const files = demo ? demoFiles() : new Map();
           // Historic checkouts can still have the old catalog under public/.
           server.middlewares.use(server.config.base + 'demo-data', (req, res) => {
             const name = 'demo-data' + (req.url || '').split('?')[0];
@@ -50,7 +53,7 @@ export default defineConfig(({ mode }) => {
           this.emitFile({ type: 'asset', fileName: 'LICENSE.txt', source: text('./LICENSE') });
           this.emitFile({ type: 'asset', fileName: 'NOTICE.txt', source: [text('./NOTICE'), ...notices].join('\n') });
           if (demo) {
-            for (const [fileName, source] of (catalog ? localCatalogFiles() : showcaseFiles())) {
+            for (const [fileName, source] of demoFiles()) {
               this.emitFile({ type: 'asset', fileName, source });
             }
           }

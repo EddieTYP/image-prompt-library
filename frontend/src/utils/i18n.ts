@@ -40,7 +40,7 @@ type TranslationKey =
   | 'itemEditDeletedHelp' | 'itemEditChangedAgain' | 'itemEditSaveAsNew'
   | 'titleSuggestionOptional' | 'multipleImages' | 'replaceGenerationDraft'
   | 'referenceRequirements' | 'connectGeneration' | 'clearSearchFilters' | 'providerConnectionHelp' | 'discardGenerationDraft'
-  | 'demoFeatured' | 'demoFeaturedTitle' | 'demoAbout' | 'demoSources'
+  | 'demoFeatured' | 'demoFeaturedTitle' | 'demoAbout' | 'demoSources' | 'demoCreditNote' | 'demoCreditRequest'
   | 'demoDetails' | 'settingsGeneral' | 'settingsGeneration' | 'settingsDataUpdates' | 'generationPreviewTitle' | 'generationPreviewHelp' | 'generationPreviewSaveHelp'
   | 'draftLoaded' | 'draftReferencesMissing' | 'generationDetails' | 'moreDetails' | 'optionalTranslations' | 'discardAndRegenerate' | 'imagePrompt' | 'copyImagePrompt' | 'imageGenerationHistory' | 'cardPrompt' | 'reusePrompt' | 'editThisImage'
   | 'filters' | 'searchAria' | 'searchPlaceholder' | 'config' | 'referencesShown' | 'collectionChip'
@@ -314,6 +314,7 @@ const TRANSLATIONS: Record<UiLanguage, Record<TranslationKey, string>> = {
     draftLoaded: '已載入草稿。', draftReferencesMissing: '部分參考圖片無法還原，請重新加入。',
     generationDetails: '生成詳情', moreDetails: '更多資料', optionalTranslations: '其他語言（選填）', discardAndRegenerate: '捨棄並重新生成',
     demoFeatured: '精選', demoFeaturedTitle: '精選作品', demoAbout: '關於示範版', demoSources: '作品來源與授權',
+    demoCreditNote: '如需更正署名或希望我們移除作品，請附上作品連結，方便我們跟進。', demoCreditRequest: '在 GitHub 聯絡我們',
     demoDetails: '查看說明', settingsGeneral: '一般', settingsGeneration: '生成', settingsDataUpdates: '資料與更新',
     titleSuggestionOptional: '連接 ${provider} 後可使用標題建議。', multipleImages: '多張', replaceGenerationDraft: '以這次設定取代未提交的草稿？',
     referenceRequirements: "填寫標題和至少一種語言的提示詞，再加入完成圖片。", connectGeneration: '連接圖片生成', clearSearchFilters: '清除搜尋與篩選', providerConnectionHelp: '使用 ChatGPT、Grok 或 OpenAI API 生成圖片。只瀏覽或整理圖庫無需連線。', discardGenerationDraft: '關閉並捨棄目前的生成草稿？已提交的生成工作及結果不會刪除。',
@@ -591,6 +592,7 @@ const TRANSLATIONS: Record<UiLanguage, Record<TranslationKey, string>> = {
     draftLoaded: '已载入草稿。', draftReferencesMissing: '部分参考图片无法还原，请重新加入。',
     generationDetails: '生成详情', moreDetails: '更多资料', optionalTranslations: '其他语言（选填）', discardAndRegenerate: '丢弃并重新生成',
     demoFeatured: '精选', demoFeaturedTitle: '精选作品', demoAbout: '关于示例版', demoSources: '作品来源与许可',
+    demoCreditNote: '如需更正署名或希望我们移除作品，请附上作品链接，方便我们跟进。', demoCreditRequest: '在 GitHub 联系我们',
     demoDetails: '查看说明', settingsGeneral: '常规', settingsGeneration: '生成', settingsDataUpdates: '数据与更新',
     titleSuggestionOptional: '连接 ${provider} 后可使用标题建议。', multipleImages: '多张', replaceGenerationDraft: '用这次设置替换未提交的草稿？',
     referenceRequirements: "填写标题和至少一种语言的提示词，再添加完成图片。", connectGeneration: '连接图片生成', clearSearchFilters: '清除搜索与筛选', providerConnectionHelp: '使用 ChatGPT、Grok 或 OpenAI API 生成图片。仅浏览或整理图库无需连接。', discardGenerationDraft: '关闭并丢弃当前生成草稿？已提交的生成任务及结果不会删除。',
@@ -869,6 +871,7 @@ const TRANSLATIONS: Record<UiLanguage, Record<TranslationKey, string>> = {
     draftLoaded: 'Draft loaded.', draftReferencesMissing: 'Some reference images could not be restored. Please add them again.',
     generationDetails: 'Generation details', moreDetails: 'More details', optionalTranslations: 'Other languages (optional)', discardAndRegenerate: 'Discard and regenerate',
     demoFeatured: 'Featured', demoFeaturedTitle: 'Featured', demoAbout: 'About this demo', demoSources: 'Sources and licenses',
+    demoCreditNote: 'If you’d like us to update a credit or remove your work, please include a link to the piece so we can find it.', demoCreditRequest: 'Contact us on GitHub',
     demoDetails: 'Details', settingsGeneral: 'General', settingsGeneration: 'Generation', settingsDataUpdates: 'Data & updates',
     titleSuggestionOptional: 'Connect ${provider} to use title suggestions.', multipleImages: 'Multiple', replaceGenerationDraft: 'Replace your unsubmitted draft with these settings?',
     referenceRequirements: "Add a title, a prompt in any language and a finished image.", connectGeneration: 'Connect image generation', clearSearchFilters: 'Clear search and filters', providerConnectionHelp: 'Use ChatGPT, Grok or OpenAI API to generate images. Browsing and organizing need no connection.', discardGenerationDraft: 'Close and discard the current generation draft? Submitted generation jobs and results will not be deleted.',

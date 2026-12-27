@@ -1,0 +1,156 @@
+{
+  "featured": [
+    "sample-gpt-image-2-skill-no-46-zh-hant",
+    "sample-gpt-image-2-skill-no-117-zh-hant",
+    "sample-awesome-gpt-image-2-case-514",
+    "sample-gpt-image-2-skill-gallery-stitch-whales",
+    "sample-awesome-gpt-image-2-case-450",
+    "sample-gpt-image-2-skill-gallery-tide-station",
+    "sample-gpt-image-2-skill-gallery-light-well",
+    "sample-awesome-gpt-image-2-case-519",
+    "sample-gpt-image-2-skill-gallery-tram-print",
+    "sample-awesome-gpt-image-2-case-536",
+    "sample-gpt-image-2-skill-gallery-field-notes",
+    "sample-gpt-image-2-skill-gallery-swell-type",
+    "sample-awesome-gpt-image-2-case-474",
+    "sample-gpt-image-2-skill-gallery-berry-board",
+    "sample-awesome-gpt-image-2-case-507",
+    "sample-gpt-image-2-skill-gallery-sea-door",
+    "sample-gpt-image-2-skill-gallery-dew-lane",
+    "sample-awesome-gpt-image-2-case-497",
+    "sample-gpt-image-2-skill-gallery-snow-brocade",
+    "sample-awesome-gpt-image-2-case-459",
+    "sample-gpt-image-2-skill-no-50-zh-hant",
+    "sample-awesome-gpt-image-2-case-441"
+  ],
+  "stories": {
+    "generate": [
+      "sample-gpt-image-2-skill-no-162-zh-hant",
+      "sample-awesome-gpt-image-2-case-440"
+    ],
+    "stickers": [
+      "sample-awesome-gpt-image-2-case-037-zh-hant",
+      "sample-awesome-gpt-image-2-case-040-zh-hant"
+    ],
+    "winter": [
+      "sample-gpt-image-2-skill-no-65-zh-hant",
+      "sample-gpt-image-2-skill-no-100-zh-hant"
+    ],
+    "poster": [
+      "sample-gpt-image-2-skill-no-33-zh-hant",
+      "sample-gpt-image-2-skill-no-101-zh-hant"
+    ]
+  },
+  "categories": [
+    {
+      "en": "UI & Interface",
+      "zh_hans": "UI与界面",
+      "zh_hant": "UI 與介面"
+    },
+    {
+      "en": "Characters & Portraits",
+      "zh_hans": "人物与角色",
+      "zh_hant": "人物與角色"
+    },
+    {
+      "en": "UI, Brand & Product",
+      "zh_hans": "界面、品牌与产品",
+      "zh_hant": "介面、品牌與產品"
+    },
+    {
+      "en": "Brand & Logo",
+      "zh_hans": "品牌与标志",
+      "zh_hant": "品牌與標誌"
+    },
+    {
+      "en": "Product & E-commerce",
+      "zh_hans": "商品与电商",
+      "zh_hant": "商品與電商"
+    },
+    {
+      "en": "Charts & Infographics",
+      "zh_hans": "图表与信息可视化",
+      "zh_hant": "圖表與資訊視覺化"
+    },
+    {
+      "en": "Scenes & Storytelling",
+      "zh_hans": "场景与叙事",
+      "zh_hant": "場景與敘事"
+    },
+    {
+      "en": "Architecture & Interiors",
+      "zh_hans": "建筑与室内",
+      "zh_hant": "建築與室內"
+    },
+    {
+      "en": "Architecture & Space",
+      "zh_hans": "建筑与空间",
+      "zh_hant": "建築與空間"
+    },
+    {
+      "en": "Technical & Research Diagrams",
+      "zh_hans": "技术与研究图解",
+      "zh_hant": "技術與研究圖解"
+    },
+    {
+      "en": "Illustration & Art",
+      "zh_hans": "插画与艺术",
+      "zh_hant": "插畫與藝術"
+    },
+    {
+      "en": "Photography & Realism",
+      "zh_hans": "摄影与写实",
+      "zh_hant": "攝影與寫實"
+    },
+    {
+      "en": "Photography & Real-world Screens",
+      "zh_hans": "摄影与真实屏幕",
+      "zh_hant": "攝影與真實屏幕"
+    },
+    {
+      "en": "Education & Infographics",
+      "zh_hans": "教育与信息图",
+      "zh_hant": "教育與資訊圖表"
+    },
+    {
+      "en": "Documents & Publishing",
+      "zh_hans": "文档与出版物",
+      "zh_hant": "文件與出版物"
+    },
+    {
+      "en": "Fashion, Beauty & Lifestyle",
+      "zh_hans": "时尚、美容与生活风格",
+      "zh_hant": "時尚、美容與生活風格"
+    },
+    {
+      "en": "Historical & Chinese Style",
+      "zh_hans": "历史与古风题材",
+      "zh_hant": "歷史與古風題材"
+    },
+    {
+      "en": "Posters & Typography",
+      "zh_hans": "海报与排版",
+      "zh_hant": "海報與排版"
+    },
+    {
+      "en": "Art & Illustration",
+      "zh_hans": "艺术与插画",
+      "zh_hant": "藝術與插畫"
+    },
+    {
+      "en": "Characters & Anime",
+      "zh_hans": "角色与动漫",
+      "zh_hant": "角色與動畫"
+    },
+    {
+      "en": "Design, Posters & Typography",
+      "zh_hans": "设计、海报与字体",
+      "zh_hant": "設計、海報與字體"
+    },
+    {
+      "en": "Cinematic Storytelling",
+      "zh_hans": "电影叙事",
+      "zh_hant": "電影敘事"
+    }
+  ]
+}

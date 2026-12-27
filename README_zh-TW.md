@@ -13,15 +13,15 @@
 
 [![紙本外觀的精選作品，包括馬德拉漁船海報、杉木書房和藍帽人像](docs/assets/demo/zh-TW/gallery.jpg)](docs/assets/demo/zh-TW/gallery.jpg)
 
-*開發版的「紙本」外觀。[本機版的「暗房」外觀](docs/assets/guide/zh-TW/library.jpg) · [作品來源](docs/assets/guide/CREDITS.md)*
+*v0.13.0 的「紙本」外觀。[本機版的「暗房」外觀](docs/assets/guide/zh-TW/library.jpg) · [作品來源](docs/assets/guide/CREDITS.md)*
 
 示範使用現成圖片，不會送出生成請求。要管理私人圖庫、編輯或生成圖片，請安裝本機版。
 
 ## 安裝和啟動
 
-`v0.12.0` 是目前穩定版本。[這版有甚麼功能](docs/releases/v0.12.0.md) · [The Studio Update 預覽（v0.13.0）](docs/releases/v0.13.0_zh-TW.md) · [升級須知](docs/releases/unreleased.md)
+`v0.13.0` 是目前穩定版本。[The Studio Update](docs/releases/v0.13.0_zh-TW.md) · [升級須知](docs/releases/unreleased.md) · [上一版](docs/releases/v0.12.0.md)
 
-**已有圖庫？** 先用現有版本[備份並驗證](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013)。開發版第一次開啟圖庫時會把資料庫升至 013。若有未完成的匯入，請先停止程式，另外複製整個圖庫，保留 `import-staging`。裝回舊版程式並不會還原資料庫。
+**已有圖庫？** 先用現有版本[備份並驗證](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013)。v0.13.0 第一次開啟圖庫時會把資料庫升至 013。若有未完成的匯入，請先停止程式，另外複製整個圖庫，保留 `import-staging`。裝回舊版程式並不會還原資料庫。
 
 請先安裝 **Python 3.10+**。穩定版無須安裝 Node.js。如想查看安裝腳本再執行，請參閱[安裝指南](docs/INSTALLATION.md)。
 
@@ -48,13 +48,13 @@ image-prompt-library start
 
 ## 試存第一張圖
 
-新圖庫是空的。在穩定版按「新增」，開發版則按「新增作品」。加入圖片、標題和提示詞，儲存後試試搜尋提示詞裏的一個詞，例如「漁船」。打開剛新增的作品，選擇語言後按「複製」。
+新圖庫是空的。按「新增作品」。加入圖片、標題和提示詞，儲存後試試搜尋提示詞裏的一個詞，例如「漁船」。打開剛新增的作品，選擇語言後按「複製」。
 
 想換個風格再試？[跟着海報範例操作](docs/GUIDE_zh-TW.md)，看看怎樣選擇是否附上原圖，或先[編輯再儲存](docs/GENERATION.md#edit-a-result-before-saving)。
 
 ## 加入範例作品
 
-開發版示範先載入 **22 件精選**，可用繁中、簡中或英文搜尋全部 **30 件作品**。[線上示範](https://eddietyp.github.io/image-prompt-library/)可能仍然顯示上一版圖庫。[示範圖片來源](frontend/showcase/README.md)
+[線上示範](https://eddietyp.github.io/image-prompt-library/)先載入 **22 件精選**，可用繁中、簡中或英文搜尋全部 **735 件作品**。[作品來源與移除申請](docs/releases/v0.13.0-distribution.md#community-gallery)
 
 | 同一段提示詞，兩個結果 | 棋局修改前後 |
 | --- | --- |
@@ -68,7 +68,7 @@ image-prompt-library sample-data zh_hant
 image-prompt-library sample-data zh_hant awesome-gpt-image-2
 ```
 
-執行指令才會下載原版範例。開發版可用配對的[本機清單和 ZIP](sample-data/README.md#local-files)，加上 `--update` 分別補入 29 和 173 件新作品，保留現有修改和刪除紀錄。
+執行指令才會下載原版範例。可用配對的[本機清單和 ZIP](sample-data/README.md#local-files)，加上 `--update` 分別補入 29 和 173 件新作品，保留現有修改和刪除紀錄。
 
 [作品來源及授權](sample-data/ATTRIBUTION.md) · [wuyoscar/gpt_image_2_skill](https://github.com/wuyoscar/GPT-Image2-Skill)（CC BY 4.0，後期改用 MIT）· [freestylefly/awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2)（MIT）。個別作品另有使用條款。
 
@@ -76,7 +76,7 @@ image-prompt-library sample-data zh_hant awesome-gpt-image-2
 
 圖片和 SQLite 資料庫保存在主機。個人使用請保留預設位址 `127.0.0.1`。開放給其他裝置連線時，程式本身沒有登入保護。
 
-使用雲端生成或編輯時，所選服務會收到提示詞和所選圖片。建議標題只會傳送提示詞文字。開發版的 OpenAI API 與 Codex 訂閱分開計費。可攜式備份不包含服務金鑰。
+使用雲端生成或編輯時，所選服務會收到提示詞和所選圖片。建議標題只會傳送提示詞文字。OpenAI API 與 Codex 訂閱分開計費。可攜式備份不包含服務金鑰。
 
 ## 需要幫忙？
 

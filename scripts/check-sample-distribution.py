@@ -17,11 +17,13 @@ def check_source(paths) -> None:
         "sample-data/README.md", "sample-data/demo-covers.json",
         "sample-data/distribution.json", "sample-data/sources.html",
     }
+    public_text = {f"frontend/collection/{key}.json" for key in ("A1", "A2", "B1", "B2", "selection")}
     count = 0
     for path in paths:
         name = path.replace("\\", "/").casefold()
         if (name.startswith(("frontend/public/demo-data/", "docs/assets/screenshots/", ".local-work/", "packs/"))
                 or name == "docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json"
+                or (name.startswith("frontend/collection/") and path not in public_text)
                 or name.endswith(".zip") or (name.startswith("sample-data/") and path not in allowed)):
             count += 1
     if count:
@@ -67,17 +69,18 @@ def reviewed(record, actual: str) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("surface", choices=("demo", "installer", "source"))
+    parser.add_argument("surface", choices=("demo", "community", "installer", "source"))
     parser.add_argument("--pages-output", action="store_true", help="Report a pending Pages review as a skipped deploy")
     args = parser.parse_args()
-    if args.pages_output and args.surface != "demo":
-        parser.error("--pages-output is only valid for demo")
+    website = args.surface in ("demo", "community")
+    if args.pages_output and not website:
+        parser.error("--pages-output is only valid for a website build")
     if args.surface == "source":
         paths = subprocess.check_output(["git", "ls-files", "--cached", "-z", "--full-name"])
         check_source(os.fsdecode(paths).split("\0"))
         print("No local sample payloads in the Git index.")
         return
-    if args.surface == "demo":
+    if website:
         directory = Path("frontend/dist/demo-data")
         leaves = {"index.html", "LICENSE.txt", "NOTICE.txt"}
         folders = {"assets", "fonts", "demo-data"}
@@ -98,7 +101,7 @@ def main():
     records = json.loads(Path("sample-data/distribution.json").read_text(encoding="utf-8"))
     print(f"{args.surface} sample SHA-256: {actual}")
     allowed = reviewed(records.get(args.surface), actual)
-    if args.surface == "demo" and args.pages_output:
+    if website and args.pages_output:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"publish={str(allowed).lower()}", file=output)
         if not allowed:

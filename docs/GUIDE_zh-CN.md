@@ -2,7 +2,7 @@
 
 [返回首页](../README_zh-CN.md) · [English](GUIDE.md) · [繁體中文](GUIDE_zh-TW.md)
 
-「加入原作品」和 OpenAI API 设置是[开发版](DEVELOPMENT.md#source-setup)的功能。[稳定版 v0.12.0](releases/v0.12.0.md) 可将编辑结果另存为新图。想先试一遍，又不消耗生成额度，可以直接跳到[改尺寸](#留下第一版)。
+[v0.13.0](releases/v0.13.0_zh-CN.md) 新增「加入原作品」和 OpenAI API 设置。[v0.12.0](releases/v0.12.0.md) 可将编辑结果另存为新图。想先试一遍，又不消耗生成额度，可以直接跳到[改尺寸](#留下第一版)。
 
 <details>
 <summary>图库还是空的？添加示例海报和室内照片</summary>

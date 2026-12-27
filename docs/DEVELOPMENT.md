@@ -148,7 +148,7 @@ The scripts respect `EDITOR_PYTHON` for the Python executable, `EDITOR_PLAYWRIGH
 
 ## Test the public demo
 
-Build the static site from the [30 demo works](../frontend/showcase/README.md). Run the browser check with Playwright installed as described above.
+The default offline preview uses the [30 demo works](../frontend/showcase/README.md). Run the browser check with Playwright installed as described above.
 
 ```bash
 npm run build:demo
@@ -158,6 +158,10 @@ npm run test:demo
 The test serves only files from the build and rejects network calls. It checks the first 22 works, full search, prompt copying, display options, direct links, error recovery and the comparison slider. Chromium also exercises horizontal dragging and vertical scrolling in a narrow touch viewport. Use `npm run test:demo -- path/to/build` to test an alternative output folder.
 
 Public tests exercise 735 synthetic records and a generated test image. To check the actual local catalog, [export the verified packs](../sample-data/README.md#local-files), run `npm run build:catalog` and `npm run test:demo -- .local-work/catalog`. Set `IPL_TEST_LOCAL_CATALOG=1` for both `pytest` and `npm run test:frontend`. Keep the inputs, builds and results local. Before publishing, [check the Git index and both distribution records](../sample-data/ATTRIBUTION.md#distribution-review).
+
+The [Pages workflow](../.github/workflows/pages.yml) builds the [community gallery](releases/v0.13.0-distribution.md#community-gallery) separately. It checks each upstream image against a pinned SHA-256, writes WebP previews outside the source tree and supplies that directory to Vite through `IPL_PAGES_COLLECTION`. Only the reviewed output can deploy. The photo cache stays outside the site.
+
+For a removal, check every entry sharing the image hash and replace any affected picks or comparisons. Rebuild the gallery, review its credits and media, and record the new digest before deploying. Check the published links and any previous URLs for the removed work.
 
 The local app and demo both build to `frontend/dist` by default. Run `npm run build` before starting or packaging the local app again.
 

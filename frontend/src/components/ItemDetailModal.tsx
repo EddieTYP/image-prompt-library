@@ -568,6 +568,10 @@ export default function ItemDetailModal({
   const prompt = item?.prompts.find(promptRecord => promptRecord.language === lang);
   const sourceNote = prompt?.provenance?.source_note;
   const displayTitle = item ? localizedDemoTitle(item, uiLanguage) : '';
+  const sourceRepo = import.meta.env.VITE_COMMUNITY_GALLERY && (
+    item?.source_name === 'wuyoscar/gpt_image_2_skill' ? 'wuyoscar/GPT-Image2-Skill'
+      : item?.source_name === 'freestylefly/awesome-gpt-image-2' ? item.source_name : null
+  );
   const downloadPath = imageOriginalPath(selectedImage);
   const downloadName = downloadFileName(
     displayTitle || item?.title || '',
@@ -991,13 +995,19 @@ export default function ItemDetailModal({
                 <p className="muted metadata-row">
                   <InlineEditableField t={t} className="metadata-inline-edit" value={item.model || t('defaultModel')} placeholder={t('imageGeneratedFrom')} {...bindInlineField(value => ({ model: value.trim() || item.model }))} editable={allowManagementActions} busy={inlineLocked} />
                   <span>·</span>
-                  <InlineEditableField t={t} className="metadata-inline-edit" value={item.author ? (item.author.includes('/') ? item.author : '@' + item.author.replace(/^@+/, '')) : ''} placeholder={t('galleryAddAuthor')} {...bindInlineField(value => ({ author: value.replace(/^@/, '').trim() || null }))} editable={allowManagementActions} busy={inlineLocked} />
+                  <InlineEditableField t={t} className="metadata-inline-edit" value={item.author ? (import.meta.env.VITE_COMMUNITY_GALLERY || item.author.includes('/') ? item.author : '@' + item.author.replace(/^@+/, '')) : ''} placeholder={t('galleryAddAuthor')} {...bindInlineField(value => ({ author: value.replace(/^@/, '').trim() || null }))} editable={allowManagementActions} busy={inlineLocked} />
                   {item.source_url && (
                     <a className="source-icon-link" href={item.source_url} target="_blank" rel="noreferrer" aria-label={t('source')}>
                       <ExternalLink size={16} />
                     </a>
                   )}
                 </p>
+                {sourceRepo && (
+                  <a className="collection-source" target="_blank" rel="noreferrer" href={`https://github.com/${sourceRepo}`}>
+                    {sourceRepo}
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </a>
+                )}
                 </div>
                 <div className="prompt-blocks" aria-label={t('promptLanguage')}>
                   {(() => {

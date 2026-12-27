@@ -34,11 +34,25 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore checked image inputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gallery-cache
+          key: gallery-v1-${{ hashFiles('frontend/collection/*.json') }}
+      - name: Prepare gallery from pinned sources
+        run: |
+          python -m pip install --only-binary=:all: Pillow==12.2.0
+          python scripts/pages-gallery.py --cache "$RUNNER_TEMP/gallery-cache" --output "$RUNNER_TEMP/pages-gallery"
       - name: Build current read-only demo
+        env:
+          IPL_PAGES_COLLECTION: ${{ runner.temp }}/pages-gallery
         run: npm run build:demo
       - name: Check sample display permissions before uploading
         id: review
-        run: python scripts/check-sample-distribution.py demo --pages-output
+        run: python scripts/check-sample-distribution.py community --pages-output
       - name: Preserve published version routes
         if: steps.review.outputs.publish == 'true'
         run: |

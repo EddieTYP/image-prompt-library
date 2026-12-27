@@ -4,7 +4,11 @@
     "evidence": "https://github.com/EddieTYP/image-prompt-library/blob/main/docs/releases/v0.13.0-distribution.md#demo"
   },
   "installer": {
-    "sha256": "087baa990db785049626a47983a3f1f754a1147d808002f5e1e6426da1295138",
+    "sha256": "6278ff99a9ca4ffcd5fae202a47db932013cd3265247d0702c09638bb204dd95",
     "evidence": "https://github.com/EddieTYP/image-prompt-library/blob/main/docs/releases/v0.13.0-distribution.md#installer"
+  },
+  "community": {
+    "sha256": "7a5837680d52637dc7152d5fa16e756e4599411db01d88fc71000e3089495bb6",
+    "evidence": "https://github.com/EddieTYP/image-prompt-library/blob/main/docs/releases/v0.13.0-distribution.md#community-gallery"
   }
 }

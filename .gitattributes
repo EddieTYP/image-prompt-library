@@ -5,3 +5,5 @@ docs/assets/screenshots export-ignore
 docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json export-ignore
 sample-data/ATTRIBUTION.md text eol=lf
 sample-data/licenses/* text eol=lf
+frontend/collection/*.json text eol=lf
+frontend/collection export-ignore

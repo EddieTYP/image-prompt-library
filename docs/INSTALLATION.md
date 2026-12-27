@@ -4,7 +4,7 @@ Choose [Windows](#native-windows-powershell-v080) or [macOS, Linux and WSL 2](#u
 
 ## Update from the app
 
-In the [next release](releases/unreleased.md), open the installed app **on the host** at its local address, for example `http://localhost:8000`. Go to **Config → Data & updates → Update and restart**. Save any edits in other tabs first. LAN browsers can see the version. Only a direct local browser can start installation.
+In [v0.13.0](releases/v0.13.0.md), open the installed app **on the host** at its local address, for example `http://localhost:8000`. Go to **Config → Data & updates → Update and restart**. Save any edits in other tabs first. LAN browsers can see the version. Only a direct local browser can start installation.
 
 - If jobs are running, choose **Update when finished** and leave the panel open. Closing the panel cancels the wait. A submitted paid request must finish.
 - The app checks the release, briefly goes offline, makes and verifies a library backup, then restarts. The tab reconnects automatically. Finish unsaved edits before reloading.
@@ -48,7 +48,7 @@ irm https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts
 
 The installer downloads a release only when its manifest advertises the `windows-powershell-v1` capability, verifies the release checksum before extraction, creates a version-local Python runtime, starts the app in the background, and opens the browser.
 
-Without `-Version`, the installer selects the newest compatible stable release, currently `v0.12.0`, and skips drafts and prereleases. Use `-Version` only when you want to pin a specific release.
+Without `-Version`, the installer selects the newest compatible stable release, currently `v0.13.0`, and skips drafts and prereleases. Use `-Version` only when you want to pin a specific release.
 
 The public bare command resolves to `%LOCALAPPDATA%\ImagePromptLibrary\bin\image-prompt-library.cmd`. The CMD shim launches its differently named internal PowerShell delegate with `-NoProfile -ExecutionPolicy Bypass -File`, so normal commands continue to work when the caller's Windows PowerShell execution policy is `Restricted`.
 
@@ -60,7 +60,7 @@ Invoke-WebRequest https://raw.githubusercontent.com/EddieTYP/image-prompt-librar
 notepad $installer
 ```
 
-After reviewing the file, run the command below for a standard installation. To select a particular release, append `-Version v0.12.0`.
+After reviewing the file, run the command below for a standard installation. To select a particular release, append `-Version v0.13.0`.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
@@ -83,7 +83,7 @@ $ipl = Join-Path $prefix "bin\image-prompt-library.cmd"
 & $ipl doctor
 ```
 
-`-SkipPath` leaves existing entries untouched. The v0.12.0 updater can register an installation even if you originally skipped PATH. Use the downloaded installer with `-SkipPath` for the first upgrade from that version. Once the new controller described in [Unreleased](releases/unreleased.md) is installed, `& $ipl update` preserves the registration. Downloading the script alone does not upgrade the controller.
+`-SkipPath` leaves existing entries untouched. The v0.12.0 updater can register an installation even if you originally skipped PATH. Use the downloaded installer with `-SkipPath` for the first upgrade from that version. After [upgrading to v0.13.0](releases/unreleased.md), `& $ipl update` preserves the registration. Downloading the script alone does not upgrade the controller.
 
 For local development, the installer accepts release files from local directories, `file:` URLs and loopback HTTP servers. Remote sources require HTTPS.
 
@@ -91,7 +91,7 @@ For local development, the installer accepts release files from local directorie
 
 On v0.12.0, Windows PowerShell can misread an installation path containing characters such as `圖庫` or `é`. The browser can still reach the app while `status` reports `stale runtime record`. Never delete `server.json` or stop a process based only on its PID.
 
-Once the [updated installer and release](releases/unreleased.md) are available, finish active jobs and [verify a pre-upgrade backup](BACKUP_AND_RESTORE.md#upgrading-to-migration-013). If `stop` fails and you need a backup, restart Windows after saving your work and make the backup before starting the app again.
+Before [upgrading to v0.13.0](releases/unreleased.md), finish active jobs and [verify a pre-upgrade backup](BACKUP_AND_RESTORE.md#upgrading-to-migration-013). If `stop` fails and you need a backup, restart Windows after saving your work and make the backup before starting the app again.
 
 Use the [downloaded installer](#keep-a-windows-installation-off-path) with the **same installation folder** and `-SkipPath` for this upgrade. The old `update` command still uses the old installer. The updated installer checks the running process before switching versions and reuses its host and port. If you later launch v0.12.0 again, its original path issue can return.
 
@@ -134,7 +134,7 @@ The current logs are `%LOCALAPPDATA%\ImagePromptLibrary\logs\app.out.log` and `a
 
 | Task | Windows command |
 | --- | --- |
-| Install a particular version | `image-prompt-library update --version v0.12.0` |
+| Install a particular version | `image-prompt-library update --version v0.13.0` |
 | Select the previous app version | `image-prompt-library rollback` |
 | Add the starter pack | `image-prompt-library sample-data en` |
 | Add the second pack | `image-prompt-library sample-data zh_hant awesome-gpt-image-2` |
@@ -195,7 +195,7 @@ image-prompt-library start
 
 `image-prompt-library start` runs the local server in the current terminal. Keep it open, then visit <http://127.0.0.1:8000/> in your browser. Press `Ctrl-C` in that terminal to stop the server.
 
-The command above selects the newest compatible stable release, currently `v0.12.0`, and skips drafts and prereleases. Use `--version` only when you want to pin a specific release.
+The command above selects the newest compatible stable release, currently `v0.13.0`, and skips drafts and prereleases. Use `--version` only when you want to pin a specific release.
 
 ## First run
 
@@ -279,7 +279,7 @@ For the larger collection, use the following command. In v0.12.0 the second pack
 image-prompt-library sample-data zh_hant awesome-gpt-image-2
 ```
 
-The development build downloads the original prompts and pictures only when you request a sample pack. Some originals in the second pack have Chinese prompts only. With the [matching local manifest and ZIP](../sample-data/README.md#local-files), these commands add only new cards and preserve edits and deletions. They work offline without the original pack.
+v0.13.0 downloads the original prompts and pictures only when you request a sample pack. Some originals in the second pack have Chinese prompts only. With the [matching local manifest and ZIP](../sample-data/README.md#local-files), these commands add only new cards and preserve edits and deletions. They work offline without the original pack.
 
 ```bash
 image-prompt-library sample-data en --update
@@ -305,7 +305,7 @@ Update to the latest release:
 image-prompt-library update
 ```
 
-This selects the newest compatible stable release, currently `v0.12.0`. Use `--version` only when you want to pin a specific release.
+This selects the newest compatible stable release, currently `v0.13.0`. Use `--version` only when you want to pin a specific release.
 
 Install or switch to a specific version:
 
@@ -354,7 +354,7 @@ If the `image-prompt-library` command is not found, add `~/.local/bin` to your s
 
 **Check your backups first.** Older installations use a `backups` directory inside the app folder. Copy those files to a private location outside the installation and library. [Verify them](BACKUP_AND_RESTORE.md#supported-commands) there. A v0.12.0 uninstaller can remove its backup folder.
 
-The [development build](releases/unreleased.md) checks for possible archives before removal. If it stops, inspect the reported file and verify a safe copy before moving the file out of the installation. Even `--yes` keeps this check. Fresh installs with the new installer use a sibling folder ending in `.backups`. After an upgrade, the new controller redirects the old default to the sibling folder for new backups. It leaves previous archives and your `.env` in place.
+[v0.13.0](releases/v0.13.0.md) checks for possible archives before removal. If it stops, inspect the reported file and verify a safe copy before moving the file out of the installation. Even `--yes` keeps this check. Fresh installs with the new installer use a sibling folder ending in `.backups`. After an upgrade, the new controller redirects the old default to the sibling folder for new backups. It leaves previous archives and your `.env` in place.
 
 To keep your library, run
 

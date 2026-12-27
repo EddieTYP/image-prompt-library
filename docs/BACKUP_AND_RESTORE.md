@@ -39,8 +39,8 @@ Keep the file in a private folder. Look for `Backup verified` before proceeding.
 `image-prompt-library backup` without an output path uses `BACKUP_DIR` and makes a dated filename. Check the path printed after `Backup created`.
 
 - Fresh installations with the [new installer](releases/unreleased.md) default to a sibling directory. A Windows installation named `ImagePromptLibrary` uses `ImagePromptLibrary.backups`. The default Unix path is `~/.image-prompt-library.backups`.
-- After an upgrade, the development build writes new backups to that sibling folder when it sees the old default. It leaves the existing `.env` and earlier backups untouched. Copy and verify older archives elsewhere before uninstalling or rolling back. After a rollback, the old app can again write backups inside the installation. Use `--output` with an absolute path outside the app. The old uninstaller can remove everything in its folder.
-- To choose a different destination, use `--output` for a filename or `--backup-dir` for a folder. Keep both outside installed app folders. The development build resolves relative archive paths from the terminal’s current directory. For older versions, use full paths.
+- After an upgrade, v0.13.0 writes new backups to that sibling folder when it sees the old default. It leaves the existing `.env` and earlier backups untouched. Copy and verify older archives elsewhere before uninstalling or rolling back. After a rollback, the old app can again write backups inside the installation. Use `--output` with an absolute path outside the app. The old uninstaller can remove everything in its folder.
+- To choose a different destination, use `--output` for a filename or `--backup-dir` for a folder. Keep both outside installed app folders. v0.13.0 resolves relative archive paths from the terminal’s current directory. For older versions, use full paths.
 - From a source checkout, `./scripts/backup.sh` uses the same archive format.
 
 ### Restore a verified archive
@@ -64,7 +64,7 @@ The `.tar.gz` archive has a fixed, versioned layout:
 - `library/previews/**`
 - `library/generation-results/**`
 - `library/generation-references/**`
-- `library/import-staging/**` only for files referenced by pending imports in the development build
+- `library/import-staging/**` only for files referenced by pending imports in v0.13.0
 
 The manifest records the archive format version, app version, required storage roots, SQLite migration ledger, and every file's relative path, size, and SHA-256. Paths never contain the local library location, machine username, or hostname. Empty storage roots are recreated during restore.
 
@@ -96,18 +96,18 @@ Archives made by the former `backup.sh` format have no manifest, use machine-dep
 
 On Windows, the updated installer can undo an unsuccessful first launch before any new writes are accepted. It keeps your existing files and pending imports in place. A later manual `rollback` to v0.12.0 stops if the library is still on 013. Use the recovery steps below to work with an older copy.
 
-The next installed release makes and verifies a backup of an existing 012 database and its library files before migrating them, including pending imports. If verification fails, startup stops before migration. Keep an independent copy from v0.12.0 so you can also restore with the older app. [Updates from Config](INSTALLATION.md#update-from-the-app) verify a backup before every switch, including updates without a schema change.
+v0.13.0 makes and verifies a backup of an existing 012 database and its library files before migrating them, including pending imports. If verification fails, startup stops before migration. Keep an independent copy from v0.12.0 so you can also restore with the older app. [Updates from Config](INSTALLATION.md#update-from-the-app) verify a backup before every switch, including updates without a schema change.
 
 1. **Before updating**, finish pending imports in v0.12.0 if possible. Wait for generation and saves to finish, then [stop the app](#before-backup-or-restore). If any imports are unfinished, make a separate copy of the entire library, including `import-staging`. A v0.12.0 archive can pass verification without those images.
 2. **Keep an older backup.** [Make a backup and verify it](#supported-commands) with v0.12.0. Keep both the archive and any folder copy outside the app and library.
-3. **Open the same library** in the development build. Check `image-prompt-library status` for the version and path. Open a picture, a saved prompt and any pending imports. Stop the app again to make and verify a new backup. Keep the older one for as long as you might go back.
+3. **Open the same library** in v0.13.0. Check `image-prompt-library status` for the version and path. Open a picture, a saved prompt and any pending imports. Stop the app again to make and verify a new backup. Keep the older one for as long as you might go back.
 
 | Backup | Restore with | What happens |
 | --- | --- | --- |
 | v0.12.0 (012) | v0.12.0 | The restored library stays at 012. |
-| v0.12.0 (012) | Development build (013) | The app upgrades a temporary copy to 013 before putting it in place. |
-| Development build (013) | Development build (013) | The restored library stays at 013. |
-| Development build (013) | v0.12.0 | Verification and restore stop. The older app cannot read this backup. |
+| v0.12.0 (012) | v0.13.0 (013) | The app upgrades a temporary copy to 013 before putting it in place. |
+| v0.13.0 (013) | v0.13.0 (013) | The restored library stays at 013. |
+| v0.13.0 (013) | v0.12.0 | Verification and restore stop. The older app cannot read this backup. |
 
 **To go back**, stop the app and preserve the upgraded library separately. If imports were complete, use v0.12.0 to restore the verified 012 backup. If imports were pending, use a working copy of the entire stopped v0.12.0 library you kept, including `import-staging`. Point v0.12.0 at that copy and check the pending images. An archive alone may be missing those files. Later work stays in the upgraded copy. Keep the newer app to access it. Changing the app version alone leaves the database unchanged. Never edit the migration ledger.
 

@@ -161,17 +161,17 @@ def test_readme_links_to_current_workflows_and_explains_privacy():
 
 def test_readmes_link_localized_guides_and_distinguish_demo_from_upgrade():
     locales = {
-        "en": ("", "read-only demo", "development build", "en", "Add to original", "Save as new"),
-        "zh-TW": ("_zh-TW", "唯讀示範", "開發版", "zh_hant", "加入原作品", "另存新作品"),
-        "zh-CN": ("_zh-CN", "只读演示", "开发版", "zh_hans", "加入原作品", "另存新作品"),
+        "en": ("", "read-only demo", "en", "Add to original", "Save as new"),
+        "zh-TW": ("_zh-TW", "唯讀示範", "zh_hant", "加入原作品", "另存新作品"),
+        "zh-CN": ("_zh-CN", "只读演示", "zh_hans", "加入原作品", "另存新作品"),
     }
-    for language, (suffix, demo, development, pack, attach, save) in locales.items():
+    for language, (suffix, demo, pack, attach, save) in locales.items():
         readme = (ROOT / f"README{suffix}.md").read_text(encoding="utf-8")
         guide = (ROOT / f"docs/GUIDE{suffix}.md").read_text(encoding="utf-8")
         intro = readme.split("\n## ", 1)[0]
         assert f"{demo}](https://eddietyp.github.io/image-prompt-library/)" in intro
         assert f"(docs/GUIDE{suffix}.md)" in intro
-        assert development in intro and "(docs/assets/guide/CREDITS.md)" in intro
+        assert "v0.13.0" in intro and "(docs/assets/guide/CREDITS.md)" in intro
         assert "--update" in readme and "ZIP](sample-data/README.md#local-files)" in readme
         for scene in ("gallery", "results", "compare"):
             image = f"docs/assets/demo/{language}/{scene}.jpg"
@@ -196,7 +196,7 @@ def test_readmes_link_localized_guides_and_distinguish_demo_from_upgrade():
         assert "800 × 1200" in guide and attach in guide and save in guide
         assert "127.0.0.1" in guide and "OpenAI API" in guide
         assert "https://platform.openai.com/usage" in guide
-        assert "v0.12.0" in guide and "DEVELOPMENT.md#source-setup" in guide
+        assert "v0.12.0" in guide and f"(releases/v0.13.0{suffix}.md)" in guide
         assert f"docs/assets/guide/{language}/library.jpg" in intro
 
 

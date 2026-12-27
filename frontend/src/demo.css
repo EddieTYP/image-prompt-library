@@ -1,3 +1,8 @@
+.collection-credits { display: grid; gap: 12px; margin-top: 16px; }
+.collection-credits a, .collection-source { color: var(--text); overflow-wrap: anywhere; text-underline-offset: 3px; }
+.collection-credits .muted { line-height: 1.6; margin: 4px 0 0; }
+.collection-source { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; }
+.collection-source svg { flex-shrink: 0; }
 /* The static demo shares the installed gallery's themes and action rail. */
 .app.is-demo .demo-dock a { text-decoration: none; }
 .app.is-demo .demo-dock a:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }

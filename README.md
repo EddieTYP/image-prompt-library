@@ -13,15 +13,15 @@
 
 [![Paper gallery with a fishing boat in Madeira, a cedar study and a blue hat portrait](docs/assets/demo/en/gallery.jpg)](docs/assets/demo/en/gallery.jpg)
 
-*Paper in the development build. [Installed app in Darkroom](docs/assets/guide/en/library.jpg) · [Artwork credits](docs/assets/guide/CREDITS.md)*
+*Paper in v0.13.0. [Installed app in Darkroom](docs/assets/guide/en/library.jpg) · [Artwork credits](docs/assets/guide/CREDITS.md)*
 
 Editing, private-library management, and generation are available only in a local install. The demo uses existing images and sends no generation requests.
 
 ## Quick start
 
-`v0.12.0` is the current stable release. [Release notes](docs/releases/v0.12.0.md) · [The Studio Update preview (v0.13.0)](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md)
+`v0.13.0` is the current stable release. [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [Previous release](docs/releases/v0.12.0.md)
 
-**Already have a library?** [Make and verify a backup](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with your current version first. Opening it in the development build applies migration 013. If imports are unfinished, stop the app and keep a separate copy of the whole library, including `import-staging`. Rolling back the app leaves the database at its newer version.
+**Already have a library?** [Make and verify a backup](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with your current version first. Opening it in v0.13.0 applies migration 013. If imports are unfinished, stop the app and keep a separate copy of the whole library, including `import-staging`. Rolling back the app leaves the database at its newer version.
 
 Install **Python 3.10+** first. Normal release installs do not require Node.js. You can [inspect the installer](docs/INSTALLATION.md) before running it.
 
@@ -48,13 +48,13 @@ Open [127.0.0.1:8000](http://127.0.0.1:8000). Keep the terminal open. Press `Ctr
 
 ## Save a picture and find it again
 
-A fresh local library starts empty. Choose **+ Add** in v0.12.0 or **New reference** in the development build. Add a picture, title and prompt, then save. Try searching for a word from the prompt, such as *fishing boat*. Open the result and choose **Copy**.
+A fresh local library starts empty. Choose **New reference**. Add a picture, title and prompt, then save. Try searching for a word from the prompt, such as *fishing boat*. Open the result and choose **Copy**.
 
 [Follow the Madeira poster example](docs/GUIDE.md) to send just the text, include a reference image, or [edit a version before saving](docs/GENERATION.md#edit-a-result-before-saving).
 
 ## Sample data and attribution
 
-The development demo opens with **22 picks**. Search all **30 works** in English, Traditional Chinese or Simplified Chinese. The [published demo](https://eddietyp.github.io/image-prompt-library/) may still show the previous collection. [How we made the images](frontend/showcase/README.md)
+The [read-only demo](https://eddietyp.github.io/image-prompt-library/) opens with **22 picks**. Search all **735 works** in English, Traditional Chinese or Simplified Chinese. [Credits and removal requests](docs/releases/v0.13.0-distribution.md#community-gallery)
 
 | Two results from one prompt | Before and after the winter edit |
 | --- | --- |
@@ -69,7 +69,7 @@ image-prompt-library sample-data zh_hant
 image-prompt-library sample-data zh_hans
 ```
 
-For the second pack use `image-prompt-library sample-data zh_hant awesome-gpt-image-2`. These commands download the original packs on request. In the development build, `--update` imports just the 29 or 173 additions from a matching [local manifest and ZIP](sample-data/README.md#local-files). It preserves edits and deletions.
+For the second pack use `image-prompt-library sample-data zh_hant awesome-gpt-image-2`. These commands download the original packs on request. In v0.13.0, `--update` imports just the 29 or 173 additions from a matching [local manifest and ZIP](sample-data/README.md#local-files). It preserves edits and deletions.
 
 [Source credits](sample-data/ATTRIBUTION.md) · [wuyoscar/gpt_image_2_skill](https://github.com/wuyoscar/GPT-Image2-Skill) (CC BY 4.0, later MIT) · [freestylefly/awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) (MIT). Individual works may have separate terms.
 
@@ -77,7 +77,7 @@ For the second pack use `image-prompt-library sample-data zh_hant awesome-gpt-im
 
 Your pictures and SQLite database stay on the host. Keep the default `127.0.0.1` address for private use. There’s no built-in sign-in screen for other people on your network.
 
-Cloud generation and editing send the prompt and selected images to the chosen provider. Title suggestions send only prompt text. OpenAI API in the development build is billed separately from Codex. Credentials are excluded from portable backups.
+Cloud generation and editing send the prompt and selected images to the chosen provider. Title suggestions send only prompt text. OpenAI API usage is billed separately from Codex. Credentials are excluded from portable backups.
 
 ## Documentation
 

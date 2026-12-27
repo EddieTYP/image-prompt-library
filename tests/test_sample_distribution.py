@@ -16,10 +16,11 @@ def script(name):
 def test_source_review_checks_tracked_paths_even_if_they_are_gitignored():
     check = script("check-sample-distribution.py")["check_source"]
     check(["sample-data/README.md", "frontend/showcase/media/harbour.webp", "scripts/package-release.sh",
-           "docs/assets/guide/en/library.jpg"])
+           "docs/assets/guide/en/library.jpg", "frontend/collection/A1.json"])
     for path in ["sample-data/manifests/en.json", "sample-data/manifests/v2/pack.json",
                  "Frontend/public/demo-DATA/items.json", ".local-work/previews/a", "extra.ZIP",
-                 "docs/assets/screenshots/old-library.jpg",
+                 "docs/assets/screenshots/old-library.jpg", "frontend/collection/extra.json",
+                 "frontend/collection/media/private.webp",
                  "docs/assets/generation-matrix/chatgpt-codex-impasto-florals-2026-05-01/results.json"]:
         with pytest.raises(SystemExit, match="1 local"):
             check([path])
@@ -146,6 +147,10 @@ def test_pages_keeps_existing_deployment_when_review_pending(tmp_path, monkeypat
     }}))
     check["main"]()
     assert output.read_text().splitlines()[-1] == "publish=true"
+    # The offline collection's approval must never authorize the public gallery.
+    monkeypatch.setattr("sys.argv", ["check", "community", "--pages-output"])
+    check["main"]()
+    assert output.read_text().splitlines()[-1] == "publish=false"
     (data.parent / "NOTICE.txt").rename(tmp_path / "original-notice")
     disguised = data.parent / "NOTICE.txt"
     disguised.mkdir()

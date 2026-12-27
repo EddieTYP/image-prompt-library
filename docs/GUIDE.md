@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [繁體中文](GUIDE_zh-TW.md) · [简体中文](GUIDE_zh-CN.md)
 
-**Add to original** and OpenAI API setup are in the [development build](DEVELOPMENT.md#source-setup). With [v0.12.0](releases/v0.12.0.md), choose **Save as new**. To try an edit without spending credits, [resize a poster](#keep-the-first-version).
+[v0.13.0](releases/v0.13.0.md) adds **Add to original** and OpenAI API setup. With [v0.12.0](releases/v0.12.0.md), choose **Save as new**. To try an edit without spending credits, [resize a poster](#keep-the-first-version).
 
 <details>
 <summary>Starting with an empty library? Add the two examples</summary>

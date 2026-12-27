@@ -88,6 +88,14 @@ async function check(browser, mobile) {
     assert.equal(await all('.item-card img').first().evaluate(img => img.naturalWidth > 0), true);
     await click('.card-open-hit');
     await all('.detail .prompt-inline-edit p').first().waitFor();
+    if (!showcase) {
+      const work = featured.items[0];
+      const repository = work.source_name.startsWith('wuyoscar/') ? 'wuyoscar/GPT-Image2-Skill' : 'freestylefly/awesome-gpt-image-2';
+      assert.equal(await all('.detail .collection-source').getAttribute('href'), 'https://github.com/' + repository);
+      assert.equal(await all('.detail .source-icon-link').getAttribute('href'), work.source_url);
+      assert((await all('.detail .metadata-row').innerText()).includes(work.author));
+      await checkLayout();
+    }
     for (const [index, code] of ['en', 'zh_hant', 'zh_hans'].entries()) {
       await all('.detail .prompt-language-tab').nth(index).click();
       await copy('.detail .prompt-copy-icon', text(featured.items[0], code));
@@ -320,6 +328,15 @@ async function check(browser, mobile) {
       assert.equal(await page.evaluate(key => localStorage.getItem(key), oldKey), preset);
     }
     await click('.gallery-config');
+    if (!showcase) {
+      const credits = all('.config.open .collection-credits');
+      assert.deepEqual(await credits.locator('a').evaluateAll(links => links.map(link => link.href)), [
+        'https://github.com/wuyoscar/GPT-Image2-Skill',
+        'https://github.com/freestylefly/awesome-gpt-image-2',
+        'https://github.com/EddieTYP/image-prompt-library/issues/new',
+      ]);
+      assert(await credits.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    }
     await click('.config.open .display-trigger');
     for (const group of await all('.display-group').all()) {
       await group.locator('button').nth(1).click();

@@ -2,7 +2,7 @@
 
 [Illustrated guide](GUIDE.md) · [繁體中文](GUIDE_zh-TW.md) · [简体中文](GUIDE_zh-CN.md) · [v0.12.0 controls](https://github.com/EddieTYP/image-prompt-library/blob/0214bec69efda71a0669d6190ea524565e9cd351/docs/GENERATION.md)
 
-This guide follows the **development build**. The public demo is read-only. Install the app locally to edit and keep your own pictures. Resizing and local cutouts work without a provider.
+This guide covers **v0.13.0**. The public demo is read-only. Install the app locally to edit and keep your own pictures. Resizing and local cutouts work without a provider.
 
 [Choose a connection](#connect-an-oauth-provider) · [OpenAI API](#use-an-openai-api-project) · [Quality](#read-the-quality-and-size) · [Editing](#edit-a-result-before-saving) · [Cutouts](#remove-a-background) · [Recover a job](#when-generation-fails)
 

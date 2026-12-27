@@ -409,6 +409,12 @@ export default function ConfigPanel({
         <h3>{t('demoAbout')}</h3>
         <p className="muted">{t('localInstallHighlights')}</p>
         <a target="_blank" rel="noreferrer" href={import.meta.env.BASE_URL + 'demo-data/credits.txt'}>{t('demoSources')}</a>
+        {import.meta.env.VITE_COMMUNITY_GALLERY && <div className="collection-credits">
+          <a href="https://github.com/wuyoscar/GPT-Image2-Skill" target="_blank" rel="noreferrer">wuyoscar/GPT-Image2-Skill</a>
+          <a href="https://github.com/freestylefly/awesome-gpt-image-2" target="_blank" rel="noreferrer">freestylefly/awesome-gpt-image-2</a>
+          <p className="muted">{t('demoCreditNote')}</p>
+          <a href="https://github.com/EddieTYP/image-prompt-library/issues/new" target="_blank" rel="noreferrer">{t('demoCreditRequest')}</a>
+        </div>}
       </section> : <>
       <AppUpdateSection t={t} active={open && settingsArea === 'data'} status={updateStatus}
         refresh={onRefreshUpdateStatus} onInstalled={onUpdateInstalled} />

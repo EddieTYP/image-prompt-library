@@ -7,7 +7,7 @@ Start with [the demo](https://eddietyp.github.io/image-prompt-library/) to brows
 | Starter · `gpt-image-2-skill` | 162 | 29 | 191 |
 | Second · `awesome-gpt-image-2` | 371 | 173 | 544 |
 
-The installed app starts empty. In v0.12.0 the original prompt files ship with the app. The development build includes credits only. Running `sample-data` downloads the requested v1 manifest and images from the project's existing GitHub files. The 202 additions and extra translations require [local files](#local-files).
+The installed app starts empty. In v0.12.0 the original prompt files ship with the app. v0.13.0 includes credits and license files only. Running `sample-data` downloads the requested v1 manifest and images from the project's existing GitHub files. The 202 additions and extra translations require [local files](#local-files).
 
 ## Install or update
 
@@ -97,4 +97,4 @@ python scripts/export-demo-data.py \
 
 The exporter checks all four archives, builds a temporary library and writes the preview to `.local-work/catalog-input/demo-data/`. It ignores `IMAGE_PROMPT_LIBRARY_PATH` and refuses to overwrite an existing preview. Use `--output` to compare a second export in an empty folder.
 
-Run `npm run build:catalog` to build the local preview in `.local-work/catalog/`. [Test the preview](../docs/DEVELOPMENT.md#test-the-public-demo) before use. Keep both folders local. The public demo has its own [30 project examples](../frontend/showcase/README.md).
+Run `npm run build:catalog` to build the local preview in `.local-work/catalog/`. [Test the preview](../docs/DEVELOPMENT.md#test-the-public-demo) before use. Keep both folders local. The [online gallery](../docs/releases/v0.13.0-distribution.md#community-gallery) builds separately from pinned sources.

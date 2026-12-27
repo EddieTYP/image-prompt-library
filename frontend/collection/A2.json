@@ -1,0 +1,1841 @@
+[
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-denoise-comic",
+    "edition": "A2",
+    "image": "docs/scientific-educational/denoise-comic.png",
+    "sha256": "b2d5c1929027235d9d84ec8ff0421c23b225ed2fce8bc3ac7541fa451aa5adcf",
+    "author": "@mathisonian",
+    "links": [
+      "https://x.com/mathisonian/status/2130774869646442688",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-scientific-and-educational.md"
+    ],
+    "titles": {
+      "en": "A Fox Emerges from Noise",
+      "zh_hant": "紅狐從雜訊浮現",
+      "zh_hans": "红狐从杂讯浮现"
+    },
+    "model": "qwen/qwen-image-3-pro",
+    "category": "教育與資訊圖表",
+    "tags": [
+      "education-infographics",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "用一幅正方形教學漫畫解釋文字條件擴散模型的取樣階段。準確使用四個等大的分格，排成俐落的 2 × 2 網格，以暖白空隙分開。每格頂部有一條小巧、黑色手寫大楷的字幕帶，下方是正方形圖。由左至右、再由上至下閱讀。第一格字幕「1  START WITH NOISE」，下面的方形由密集、隨機的藍色、珊瑚色和白色斑點填滿，尚無主體。第二格字幕「2  GUIDE WITH TEXT」，下方斑點方形有一塊淡淡的紅色區域，格內一個白色小對話框寫着「A RED FOX」。第三格字幕「3  DENOISE IN STEPS」，下面是一隻清楚可辨但仍帶顆粒的紅狐，側身坐着面向右，在午夜藍色背景上。第四格字幕「4  FINAL IMAGE」，下面同一隻紅狐維持相同位置和大小，白尖大尾捲到腳邊，如今以俐落墨線畫在純藍背景上。採用親切的教學小誌風，輪廓粗實而簡練，僅用硃紅和靛藍。無額外標籤、裝飾或箭嘴。五組引號內的文字均須清晰準確。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "用一幅正方形教学漫画解释文字条件扩散模型的取样阶段。准确使用四个等大的分格，排成俐落的 2 × 2 网格，以暖白空隙分开。每格顶部有一条小巧、黑色手写大楷的字幕带，下方是正方形图。由左至右、再由上至下阅读。第一格字幕「1  START WITH NOISE」，下面的方形由密集、随机的蓝色、珊瑚色和白色斑点填满，尚无主体。第二格字幕「2  GUIDE WITH TEXT」，下方斑点方形有一块淡淡的红色区域，格内一个白色小对话框写着「A RED FOX」。第三格字幕「3  DENOISE IN STEPS」，下面是一只清楚可辨但仍带颗粒的红狐，侧身坐着面向右，在午夜蓝色背景上。第四格字幕「4  FINAL IMAGE」，下面同一只红狐维持相同位置和大小，白尖大尾卷到脚边，如今以俐落墨线画在纯蓝背景上。采用亲切的教学小志风，轮廓粗实而简练，仅用朱红和靛蓝。无额外标签、装饰或箭嘴。五组引号内的文字均须清晰准确。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A square teaching comic explaining the sampling stage of a text-conditioned diffusion model. Exactly four equal panels in a clean 2 by 2 grid separated by warm white gutters. Each panel has a small uppercase black hand-lettered caption strip at the top and a square picture below. Read left to right, then top to bottom. Panel one caption \"1  START WITH NOISE\" above a square filled entirely with dense random blue, coral and white speckles. No subject yet. Panel two caption \"2  GUIDE WITH TEXT\" above a speckled square with a faint reddish patch. A small white speech balloon inside this second panel says \"A RED FOX\". Panel three caption \"3  DENOISE IN STEPS\" above a clearly recognizable but still grainy red fox sitting in profile facing right against a midnight blue field. Panel four caption \"4  FINAL IMAGE\" above the same seated red fox in the same position and size, its large white-tipped tail curled around its feet, now crisply inked on a flat blue background. Friendly instructional zine, bold simple outlines and limited vermilion and indigo, no additional labels or decoration, no arrows. Make each of the five quoted text strings clean and exact.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-snow-brocade",
+    "edition": "A2",
+    "image": "docs/fashion-editorial/snow-brocade.png",
+    "sha256": "1e18470e3df7b4044f0bf09985817d39243ef4067abeb90ff5fc7ff4f923fd7f",
+    "author": "@krienknight",
+    "links": [
+      "https://x.com/krienknight/status/2121267486016630968",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-fashion-editorial.md"
+    ],
+    "titles": {
+      "en": "Brocade on the Winter Lake",
+      "zh_hant": "冬日湖畔織錦",
+      "zh_hans": "冬日湖畔织锦"
+    },
+    "model": "bytedance-seed/seedream-5-5",
+    "category": "時尚、美容與生活風格",
+    "tags": [
+      "fashion-lifestyle",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "豎構圖 3:4，中國冬日服飾雜誌的整版實景攝影。薄雪初停，湖畔一條溼潤的石堤拐向畫面右後的遠山，盡頭只有一座灰瓦小亭。畫面中央略偏右，一位 32 歲的成年中國女性站在堤岸上，背向鏡頭略微回頭，長披風被風輕輕揚起。全身入鏡，髮髻與鞋底都保留空間。她穿墨松綠色織錦長披風，衣襬以銀線繡出一片疏密有致的松枝和兩隻白鶴，披風內是暖白色素綢長裙。髮髻插一根白玉簪。一條暗硃紅長圍巾水平飄向左側，映在淺青色湖面上。左後方低角度的清晨陽光勾亮髮絲、織錦和薄雪。中長焦鏡頭，壓縮層層遠山，淡淡膠片顆粒，膚質自然，刺繡和長裙的褶皺真實。端莊、非露骨、無裸露，無題字、無標誌、無水印。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "opencc-s2t"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": true,
+        "is_primary": false,
+        "text": "竖构图 3:4，中国冬日服饰杂志的整版实景摄影。薄雪初停，湖畔一条湿润的石堤拐向画面右后的远山，尽头只有一座灰瓦小亭。画面中央略偏右，一位 32 岁的成年中国女性站在堤岸上，背向镜头略微回头，长披风被风轻轻扬起。全身入镜，发髻与鞋底都保留空间。她穿墨松绿色织锦长披风，衣摆以银线绣出一片疏密有致的松枝和两只白鹤，披风内是暖白色素绸长裙。发髻插一根白玉簪。一条暗朱红长围巾水平飘向左侧，映在浅青色湖面上。左后方低角度的清晨阳光勾亮发丝、织锦和薄雪。中长焦镜头，压缩层层远山，淡淡胶片颗粒，肤质自然，刺绣和长裙的褶皱真实。端庄、非露骨、无裸露，无题字、无标志、无水印。",
+        "provenance": {
+          "kind": "source",
+          "source_language": "zh_hans",
+          "derived_from": null,
+          "method": null
+        }
+      },
+      {
+        "language": "en",
+        "is_original": false,
+        "is_primary": false,
+        "text": "A portrait 3:4 full-page location photograph for a Chinese winter fashion magazine. Light snowfall has just stopped. A damp stone causeway by the lake curves towards the distant mountains at back right, with only one small gray-tiled pavilion at its far end. Just to the right of center, a 32-year-old adult Chinese woman stands on the causeway, facing away from the camera and glancing slightly back. The wind gently lifts her long cape. Show her full length, with breathing room around her hair bun and the soles of her shoes. She wears a long dark pine-green brocade cape. Silver thread along the hem depicts an airy arrangement of pine branches and two white cranes. Under the cape is a long plain warm-white silk dress. A white jade pin is tucked into her bun. A long dark vermilion scarf streams horizontally to the left and reflects in the pale aqua lake. Low-angle early light from behind left outlines strands of hair, brocade, and the thin snow. Use a medium-long telephoto lens to compress the layered mountains, subtle film grain, natural skin texture, and realistic embroidery and folds in the long dress. Dignified, non-explicit, no nudity, no inscriptions, logos, or watermarks.",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-tide-station",
+    "edition": "A2",
+    "image": "docs/pixel-art/tide-station.png",
+    "sha256": "86458d5307a76fc455f1994a5757a321cb40d108ff1c9a80331b99d91732c3ab",
+    "author": "@javilopen",
+    "links": [
+      "https://x.com/javilopen/status/2130974831050891358",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-pixel-art.md"
+    ],
+    "titles": {
+      "en": "The Tide Observatory",
+      "zh_hant": "潮汐觀測站",
+      "zh_hans": "潮汐观测站"
+    },
+    "model": "black-forest-labs/flux-3-1-image",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "為一款原創 1990 年代初期的點擊式解謎遊戲製作一張 4:3 像素藝術場景。廢棄的潮汐觀測站建在海蝕洞裏。左側一道陰暗樓梯向下通往前景寬廣、平坦可行的岩架。三腳架上的黃銅望遠鏡斜向中央偏右的一扇巨型拱窗。窗外桃色月亮、藍綠海面和遠方小島剪影微微發亮。桌上唯一一盞暖燈照亮攤開的圖表、小小的發條鐘和紅色旋轉椅。一道圓形水密門嵌入最左側的岩石。每件可互動道具都有清楚易辨而獨特的輪廓。側面展示整個空房，清楚分出三層景深。低解像度像素塊，有最鄰近法放大的硬邊、粗顆粒階梯狀斜線，並以棋盤格抖色混合深紫、深藍和藍綠。節制的 16 色風格。無人、無介面、無文字、無平滑漸變或邊框。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "为一款原创 1990 年代初期的点击式解谜游戏制作一张 4:3 像素艺术场景。废弃的潮汐观测站建在海蚀洞里。左侧一道阴暗楼梯向下通往前景宽广、平坦可行的岩架。三脚架上的黄铜望远镜斜向中央偏右的一扇巨型拱窗。窗外桃色月亮、蓝绿海面和远方小岛剪影微微发亮。桌上唯一一盏暖灯照亮摊开的图表、小小的发条钟和红色旋转椅。一道圆形水密门嵌入最左侧的岩石。每件可互动道具都有清楚易辨而独特的轮廓。侧面展示整个空房，清楚分出三层景深。低解像度像素块，有最邻近法放大的硬边、粗颗粒阶梯状斜线，并以棋盘格抖色混合深紫、深蓝和蓝绿。节制的 16 色风格。无人、无介面、无文字、无平滑渐变或边框。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "One 4:3 pixel art environment for an original early 1990s point-and-click mystery. An abandoned tide observatory built into a sea cave. A dark staircase descends at the left to a wide level, walkable ledge in the foreground. A brass telescope on a tripod is angled toward an immense arched window at center right. Through the window glow a peach-colored moon, a turquoise sea and distant silhouettes of small islands. A single warm lamp on a desk illuminates an unrolled chart, a tiny wind-up clock and a red swivel chair. One circular watertight door recessed into the stone on the far left. Make each interactive prop a distinct readable silhouette. Show the entire empty room from the side, with three clearly separated planes of depth. Low resolution pixel clusters enlarged with nearest-neighbor edges, chunky staircase diagonals, checkerboard dithering to mix deep violet, navy and turquoise. Restrained 16-color look. No people, no interface, no text, no smooth gradients, no border.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-berry-board",
+    "edition": "A2",
+    "image": "docs/brand-systems-identity/berry-board.png",
+    "sha256": "eed5c23175559f3fb2cb0e2a4e102ae729e276706b778a958906871820694877",
+    "author": "@firatbilal",
+    "links": [
+      "https://x.com/firatbilal/status/2130675406177026164",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-brand-systems-and-identity.md"
+    ],
+    "titles": {
+      "en": "Nine Shots of One Cherry Can",
+      "zh_hant": "一罐櫻桃汽水的九張照片",
+      "zh_hans": "一罐樱桃汽水的九张照片"
+    },
+    "model": "qwen/qwen-image-3-pro",
+    "category": "介面、品牌與產品",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2",
+      "ui-brand-product"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "為同一款虛構櫻桃氣泡飲品製作一張正方形三乘三的美術指導照片索引。九格等大的正方照片完全對齊，用髮絲般幼細的奶油色間隔分開。主體始終是同一款矮身圓柱形淡粉紅飲品罐，配銀色拉環，正中央印有一個特大的深櫻桃紅圓形，裏面有兩個白色小圓點。全圖無字樣。每次保留完全相同的圓形標記和罐身比例。第一排：粉紅背景的正面圖、帶冷凝水珠的紅圓點超微距特寫、銀色罐蓋與一對真櫻桃的俯視圖。中排：罐子斜斜立在一塊透明冰上；罐子正對鏡頭，深緋紅背景上有強烈硬陰影；粉紅鋁罐與捲曲紅絲帶的緊裁特寫。底排：奶油色底上三罐斜排；完整一罐被深色櫻桃包圍；一個小小的罐子置中於大片粉紅色。強烈的編輯式閃光、深紅和胭脂粉、簡潔的幾何構圖、真實金屬和冰塊，九格維持一致的品牌美術方向。無標題、數字、排印文字、手或額外邊框。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "为同一款虚构樱桃气泡饮品制作一张正方形三乘三的美术指导照片索引。九格等大的正方照片完全对齐，用发丝般幼细的奶油色间隔分开。主体始终是同一款矮身圆柱形淡粉红饮品罐，配银色拉环，正中央印有一个特大的深樱桃红圆形，里面有两个白色小圆点。全图无字样。每次保留完全相同的圆形标记和罐身比例。第一排：粉红背景的正面图、带冷凝水珠的红圆点超微距特写、银色罐盖与一对真樱桃的俯视图。中排：罐子斜斜立在一块透明冰上；罐子正对镜头，深绯红背景上有强烈硬阴影；粉红铝罐与卷曲红丝带的紧裁特写。底排：奶油色底上三罐斜排；完整一罐被深色樱桃包围；一个小小的罐子置中于大片粉红色。强烈的编辑式闪光、深红和胭脂粉、简洁的几何构图、真实金属和冰块，九格维持一致的品牌美术方向。无标题、数字、排印文字、手或额外边框。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A square three-by-three art director's contact sheet for a single fictional sparkling cherry drink. Nine equal square photo panels, perfectly aligned, separated by hairline cream gutters. The hero is always the same short cylindrical pale pink beverage can, silver pull tab, one oversized dark cherry-red circle printed dead center with two small white dots in it, no lettering anywhere. Repeat the identical circle mark and can proportions. First row: front view on powder pink, extreme macro of the red dot with condensation, overhead view of the silver lid beside a pair of real cherries. Middle row: can balanced diagonally on one clear ice cube, straight-on can against dark crimson with a dramatic hard shadow, tight crop of pink aluminum against a curling red ribbon. Bottom row: three cans in a diagonal line on cream, whole can surrounded by dark cherries, single small can centered in a large pink field. Punchy editorial flash, deep red and blush, geometrically simple compositions, real metal and ice, coherent brand art direction across all nine. No titles, no numbers, no type, no hands, no extra borders.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-dew-lane",
+    "edition": "A2",
+    "image": "docs/photography/dew-lane.png",
+    "sha256": "54462308f25ffa224958aec9b4a824dfbdfac231d2399b880d1a670460a14cd6",
+    "author": "@RockGrokAI",
+    "links": [
+      "https://x.com/RockGrokAI/status/2131103404835451378",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-photography.md"
+    ],
+    "titles": {
+      "en": "A Village in a Dewdrop",
+      "zh_hant": "露珠中的小村",
+      "zh_hans": "露珠中的小村"
+    },
+    "model": "minimax/minimax-h3-image",
+    "category": "攝影與真實屏幕",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "photo-real-world",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "單張橫向 4:3 微距照片，一條完整而寧靜的街道按鐵道模型比例建在花園葉片的弧面上。高斜角取景。五間細小山牆屋分布在狹長 S 形小路兩側，屋頂交替用褪紅及石板色。一輛向日葵黃色小郵車停在一個鮮紅郵筒旁。草坪上有一顆巨大而渾圓的露水滴，幾乎跟小屋一樣大。一根雲杉枝上有一顆較小、閃亮的水滴。將一個倒轉的屋頂折射像藏在大水滴裏。厚厚的絨毛狀模型草、葉緣附近可見的葉脈、迷你圍欄和亮着暖光的窗戶。無原尺寸人物。金色晨光從一側擦過，投出窄長陰影。焦點涵蓋中央房屋、郵車和露珠，前後皆有柔滑散景。比例關係鮮明一致，材質具手工觸感；苔蘚綠配暖奶油白，無標籤或文字。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "单张横向 4:3 微距照片，一条完整而宁静的街道按铁道模型比例建在花园叶片的弧面上。高斜角取景。五间细小山墙屋分布在狭长 S 形小路两侧，屋顶交替用褪红及石板色。一辆向日葵黄色小邮车停在一个鲜红邮筒旁。草坪上有一颗巨大而浑圆的露水滴，几乎跟小屋一样大。一根云杉枝上有一颗较小、闪亮的水滴。将一个倒转的屋顶折射像藏在大水滴里。厚厚的绒毛状模型草、叶缘附近可见的叶脉、迷你围栏和亮着暖光的窗户。无原尺寸人物。金色晨光从一侧擦过，投出窄长阴影。焦点涵盖中央房屋、邮车和露珠，前后皆有柔滑散景。比例关系鲜明一致，材质具手工触感；苔藓绿配暖奶油白，无标签或文字。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "One landscape 4:3 macro photograph, an entire quiet street built at model railway scale in the curve of a garden leaf. High oblique view. Five tiny gabled cottages with alternating faded red and slate roofs sit on opposite sides of a slender S-shaped lane. A little sunflower-yellow mail van pauses beside one bright red postbox. One enormous perfectly spherical dew drop sits on the lawn, nearly the size of a cottage. A smaller glinting droplet on a spruce branch. Hide an inverted refracted image of a roof in the large drop. Thick velvety model grass, visible leaf veins near the edge, tiny fences and warm lit windows, no full-size people. Golden early morning sunlight rakes from one side, long narrow shadows. Focus across the central houses, van and dewdrop, creamy bokeh ahead and beyond. Strong coherent scale, tangible handcrafted materials, moss greens and warm cream, no labels, no text.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-field-notes",
+    "edition": "A2",
+    "image": "docs/photography/field-notes.png",
+    "sha256": "659888caaaa08585113da621e452b972fd273b1aea391aa098927b35fe8c7766",
+    "author": "@Gdgtify",
+    "links": [
+      "https://x.com/Gdgtify/status/2112915560837292047",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-photography.md"
+    ],
+    "titles": {
+      "en": "A Botanist on the Page",
+      "zh_hant": "書頁上的植物學家",
+      "zh_hans": "书页上的植物学家"
+    },
+    "model": "black-forest-labs/flux-3-1-image",
+    "category": "攝影與真實屏幕",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "photo-real-world",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "橫向 4:3，想像一個博物學家的工作枱，製成實體微縮模型拍攝。以四十五度俯視一本攤開的原尺寸野外筆記簿，紙頁泛黃。左頁以綠墨畫出一幅精美詳盡的植物圖，描繪蕨葉螺旋尖端正在展開，帶纖細交叉排線。右頁有一名穿卡其外套的微型成年野外植物學家，高度只有頁寬的四分之一。從背後看，她放好小木摺凳和微縮畫架，仔細描繪一枝真正捲起的綠色蕨芽；蕨芽從筆記簿中縫直接長出，比她還高。一支掉漆的原尺寸紅色鉛筆斜放在近邊。木桌和黃銅放大鏡柔和失焦。琥珀側光，紙纖維清楚、小小的陰影實在落在紙上、細微菲林顆粒、可見且準確的比例對比。近拍富有親切感的精細微縮工藝。無排印文字、可見字詞、邊框或網格。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "横向 4:3，想像一个博物学家的工作枱，制成实体微缩模型拍摄。以四十五度俯视一本摊开的原尺寸野外笔记簿，纸页泛黄。左页以绿墨画出一幅精美详尽的植物图，描绘蕨叶螺旋尖端正在展开，带纤细交叉排线。右页有一名穿卡其外套的微型成年野外植物学家，高度只有页宽的四分之一。从背后看，她放好小木折凳和微缩画架，仔细描绘一枝真正卷起的绿色蕨芽；蕨芽从笔记簿中缝直接长出，比她还高。一支掉漆的原尺寸红色铅笔斜放在近边。木桌和黄铜放大镜柔和失焦。琥珀侧光，纸纤维清楚、小小的阴影实在落在纸上、细微菲林颗粒、可见且准确的比例对比。近拍富有亲切感的精细微缩工艺。无排印文字、可见字词、边框或网格。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "An imagined naturalist's workbench photographed as a physical miniature, landscape 4:3. At a forty-five degree angle we look down on a full-size open field notebook with yellowed pages. On the left page is a single gorgeous detailed botanical drawing of the unfurling spiral tip of a fern in green ink with delicate cross-hatching. On the right page stands a tiny adult field botanist in a khaki jacket, only as tall as the page is wide divided by four. Seen from the back, she has set up a tiny folding wooden stool and miniature easel, carefully drawing an actual curled green fern shoot taller than herself growing directly from the gutter of the notebook. A full-size chipped red pencil lies diagonally along the near edge. The wooden desk and brass magnifier are softly out of focus. Amber sidelight, fibers, tiny shadows firmly on the paper, subtle film grain, precise visible scale contrast. An intimate work of miniature craftsmanship photographed close up. No type, no visible words, no borders or grids.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-loaf-library",
+    "edition": "A2",
+    "image": "docs/product-food/loaf-library.png",
+    "sha256": "47149b795e59d1cbae99edf9d93a11570628d0b8cc669d50b0000820dd8ee9d2",
+    "author": "@Goodmanprotocol",
+    "links": [
+      "https://x.com/Goodmanprotocol/status/2105989261447377121",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-product-and-food.md"
+    ],
+    "titles": {
+      "en": "A Library Inside a Loaf",
+      "zh_hant": "酸種麵包裏的圖書館",
+      "zh_hans": "酸种面包里的图书馆"
+    },
+    "model": "minimax/minimax-h3-image",
+    "category": "介面、品牌與產品",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2",
+      "ui-brand-product"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "直向 3:4 照片，深胡桃木桌上放着一個手工酸種麵包。整個麵包是一座微縮圖書館。保留一眼可辨的圓拱外形、撒着麵粉的裂脆棕色外皮，以及一條在頂部裂開的長割痕。近側整齊切出一個大拱口。沿空腔弧形內壁擺放數排迷你書，並設一條狹窄橡木走廊，只有一把斜梯通往上方。一把細小的彎木閱讀椅放在打開的書本和亮着的綠罩黃銅燈旁。開口四周可見蜂窩狀麵包內瓤，如一道非常厚而不規則的牆。桌上的幾顆粗麵包碎突顯家具的細小。近距離低角度，柔和日光從左面照入，麵包內有濃厚暖光，背景為低飽和深藍綠。以微距鏡頭實拍可觸的實體微縮模型。麵包完整入鏡，周圍有空間。無人、無其他窗戶、無字母、字幕、額外麵包或外置建築。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "直向 3:4 照片，深胡桃木桌上放着一个手工酸种面包。整个面包是一座微缩图书馆。保留一眼可辨的圆拱外形、撒着面粉的裂脆棕色外皮，以及一条在顶部裂开的长割痕。近侧整齐切出一个大拱口。沿空腔弧形内壁摆放数排迷你书，并设一条狭窄橡木走廊，只有一把斜梯通往上方。一把细小的弯木阅读椅放在打开的书本和亮着的绿罩黄铜灯旁。开口四周可见蜂窝状面包内瓤，如一道非常厚而不规则的墙。桌上的几颗粗面包碎突显家具的细小。近距离低角度，柔和日光从左面照入，面包内有浓厚暖光，背景为低饱和深蓝绿。以微距镜头实拍可触的实体微缩模型。面包完整入镜，周围有空间。无人、无其他窗户、无字母、字幕、额外面包或外置建筑。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Portrait 3:4 photograph of one artisan loaf of sourdough on a dark walnut tabletop. The entire loaf is a miniature library. Keep the domed outline and the crackling flour-dusted brown crust unmistakable, a long baker's score opening over the crown. One large arch has been neatly cut from the near side. Inside that cavity, line its curved walls with several rows of tiny books and a narrow oak gallery reached by a single leaning ladder. One small bentwood reading chair sits beside an open book and a glowing green-shaded brass lamp. Make the honeycombed bread crumb visible as a very thick irregular wall around the whole opening. A few coarse crumbs on the table establish how small the furniture is. Close low viewpoint, soft daylight from the left, deep warm light inside, dark muted teal background. Tactile practical miniature photographed on a macro lens. Full loaf visible with room around it. No people, windows elsewhere, letters, captions, extra bread or external buildings.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-snow-water",
+    "edition": "A2",
+    "image": "docs/product-food/snow-water.png",
+    "sha256": "12416c97ab49059d1d5b083551c35637a87a0838929205fb812b2c797c4d424f",
+    "author": "@Goodmanprotocol",
+    "links": [
+      "https://x.com/Goodmanprotocol/status/2125636346048053529",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-product-and-food.md"
+    ],
+    "titles": {
+      "en": "Glacial Mineral Water Splash",
+      "zh_hant": "冰川礦泉水飛濺",
+      "zh_hans": "冰川矿泉水飞溅"
+    },
+    "model": "black-forest-labs/flux-3-1-image",
+    "category": "介面、品牌與產品",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2",
+      "ui-brand-product"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "單幅全頁 3:4 商業照片。冬日，日出前的冰島冰川。一個高身幼長的透明坑紋玻璃礦泉水瓶，配細小的啞銀瓶蓋，筆直地放在濕潤的深色黑曜石板上。瓶身只印上高對比度白色特大闊字距大楷「FJORD」，襯以深藍色瓶身中心。一道具雕塑感的清澈水弧從左至右在瓶後濺起，幾滴懸空水珠迎接淡粉色光。整個標籤無遮擋。以兩塊半透明冰川碎冰作框景。瓶肩聚着薄霜，字樣上沒有結霜。瓶後，柔和冰藍山峰向發亮的杏色天空延伸。低機位、極清晰的輪廓光、真實折射。瓶子是唯一產品，佔畫面高度四分之三，完整入鏡並有少量留白。標籤以外無文字，無花朵或圖案邊框。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "单幅全页 3:4 商业照片。冬日，日出前的冰岛冰川。一个高身幼长的透明坑纹玻璃矿泉水瓶，配细小的哑银瓶盖，笔直地放在湿润的深色黑曜石板上。瓶身只印上高对比度白色特大阔字距大楷「FJORD」，衬以深蓝色瓶身中心。一道具雕塑感的清澈水弧从左至右在瓶后溅起，几滴悬空水珠迎接淡粉色光。整个标签无遮挡。以两块半透明冰川碎冰作框景。瓶肩聚着薄霜，字样上没有结霜。瓶后，柔和冰蓝山峰向发亮的杏色天空延伸。低机位、极清晰的轮廓光、真实折射。瓶子是唯一产品，占画面高度四分之三，完整入镜并有少量留白。标签以外无文字，无花朵或图案边框。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A single full-page 3:4 commercial photograph. Winter on an Icelandic glacier just before sunrise. A tall, narrow transparent fluted glass bottle of mineral water, small matte silver cap, sits perfectly upright on a wet dark obsidian slab. Print only the word \"FJORD\" in large, widely spaced white capitals on the bottle, high contrast over the dark blue core. A sculptural arc of perfectly clear water splashes up behind the bottle from left to right, with a few suspended drops that catch a pale pink light. Keep the entire label unobstructed. Frame it with two translucent shards of glacial ice. Thin frost gathers at the shoulder, no frost on the type. Behind it soft ice-blue peaks recede into a luminous apricot sky. Low camera, very crisp edge lighting, realistic refraction. The bottle fills three quarters of the frame height and is the only product, entire bottle visible, a little breathing space. No text outside the label, no flowers, no graphic border.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-citrus-pod",
+    "edition": "A2",
+    "image": "docs/product-food/citrus-pod.png",
+    "sha256": "8505ab2cfc16202f40790bbe9f561648f74b7e3f934a5438c43fd57582922b78",
+    "author": "@Goodmanprotocol",
+    "links": [
+      "https://x.com/Goodmanprotocol/status/2121138764651356560",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-product-and-food.md"
+    ],
+    "titles": {
+      "en": "Yuzu in a Clear Capsule",
+      "zh_hant": "透明膠囊裏的柚子飲品",
+      "zh_hans": "透明胶囊里的柚子饮品"
+    },
+    "model": "bytedance-seed/seedream-5-5",
+    "category": "介面、品牌與產品",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2",
+      "ui-brand-product"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "單張實驗包裝靜物照，直向 3:4 特寫。設計一粒特大的透明飲品膠囊，內裝一半透明柑橘汽水和一半亮橙色的日本柚子濃縮汁，懸着一片極薄的金桔和一捲淡黃果皮。上緣浮着一粒氣泡。膠囊中間凸印白色短字「YUZU」。膠囊放在一個貼合外形的鍍鉻泡殼內，下面墊一張帶細密點紋的正方形銀箔。整個包裝由左下斜向右上。深鈷藍背景上可見膠囊兩端和銀箔四角。冷凝水珠映出修長的矩形柔光箱高光。橙色焦散光灑在金屬上，中心保持光學清晰，捕捉透明外殼與銀箔接合處的細摺。真實微距產品攝影，視覺簡潔鮮明，無其他產品或文案，無手或醫療符號。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "单张实验包装静物照，直向 3:4 特写。设计一粒特大的透明饮品胶囊，内装一半透明柑橘汽水和一半亮橙色的日本柚子浓缩汁，悬着一片极薄的金桔和一卷淡黄果皮。上缘浮着一粒气泡。胶囊中间凸印白色短字「YUZU」。胶囊放在一个贴合外形的镀铬泡壳内，下面垫一张带细密点纹的正方形银箔。整个包装由左下斜向右上。深钴蓝背景上可见胶囊两端和银箔四角。冷凝水珠映出修长的矩形柔光箱高光。橙色焦散光洒在金属上，中心保持光学清晰，捕捉透明外壳与银箔接合处的细折。真实微距产品摄影，视觉简洁鲜明，无其他产品或文案，无手或医疗符号。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A single experimental packaging still life, close-up portrait 3:4. Design an oversized transparent drink capsule, half clear citrus soda and half intensely orange yuzu concentrate, with one wafer-thin slice of kumquat and a curl of pale yellow peel suspended inside. An air bubble rides the upper rim. Emboss the short white word \"YUZU\" across its middle. The capsule sits in a single fitted chrome blister on a square of finely stippled silver foil. Turn the entire package diagonally from lower left to upper right. The ends of the capsule and all four corners of the foil are visible against a deep cobalt background. Cold condensation beads catch a long rectangular softbox highlight. Let orange caustics spill onto the metal, keep the center optically sharp, capture the delicate crease where the clear shell joins the foil. Real macro product photograph, confident graphic simplicity, no other products or copy, no hands, no medical symbols.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-paper-kingfisher",
+    "edition": "A2",
+    "image": "docs/illustration/paper-kingfisher.png",
+    "sha256": "7732f11b0ba7a5c7e26628489c9217ee24cd26c8c12d92d2ab7ba0677f34838e",
+    "author": "@Just_sharon7",
+    "links": [
+      "https://x.com/Just_sharon7/status/2131602625934041570",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-illustration.md"
+    ],
+    "titles": {
+      "en": "A Kingfisher in Two Media",
+      "zh_hant": "兩種媒介下的翠鳥",
+      "zh_hans": "两种媒介下的翠鸟"
+    },
+    "model": "bytedance-seed/seedream-5-5",
+    "category": "藝術與插畫",
+    "tags": [
+      "art-illustration",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "直向 3:4 自然史印刷品，由一道俐落的中央接縫橫向一分為二。上半部：一張野生動物照片，一隻色澤鮮亮的藍綠配焦橙色普通翠鳥面朝右方，以側面停在靜止的苔綠河面上一根傾斜的柳枝上，背景化成平滑的橄欖綠散焦。黑色鳥喙稍微向下指。下半部：在暖象牙色卡紙上開出深波浪邊橢圓形窗洞，用手裁彩紙重現完全相同的翠鳥、朝向、姿態、橙色胸羽和柳枝斜度，製成手工微型劇場。鈷藍色翼羽逐片剪出，邊緣有捲起的藍綠蘆葦，下方用細窄錯落紙帶形成同心漣漪。多層堆疊紙片之間可看見奶油色切邊和細緻的真實陰影。開孔外有一個小橙色圓形和兩枚微小的藍綠色樣。兩幅構圖均要清晰，無排印文字、標誌、邊框或手。照片須佔滿上半部，下半部為實體紙雕。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "直向 3:4 自然史印刷品，由一道俐落的中央接缝横向一分为二。上半部：一张野生动物照片，一只色泽鲜亮的蓝绿配焦橙色普通翠鸟面朝右方，以侧面停在静止的苔绿河面上一根倾斜的柳枝上，背景化成平滑的橄榄绿散焦。黑色鸟喙稍微向下指。下半部：在暖象牙色卡纸上开出深波浪边椭圆形窗洞，用手裁彩纸重现完全相同的翠鸟、朝向、姿态、橙色胸羽和柳枝斜度，制成手工微型剧场。钴蓝色翼羽逐片剪出，边缘有卷起的蓝绿芦苇，下方用细窄错落纸带形成同心涟漪。多层堆叠纸片之间可看见奶油色切边和细致的真实阴影。开孔外有一个小橙色圆形和两枚微小的蓝绿色样。两幅构图均要清晰，无排印文字、标志、边框或手。照片须占满上半部，下半部为实体纸雕。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A natural history print, portrait 3:4, two equal halves divided horizontally with a single sharp central seam. Above: a wildlife photograph of one brilliant turquoise and burnt-orange common kingfisher in right-facing profile on a sloping willow twig above a still moss-green river, the background a smooth olive blur. The black beak points slightly downwards. Below: recreate this exact bird, its direction, posture, orange breast and the angle of the twig as a handmade miniature theater of cut colored paper inside a deeply scalloped oval opening in warm ivory card. Individually cut cobalt wing feathers, curled turquoise reeds at the edges, concentric ripples below in thin staggered bands. Visible cream cut edges and delicate real shadows between many stacked paper layers. One small orange circle and two tiny teal color swatches outside the opening. Keep both compositions clear, with no typography, logos, borders or hands. The photograph must occupy the entire top half. The bottom is a physical paper sculpture.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-stitch-whales",
+    "edition": "A2",
+    "image": "docs/illustration/stitch-whales.png",
+    "sha256": "36d2a440a3c1a06ad1a03151b0b85fdbb6ad3b9fbff5c57228ec4c2a9aea837c",
+    "author": "@Ziha_ai",
+    "links": [
+      "https://x.com/Ziha_ai/status/2128804061277474959",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-illustration.md"
+    ],
+    "titles": {
+      "en": "Whales in Indigo Cloth",
+      "zh_hant": "靛藍布上的鯨魚",
+      "zh_hans": "靛蓝布上的鲸鱼"
+    },
+    "model": "bytedance-seed/seedream-5-5",
+    "category": "藝術與插畫",
+    "tags": [
+      "art-illustration",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "一張橫向微距照片，拍攝寧靜的手工紡織插畫，天然燕麥色亞麻布鋪滿畫面。兩條座頭鯨朝同一方向游：母鯨龐大，用褪色靛藍棉布製成，幼鯨小而輕盈，呈霧藍色，位於母鯨長胸鰭正下方。左側緊貼母鯨裁切，兩鯨前方的右邊留下寬闊亞麻布留白。兩鯨的輪廓全以手裁布料貼布繡製成，邊緣微微起毛，腹部用雙色拼成，長長的象牙色平針沿平行喉褶延伸。一排清晰可見的粗奶油色鎖邊線固定每個布形。零星白色法式結粒繡成一串氣泡。一根深色線頭自母鯨尾部向外捲起。柔和的斜側窗光照出散落纖維和真實針腳的微凸質感。低飽和的三色色板，重觸感而簡潔。無繡圈、工具、字樣或印在布上的插畫。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "一张横向微距照片，拍摄宁静的手工纺织插画，天然燕麦色亚麻布铺满画面。两条座头鲸朝同一方向游：母鲸庞大，用褪色靛蓝棉布制成，幼鲸小而轻盈，呈雾蓝色，位于母鲸长胸鳍正下方。左侧紧贴母鲸裁切，两鲸前方的右边留下宽阔亚麻布留白。两鲸的轮廓全以手裁布料贴布绣制成，边缘微微起毛，腹部用双色拼成，长长的象牙色平针沿平行喉褶延伸。一排清晰可见的粗奶油色锁边线固定每个布形。零星白色法式结粒绣成一串气泡。一根深色线头自母鲸尾部向外卷起。柔和的斜侧窗光照出散落纤维和真实针脚的微凸质感。低饱和的三色色板，重触感而简洁。无绣圈、工具、字样或印在布上的插画。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A horizontal macro photograph of a quiet handmade textile illustration, edge to edge natural oatmeal linen. Two humpback whales swimming in the same direction: a giant mother in faded indigo cotton, an almost weightless little calf in dusty blue directly below her long flipper. Crop the mother close on the left and leave generous open linen ahead of the pair on the right. Render their silhouettes entirely in hand-cut fabric appliqué, slightly frayed edges, two-tone bellies, long ivories of running stitches tracing the parallel throat grooves. One visible row of thick cream blanket stitches anchors each shape. A few scattered white French knots form a trail of bubbles. A single strand of dark thread loops away from the mother's tail. Oblique soft window light reveals stray fibers and the relief of real stitches. Muted three-color palette, tactile and spare, no hoop, no tools, no writing, no illustration printed onto the cloth.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-kettle-rain",
+    "edition": "A2",
+    "image": "docs/illustration/kettle-rain.png",
+    "sha256": "a1e499128ce86aefabfdcf4166c1e196582d8f7b56bf9fbc14787afc577c89c7",
+    "author": "@tisch_eins",
+    "links": [
+      "https://x.com/tisch_eins/status/2126571812683178090",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-illustration.md"
+    ],
+    "titles": {
+      "en": "A Kettle Waters the Basil",
+      "zh_hant": "水壺替羅勒澆水",
+      "zh_hans": "水壶替罗勒浇水"
+    },
+    "model": "black-forest-labs/flux-3-1-image",
+    "category": "藝術與插畫",
+    "tags": [
+      "art-illustration",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "為無字圖畫書繪製一張橫向水粉插畫，畫在帶紋理的暖色紙上。左邊一個矮身的番茄紅搪瓷水壺放在粉藍茶碟上。彎彎的象牙色壺嘴指向右方。一條捲曲的淡色蒸氣從壺嘴流出，化成一小朵珠白色雲，懸在右方一盆甜羅勒正上面。七滴分開的靛藍雨滴只從該雲落到葉子上。一滴沉甸甸的水珠掛在一片葉尖。讓整幅畫的因果關係一眼清楚。淡赭色桌面佔下四分之一，背後是平整的霧藍綠牆，晨光的影子斜斜投落。啞面不透明水粉、不規則筆觸、斑點乾墨、群青陰影和柔和奶油色高光。完整展示兩件物品。桌上沒有其他東西。無臉孔、文字、數字、分格邊框或漸變。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "为无字图画书绘制一张横向水粉插画，画在带纹理的暖色纸上。左边一个矮身的番茄红搪瓷水壶放在粉蓝茶碟上。弯弯的象牙色壶嘴指向右方。一条卷曲的淡色蒸气从壶嘴流出，化成一小朵珠白色云，悬在右方一盆甜罗勒正上面。七滴分开的靛蓝雨滴只从该云落到叶子上。一滴沉甸甸的水珠挂在一片叶尖。让整幅画的因果关系一眼清楚。淡赭色桌面占下四分之一，背后是平整的雾蓝绿墙，晨光的影子斜斜投落。哑面不透明水粉、不规则笔触、斑点干墨、群青阴影和柔和奶油色高光。完整展示两件物品。桌上没有其他东西。无脸孔、文字、数字、分格边框或渐变。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "One horizontal gouache illustration for a wordless picture book, painted on warm textured paper. A squat tomato-red enamel kettle at the left sits on a powder-blue saucer. Its curved ivory spout points right. A single curling ribbon of pale steam flows from its tip into one small pearly cloud hanging directly over a pot of sweet basil on the right. Seven separate indigo raindrops fall only from that cloud onto the leaves. One heavy drop clings to the tip of a leaf. Make the cause and effect readable across the whole image in a single glance. A pale ochre tabletop fills the lower quarter, a flat dusty turquoise wall behind, angled morning shadow. Matte opaque gouache, irregular brush shapes, speckled dry ink, ultramarine shadows, soft cream highlights. Show both objects in full. Nothing else on the table. No faces, text, numbers, panel borders or gradients.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-blue-herbarium",
+    "edition": "A2",
+    "image": "docs/typography-posters/blue-herbarium.png",
+    "sha256": "033590fc756277c1453681f8d713809e55caaaf7d6e7d667c4e8243c9b33d45b",
+    "author": "@MrLarus",
+    "links": [
+      "https://x.com/MrLarus/status/2131044842960777413",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Wind Negative",
+      "zh_hant": "風的底片",
+      "zh_hans": "风的底片"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "豎版 2:3 的獨立電影海報，虛構片名《風的底片》。讓畫面像一張手工製作的真實植物藍曬印相，平鋪掃描，滿版沒有外框。主視覺是一枝巨大的野生蕨葉從畫面左下對角斜向右上，沿深藍色感光紙留下白色的透光剪影。小葉片邊緣與細密的分叉葉脈有纖毫畢現的接觸印痕。幾根被風吹彎的細草疊成淺藍色半透明影子。藍曬藥液在畫面下方四分之一自然收筆，留下粗糙濃淡不勻的鈷藍刷痕、微小的水跡和露出纖維的暖白棉紙。不要畫普通的綠色植物，不要立體花束。右下方留一片紙白，準確排印宋體中文片名“风的底片”，四字橫排，不加書名號，下面小一號的英文細襯線大寫“WIND NEGATIVE”。唯一的暖色是一根幾乎看不見的暗硃紅色細線從紙面左緣穿過葉莖。留白充足，文字剋制，編輯感強。不要額外文案、日期、獎項、水印或標誌。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "opencc-s2t"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": true,
+        "is_primary": false,
+        "text": "竖版 2:3 的独立电影海报，虚构片名《风的底片》。让画面像一张手工制作的真实植物蓝晒印相，平铺扫描，满版没有外框。主视觉是一枝巨大的野生蕨叶从画面左下对角斜向右上，沿深蓝色感光纸留下白色的透光剪影。小叶片边缘与细密的分叉叶脉有纤毫毕现的接触印痕。几根被风吹弯的细草叠成浅蓝色半透明影子。蓝晒药液在画面下方四分之一自然收笔，留下粗糙浓淡不匀的钴蓝刷痕、微小的水迹和露出纤维的暖白棉纸。不要画普通的绿色植物，不要立体花束。右下方留一片纸白，准确排印宋体中文片名“风的底片”，四字横排，不加书名号，下面小一号的英文细衬线大写“WIND NEGATIVE”。唯一的暖色是一根几乎看不见的暗朱红色细线从纸面左缘穿过叶茎。留白充足，文字克制，编辑感强。不要额外文案、日期、奖项、水印或标志。",
+        "provenance": {
+          "kind": "source",
+          "source_language": "zh_hans",
+          "derived_from": null,
+          "method": null
+        }
+      },
+      {
+        "language": "en",
+        "is_original": false,
+        "is_primary": false,
+        "text": "A portrait 2:3 independent film poster for the fictional film 《风的底片》. Make the image look like a real handmade botanical cyanotype contact print, scanned flat and shown full bleed with no outer frame. The central image is a giant wild fern frond extending diagonally from lower left to upper right, leaving a white, light-transmitted silhouette on deep-blue photosensitive paper. The edges of the leaflets and the dense branching veins make exquisitely fine contact impressions. Several thin grasses bent by the wind overlap in translucent pale-blue shadows. The cyanotype solution naturally trails off in the lower quarter, leaving rough, irregularly dense cobalt-blue brush marks, tiny water stains, and exposed fibers in the warm-white cotton paper. Do not depict ordinary green plants or a three-dimensional bouquet. Leave a patch of bare white paper in the lower right and typeset the exact Chinese film title “风的底片” in Song type, four characters on one horizontal line without book-title marks, with the smaller thin-serif English capitals “WIND NEGATIVE” below. The only warm color is an almost invisible dark-vermilion hairline that enters from the left edge of the sheet and crosses the stem. Ample negative space, restrained type, and a strong editorial feel. No additional copy, dates, awards, watermarks, or logos.",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-sea-door",
+    "edition": "A2",
+    "image": "docs/typography-posters/sea-door.png",
+    "sha256": "8e3d6ccfbf03046506d33eb8af6933c9045b101dc1d088a52bfd6fe387774047",
+    "author": "@MrLarus",
+    "links": [
+      "https://x.com/MrLarus/status/2131044842960777413",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Letters from the Tide",
+      "zh_hant": "潮汐來信",
+      "zh_hans": "潮汐来信"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "爲虛構的華語電影《潮汐來信》創作一張豎版 2:3 獨立電影海報，直接輸出海報本身，滿版。畫面來自一張輕微欠曝的 35 毫米膠片照片。視點在一座深靛藍色的老漁屋裏，畫面三分之二是幽暗、起皮的藍牆和一扇向外半開的藍木門。門框偏右，形成一個窄而明亮的豎長方形。穿過門框可以看見遠處淡青的天、水平的海平線和一隻很小的白色漁船。午後斜光照進門檻，門內舊木椅上靜靜放着一個醒目的橘紅色信封。沒有人。右側的大門是唯一的天然取景框，讓目光從信封落到海面。左側深藍牆面留出大塊暗部，手寫四個清晰準確的象牙白中文大字“潮汐来信”，豎排一列，從上至下，筆勢有呼吸感，不要書名號。左下角小號細襯線英文“LETTERS FROM THE TIDE”。全圖只有這兩組字。低飽和的藍色電影顆粒，紙纖維清晰，安靜，有未完成的故事感。無劇組名單、無水印、無邊框、無樣機。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "opencc-s2t"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": true,
+        "is_primary": false,
+        "text": "为虚构的华语电影《潮汐来信》创作一张竖版 2:3 独立电影海报，直接输出海报本身，满版。画面来自一张轻微欠曝的 35 毫米胶片照片。视点在一座深靛蓝色的老渔屋里，画面三分之二是幽暗、起皮的蓝墙和一扇向外半开的蓝木门。门框偏右，形成一个窄而明亮的竖长方形。穿过门框可以看见远处淡青的天、水平的海平线和一只很小的白色渔船。午后斜光照进门槛，门内旧木椅上静静放着一个醒目的橘红色信封。没有人。右侧的大门是唯一的天然取景框，让目光从信封落到海面。左侧深蓝墙面留出大块暗部，手写四个清晰准确的象牙白中文大字“潮汐来信”，竖排一列，从上至下，笔势有呼吸感，不要书名号。左下角小号细衬线英文“LETTERS FROM THE TIDE”。全图只有这两组字。低饱和的蓝色电影颗粒，纸纤维清晰，安静，有未完成的故事感。无剧组名单、无水印、无边框、无样机。",
+        "provenance": {
+          "kind": "source",
+          "source_language": "zh_hans",
+          "derived_from": null,
+          "method": null
+        }
+      },
+      {
+        "language": "en",
+        "is_original": false,
+        "is_primary": false,
+        "text": "Create a portrait 2:3 independent film poster for the fictional Chinese-language film 《潮汐来信》. Output the poster itself, full bleed. The image comes from a slightly underexposed 35 mm film photograph. The viewpoint is inside an old deep-indigo fisherman's house. Two-thirds of the frame is occupied by a dark blue wall with peeling paint and a blue wooden door half open outwards. The doorframe sits right of center and forms a narrow, luminous vertical rectangle. Through the doorway, pale blue-green sky, a level sea horizon, and one tiny white fishing boat are visible in the distance. Slanting afternoon light enters the threshold. A striking reddish-orange envelope rests quietly on an old wooden chair just inside. There are no people. The large doorway on the right is the only natural frame, guiding the eye from the envelope to the sea. Leave a broad dark patch on the deep-blue wall at left, and hand-letter the four clear, exact large ivory Chinese characters “潮汐来信” in one vertical column, top to bottom. Let the brushwork breathe, and omit the book-title marks. In the lower left, set “LETTERS FROM THE TIDE” in small, fine English serif type. These are the only two sets of lettering. Muted blue film grain, clearly visible paper fibers, and a quiet sense of an unfinished story. No credits, watermark, border, or mockup.",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-swell-type",
+    "edition": "A2",
+    "image": "docs/typography-posters/swell-type.png",
+    "sha256": "62f603e753819b9985d737f722935a82574dbe877e44dca89f8c95006601aecf",
+    "author": "@MrLarus",
+    "links": [
+      "https://x.com/MrLarus/status/2131416027078787218",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Surf Through the Letters",
+      "zh_hant": "在字母之間衝浪",
+      "zh_hans": "在字母之间冲浪"
+    },
+    "model": "qwen/qwen-image-3-pro",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "直向 3:4 的實驗風格衝浪節印刷品，印在暖象牙色未塗佈紙上。唯一的字是「SURF」，以 S U R F 四個巨大的超窄粗體無襯線大楷字母拼成，排成一條橫直線。拉長四個字母，佔滿幾乎整頁。將一張連續的海洋照片裁進四個字母，讓同一道水平海天線貫穿四字，底部是高飽和群青海水，頂部是淡水藍天空。破浪從 U 內升起，掀起一道弧形浪冠，帶有細緻白色浪花，蓋過 R 的前面，並穿過留白朝 F 飛濺。浪花中，一名穿黑色潛水衣的微小成年衝浪者站在鮮硃紅的板上向右滑行。衝浪板伸出文字遮罩。保留四個清楚易讀的輪廓、海面不規則的網點斑紋和紙上有觸感的絲印效果。無小字、第二標題、填滿邊距的裝飾或廣告樣機。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "直向 3:4 的实验风格冲浪节印刷品，印在暖象牙色未涂布纸上。唯一的字是「SURF」，以 S U R F 四个巨大的超窄粗体无衬线大楷字母拼成，排成一条横直线。拉长四个字母，占满几乎整页。将一张连续的海洋照片裁进四个字母，让同一道水平海天线贯穿四字，底部是高饱和群青海水，顶部是淡水蓝天空。破浪从 U 内升起，掀起一道弧形浪冠，带有细致白色浪花，盖过 R 的前面，并穿过留白朝 F 飞溅。浪花中，一名穿黑色潜水衣的微小成年冲浪者站在鲜朱红的板上向右滑行。冲浪板伸出文字遮罩。保留四个清楚易读的轮廓、海面不规则的网点斑纹和纸上有触感的丝印效果。无小字、第二标题、填满边距的装饰或广告样机。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Portrait 3:4 experimental surf festival print on warm uncoated ivory stock. The ONLY word is \"SURF\", spelled S U R F in four huge extra-condensed heavy uppercase sans serif letters in one straight horizontal line. Stretch those four tall letters to occupy almost the entire page. Cut a single continuous ocean photograph into the letters so there is one level horizon across all four, saturated ultramarine water at the base and a pale aqua sky at the top. A breaking wave rises inside the U, throwing a single arcing crest of detailed white spray over the front of the R and across the negative space toward the F. In the spray, one tiny adult surfer in a black wetsuit on a bright vermilion board travels to the right. The surfboard projects out beyond the type mask. Preserve the four readable silhouettes, ragged halftone speckle in the ocean, tactile screen print on paper. No small text, no second title, no margins filled with ornaments, no advertising mockup.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-light-well",
+    "edition": "A2",
+    "image": "docs/typography-posters/light-well.png",
+    "sha256": "1f632e2e047c940c342732499cb2e92d09201a7224edc70f2ea0d9a9e0f890ff",
+    "author": "@MrLarus",
+    "links": [
+      "https://x.com/MrLarus/status/2125258054933651679",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "A Building Shaped Like 光",
+      "zh_hant": "化為建築的「光」字",
+      "zh_hans": "化为建筑的「光」字"
+    },
+    "model": "qwen/qwen-image-3-pro",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "豎版 3:4 的當代建築展海報，畫面本身就是一張完整平面設計。畫面正中央，一個極大的中文黑體漢字“光”由厚重的硃紅色清水混凝土構成，如同一座真實建築。六筆清晰準確，字形正面可讀，筆畫側面可見建築厚度，筆畫之間露出象牙白天空。午後的陽光從右上方穿過字的負形，在淡米色廣場上投下很長的斜向紅褐色陰影。一個穿黑色大衣的微小成年參觀者在右下角行走，襯托尺度。左上角排一行小而清晰的英文襯線字“LIGHT WELL”，下方小字“08 — 26”。畫面只允許出現這三組文字。意大利建築攝影的硬光、精細的印刷網點、剋制留白。不要重複標題，不要水印，不要文字框，不要海報樣機。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "opencc-s2t"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": true,
+        "is_primary": false,
+        "text": "竖版 3:4 的当代建筑展海报，画面本身就是一张完整平面设计。画面正中央，一个极大的中文黑体汉字“光”由厚重的朱红色清水混凝土构成，如同一座真实建筑。六笔清晰准确，字形正面可读，笔画侧面可见建筑厚度，笔画之间露出象牙白天空。午后的阳光从右上方穿过字的负形，在淡米色广场上投下很长的斜向红褐色阴影。一个穿黑色大衣的微小成年参观者在右下角行走，衬托尺度。左上角排一行小而清晰的英文衬线字“LIGHT WELL”，下方小字“08 — 26”。画面只允许出现这三组文字。意大利建筑摄影的硬光、精细的印刷网点、克制留白。不要重复标题，不要水印，不要文字框，不要海报样机。",
+        "provenance": {
+          "kind": "source",
+          "source_language": "zh_hans",
+          "derived_from": null,
+          "method": null
+        }
+      },
+      {
+        "language": "en",
+        "is_original": false,
+        "is_primary": false,
+        "text": "A portrait 3:4 poster for a contemporary architecture exhibition. The image itself is a finished graphic design. In the exact center, a huge “光” in a bold Chinese sans-serif typeface is made of solid vermilion exposed concrete, like a real building. All six strokes are clear and accurate. The character reads from the front, the sides of the strokes show its architectural depth, and ivory sky appears between the strokes. Afternoon sunlight comes from the upper right, passes through the negative space in the character, and casts a very long diagonal reddish-brown shadow on a pale beige plaza. A tiny adult visitor in a black overcoat walks at the lower right, establishing scale. Set a small, clear line of English serif type at the upper left reading “LIGHT WELL”, with the smaller “08 — 26” below it. These three sets of characters are the only text allowed. Use the hard light of Italian architectural photography, fine print halftone dots, and restrained negative space. No repeated title, watermark, text boxes, or poster mockup.",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "zh_hans",
+          "derived_from": "zh_hans",
+          "method": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-kyoto-orbit",
+    "edition": "A2",
+    "image": "docs/typography-posters/kyoto-orbit.png",
+    "sha256": "29543499e143103f03cb2dd00a673cd714efa8fb50518f2ae2cc9d3e59de1e47",
+    "author": "@Goodmanprotocol",
+    "links": [
+      "https://x.com/Goodmanprotocol/status/2131413068647469110",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Kyoto in Cut Paper",
+      "zh_hant": "剪紙京都",
+      "zh_hans": "剪纸京都"
+    },
+    "model": "minimax/minimax-h3-image",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "為京都創作一張直向 3:4 的收藏版旅遊印刷品。唯一文字為「KYOTO」，放在頂部，以優雅的黑色大楷襯線字排印，保留寬裕邊距。下方飄浮一個渾圓的微縮世界，由多層手工裁切的和紙製成。一座硃紅色神社鳥居、一道長青苔的石級、一座五層木塔、一條狹窄的藍綠色水道和一座小紅橋，沿圓球曲面環繞。一名穿芥末黃色雨衣的成年旅客坐在球頂休息，相機放在大腿上，雙腳垂向近側。人物保持細小，讓蜿蜒小路仍清楚可見。兩片楓葉在輪廓外打轉飄落。在淡暖色宣紙上，利用柔和日光拍攝真正的紙模型。紙層之間有纖薄的投影，採用低飽和松綠和硃紅，點綴黃銅色。保留完整圓球，周圍無拼貼，不加其他文字或水印。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "为京都创作一张直向 3:4 的收藏版旅游印刷品。唯一文字为「KYOTO」，放在顶部，以优雅的黑色大楷衬线字排印，保留宽裕边距。下方飘浮一个浑圆的微缩世界，由多层手工裁切的和纸制成。一座朱红色神社鸟居、一道长青苔的石级、一座五层木塔、一条狭窄的蓝绿色水道和一座小红桥，沿圆球曲面环绕。一名穿芥末黄色雨衣的成年旅客坐在球顶休息，相机放在大腿上，双脚垂向近侧。人物保持细小，让蜿蜒小路仍清楚可见。两片枫叶在轮廓外打转飘落。在淡暖色宣纸上，利用柔和日光拍摄真正的纸模型。纸层之间有纤薄的投影，采用低饱和松绿和朱红，点缀黄铜色。保留完整圆球，周围无拼贴，不加其他文字或水印。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Create a portrait 3:4 collectible travel print for Kyoto. The only text is \"KYOTO\", large, elegant black serif capitals at the top, with generous margins. Below it floats a perfectly round miniature world built by hand from layers of cut washi paper. Wrap one vermilion shrine gate, a mossy stone stair, a five-storey wooden pagoda, a narrow turquoise canal and a tiny red bridge around the curvature of the sphere. A single seated adult traveler in a mustard raincoat rests at the north pole with a camera in her lap, legs dangling down the near side. Keep her small enough to see the winding path. Two maple leaves spiral just outside the silhouette. Photograph the actual paper model under soft daylight on pale warm rice paper. Thin cast shadows between the paper layers, muted pine and vermilion with touches of brass. Keep the whole sphere visible, no surrounding collage, no other lettering, no watermark.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-tram-print",
+    "edition": "A2",
+    "image": "docs/typography-posters/tram-print.png",
+    "sha256": "70144440b9679c5f093c33054152b44fdf403ff24066562798d6c6ebf22096a3",
+    "author": "@Ziha_ai",
+    "links": [
+      "https://x.com/Ziha_ai/status/2131729953397834055",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Melbourne in Three Inks",
+      "zh_hant": "三色油墨下的墨爾本",
+      "zh_hans": "三色油墨下的墨尔本"
+    },
+    "model": "bytedance-seed/seedream-5-5",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "設計一張直向 3:4 的20 世紀中葉現代主義旅遊海報。一部大型復古墨爾本電車以正面斜角視圖轉彎，駛過 Flinders Street Station 鐘樓和綠色圓頂下方。讓車站成為畫面最大的形狀。用一根自由遊走的黑色墨筆線描繪車站拱門，延伸成電車架空線，再向下描出車身輪廓。在象牙色紙上僅使用三大塊純色：濃郁的尤加利綠、蜜杏橙和一輪低飽和黃色太陽。讓顏料色塊刻意溢出纖細的建築輪廓，線稿內保留寬裕白隙。以兩名微小的深色行人作比例參照。採用裁切的不對稱構圖、雅致的石版印刷顆粒，營造輕盈感。底部只放一個完全易讀的字，以加寬字距的黑色現代主義大楷排印：「MELBOURNE」。不得有其他字母、數字、標牌或標誌。滿版印刷，無邊框或海報樣機。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "设计一张直向 3:4 的20 世纪中叶现代主义旅游海报。一部大型复古墨尔本电车以正面斜角视图转弯，驶过 Flinders Street Station 钟楼和绿色圆顶下方。让车站成为画面最大的形状。用一根自由游走的黑色墨笔线描绘车站拱门，延伸成电车架空线，再向下描出车身轮廓。在象牙色纸上仅使用三大块纯色：浓郁的尤加利绿、蜜杏橙和一轮低饱和黄色太阳。让颜料色块刻意溢出纤细的建筑轮廓，线稿内保留宽裕白隙。以两名微小的深色行人作比例参照。采用裁切的不对称构图、雅致的石版印刷颗粒，营造轻盈感。底部只放一个完全易读的字，以加宽字距的黑色现代主义大楷排印：「MELBOURNE」。不得有其他字母、数字、标牌或标志。满版印刷，无边框或海报样机。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Design a vertical 3:4 mid-century modernist travel poster. A large vintage Melbourne tram in three-quarter front view sweeps around a curve below the clock tower and green dome of Flinders Street Station. Make the station the largest shape. A loose single wandering black pen line draws its arches, continues as the trolley wire and descends to outline the tram. Use only three broad flat fields of color on ivory paper: rich eucalyptus green, apricot orange, and a muted yellow sun. Let the pigment shapes drift deliberately past the delicate architectural contours, leaving generous white gaps inside the line drawing. Two tiny dark pedestrians for scale. Cropped asymmetrical composition, elegant lithographic grain, a feeling of lightness. One perfectly readable word at the bottom in widely spaced black modernist capitals: \"MELBOURNE\". Absolutely no other letters, numbers, signage or logos. Full-bleed print, no border or mockup.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-alpine-mark",
+    "edition": "A2",
+    "image": "docs/typography-posters/alpine-mark.png",
+    "sha256": "8f443030643a988a40a4b0aa0ab60c6c83572e46050d7af84187a588ab9cfd4e",
+    "author": "@Ziha_ai",
+    "links": [
+      "https://x.com/Ziha_ai/status/2129816542179443076",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-typography-and-posters.md"
+    ],
+    "titles": {
+      "en": "Alpine Cable Car Photo and Pictogram",
+      "zh_hant": "高山纜車照片與圖示",
+      "zh_hans": "高山缆车照片与图示"
+    },
+    "model": "Codex",
+    "category": "設計、海報與字體",
+    "tags": [
+      "design-typography",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "單幅完成的 2:3 直向印刷品，分成完全等高的兩個橫幅，中央相接。無畫框、邊框、間隙、字樣、標誌或數字。上方 50%：一張精美的菲林彩色照片，一輛鮮明硃紅色的高山纜車懸掛在山谷上方斜向的黑色纜索上，略偏右。正側面取景，三扇煙炭色長方窗及簡單的金屬吊臂清楚可辨。正午強烈陽光。左方一座三角形象牙白雪峰襯在濃厚的冰川藍天空上，下面有互相重疊的深藍山脊，遠景略帶薄霧。黑色纜索由左下伸至右上。顆粒纖細而節制，攝影細節真實，無疊加圖案。下方 50%：暖象牙色未塗佈紙，中央只有一枚設計完整的現代主義瑞士交通圖示，用平面絲印油墨印製。將照片濃縮成最易辨識的三組關係：一根角度完全相同的黑色斜線，右方有一個掛在斜線上的小硃紅車廂，紅色色塊中鏤空三扇窗；左方有一座冰川藍三角高山峰，帶象牙色缺口。大膽簡練的形狀，精準的視覺平衡，符號周圍有充足未着墨的紙面。無外圍圓圈、漸變或陰影。下半部應比照片簡化許多，令觀者一眼看出同一組幾何關係如何轉化成標記。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "单幅完成的 2:3 直向印刷品，分成完全等高的两个横幅，中央相接。无画框、边框、间隙、字样、标志或数字。上方 50%：一张精美的菲林彩色照片，一辆鲜明朱红色的高山缆车悬挂在山谷上方斜向的黑色缆索上，略偏右。正侧面取景，三扇烟炭色长方窗及简单的金属吊臂清楚可辨。正午强烈阳光。左方一座三角形象牙白雪峰衬在浓厚的冰川蓝天空上，下面有互相重叠的深蓝山脊，远景略带薄雾。黑色缆索由左下伸至右上。颗粒纤细而节制，摄影细节真实，无叠加图案。下方 50%：暖象牙色未涂布纸，中央只有一枚设计完整的现代主义瑞士交通图示，用平面丝印油墨印制。将照片浓缩成最易辨识的三组关系：一根角度完全相同的黑色斜线，右方有一个挂在斜线上的小朱红车厢，红色色块中镂空三扇窗；左方有一座冰川蓝三角高山峰，带象牙色缺口。大胆简练的形状，精准的视觉平衡，符号周围有充足未着墨的纸面。无外围圆圈、渐变或阴影。下半部应比照片简化许多，令观者一眼看出同一组几何关系如何转化成标记。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A single finished 2:3 vertical print with two exactly equal horizontal panels touching at the center. No frame, borders, gutters, lettering, logos or numbers. Upper 50 percent: an exquisite analogue color photograph, a single bright vermilion red alpine cable car suspended from a black diagonal cable high above a valley, slightly right of center. Broadside, three smoked charcoal rectangular windows and a simple metal suspension arm, clearly legible. Strong midday sunlight. One triangular ivory snow summit off to the left against a rich glacial blue sky, overlapping dark blue mountain ridges with aerial haze below. The black cable rises from lower left to upper right. Restrained fine grain, honest photographic detail, no graphic overlays. Lower 50 percent: warm uncoated ivory paper with a single centered, beautifully resolved modernist Swiss transport pictogram in flat screen-printed inks. Distill the photograph into its three most recognizable relationships: one diagonal black line at the identical angle, one small vermilion cabin hanging from that line on the right with three windows cut out of the red block, one glacial-blue triangular alpine peak on the left with an ivory notch. Bold economical shapes, perfect optical balance, plenty of untouched paper around the symbol. No enclosing circle, gradient or shadow. Keep this lower panel radically simpler than the photograph. The viewer should instantly see how the same geometry survives translation into a mark.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-tram-crane",
+    "edition": "A2",
+    "image": "docs/photography/tram-crane.png",
+    "sha256": "0920cf7d9aa0ab2ea23ef1fc6d27b0a5f2cb35d413ed3f2f938fdf43a32fd760",
+    "author": "@Hlivliver",
+    "links": [
+      "https://x.com/Hlivliver/status/2130941619151249842",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-photography.md"
+    ],
+    "titles": {
+      "en": "A Paper Crane at the Tram Stop",
+      "zh_hant": "電車站的紙鶴",
+      "zh_hans": "电车站的纸鹤"
+    },
+    "model": "Codex",
+    "category": "攝影與真實屏幕",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "photo-real-world",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "一張直向 2:3 編輯風格照片，加入一位手繪訪客。夏末一場驟雨過後的藍調時刻，在墨爾本電車站以水窪的高度取景。前景緊貼鏡頭、略偏右居中，一隻大型而精巧簡約的賽璐珞風手繪摺紙鶴站在濕漉漉的月台邊緣，面向左方，長翼揚起。紙鶴佔畫面寬度的一半。整隻紙鶴是平面的二維繪圖，以透亮的淺粉藍水粉、一塊較深的藍色、不規則的深墨色輪廓和三根細摺線構成，頭頂有個小小的硃紅記號。鳥身不得有塑造立體感、紙張纖維或寫實明暗。牠兩個接觸地面的尖端下只有一道深色接觸陰影。畫面下四分之一，牠斷續的藍色倒影在幾圈漣漪中消散。其餘畫面有明確的真實 35mm 街拍質感：一部深綠配奶油色的舊電車從左上方失焦駛近，兩盞圓形暖色車頭燈映過濕滑地面，空中有架線，玻璃上有琥珀色雨水。最右方一根纖細、近乎垂直的欄杆只遮住一邊翅膀的末尖。節制的藍綠、蜜糖和午夜色調，自然的電影顆粒，氣氛寧靜。整個輪廓和倒影須清楚易辨。無人、無字樣、徽章、雨傘、貓、邊框、插圖框或水印。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "一张直向 2:3 编辑风格照片，加入一位手绘访客。夏末一场骤雨过后的蓝调时刻，在墨尔本电车站以水洼的高度取景。前景紧贴镜头、略偏右居中，一只大型而精巧简约的赛璐珞风手绘折纸鹤站在湿漉漉的月台边缘，面向左方，长翼扬起。纸鹤占画面宽度的一半。整只纸鹤是平面的二维绘图，以透亮的浅粉蓝水粉、一块较深的蓝色、不规则的深墨色轮廓和三根细折线构成，头顶有个小小的朱红记号。鸟身不得有塑造立体感、纸张纤维或写实明暗。牠两个接触地面的尖端下只有一道深色接触阴影。画面下四分之一，牠断续的蓝色倒影在几圈涟漪中消散。其余画面有明确的真实 35mm 街拍质感：一部深绿配奶油色的旧电车从左上方失焦驶近，两盏圆形暖色车头灯映过湿滑地面，空中有架线，玻璃上有琥珀色雨水。最右方一根纤细、近乎垂直的栏杆只遮住一边翅膀的末尖。节制的蓝绿、蜜糖和午夜色调，自然的电影颗粒，气氛宁静。整个轮廓和倒影须清楚易辨。无人、无字样、徽章、雨伞、猫、边框、插图框或水印。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A single portrait 2:3 editorial photograph with one hand-drawn visitor. Lens at puddle height at a Melbourne tram stop just after a late summer shower, at blue hour. In the immediate foreground, centered slightly right, a large, exquisitely simple cel-drawn origami crane stands on the wet platform edge facing left, its long wings lifted. The crane occupies half the frame width. The entire crane is a flat two-dimensional drawing: pale luminous powder-blue gouache and one darker blue shape, an irregular dark ink contour and three fine fold lines, with a tiny vermilion mark on the crown. Absolutely no modeled volume, paper fiber or realistic shading on the bird. One dark contact shadow underneath its two touching tips. In the lower quarter its broken blue reflection dissolves into a few concentric ripples. The rest is unmistakably real 35mm street photography: the old deep green and cream tram approaching out of focus from the upper left, two round warm headlights reflected across wet pavement, overhead wires and amber rain on glass. A single slim near vertical railing at far right overlaps just the very tip of one wing. Restrained teal, honey and midnight tones, cinematic natural grain, quiet atmosphere. Keep the full silhouette and its reflection legible. No people, lettering, badges, umbrella, cats, border, inset or watermark.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-sword-cursor-sheet",
+    "edition": "A2",
+    "image": "docs/gaming/sword-cursor-sheet.png",
+    "sha256": "fad3bafa84603ee1bbf27d18fb6e96330378194af918438914df556ea065e0f7",
+    "author": "@hAru_mAki_ch",
+    "links": [
+      "https://x.com/hAru_mAki_ch/status/2119072107196035314",
+      "https://note.com/sunwood_ai_labs/n/na0dbbfa3811f",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-gaming.md"
+    ],
+    "titles": {
+      "en": "Flaming Sword Cursor Sprite Sheet",
+      "zh_hant": "火焰劍游標精靈圖",
+      "zh_hans": "火焰剑游标精灵图"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "製作奇幻桌面游標的動畫精靈圖，以烈焰劍滑鼠指標為靈感。準確繪製 8 幀，排成 4 欄 2 列的均勻網格，由左至右、由上至下讀取。畫布 2048 × 1024，每格準確為 512 × 512。背景透明，無間距、無邊框、無文字、無標籤。每格都是同一把小巧華麗的黑曜石劍，斜指左上。鋒利劍尖固定在每格座標 (100,100)，劍刃外形和位置每幀完全相同。亮琥珀色和電藍色火焰環繞劍刃，在八個階段之間平滑推進，並在循環接縫回到起始形狀。劍刃保持靜止，只有火焰、少量火花和反光移動。所有效果須在每格中央 360 × 360 像素以內。俐落的插畫式遊戲介面素材，具發光邊緣、可信的金屬高光和鮮明輪廓。無人物，同一格內沒有重複的劍。請勿繪製棋盤格，使用真正透明背景。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "制作奇幻桌面游标的动画精灵图，以烈焰剑滑鼠指标为灵感。准确绘制 8 帧，排成 4 栏 2 列的均匀网格，由左至右、由上至下读取。画布 2048 × 1024，每格准确为 512 × 512。背景透明，无间距、无边框、无文字、无标签。每格都是同一把小巧华丽的黑曜石剑，斜指左上。锋利剑尖固定在每格座标 (100,100)，剑刃外形和位置每帧完全相同。亮琥珀色和电蓝色火焰环绕剑刃，在八个阶段之间平滑推进，并在循环接缝回到起始形状。剑刃保持静止，只有火焰、少量火花和反光移动。所有效果须在每格中央 360 × 360 像素以内。俐落的插画式游戏介面素材，具发光边缘、可信的金属高光和鲜明轮廓。无人物，同一格内没有重复的剑。请勿绘制棋盘格，使用真正透明背景。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "An animation sprite sheet for a fantasy desktop cursor, inspired by a flaming-sword mouse pointer. Exactly 8 frames in a 4-column by 2-row uniform grid, read left to right then top to bottom. Canvas 2048 by 1024, each cell exactly 512 by 512. Transparent background, no gutters, no borders, no text, no labels. In every cell the same small ornate obsidian sword points diagonally toward the upper-left. Its sharp tip is fixed at cell coordinate (100,100), blade geometry and position identical in every frame. Bright amber and electric-blue flame curls around the blade, progressing smoothly through eight phases and returning to the initial shape at the loop boundary. The blade stays still; only flames, a few sparks and reflected light move. Keep all effects within the middle 360 by 360 pixels of each cell. Crisp illustrated game-UI asset, luminous edges, convincing metallic highlights, strong silhouette, no character, no duplicate swords within a cell. Do not draw checkerboards; use actual transparency.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-find-engineer-night-market-26",
+    "edition": "A2",
+    "image": "docs/illustration/find-engineer-night-market-26.png",
+    "sha256": "a49f2680a450951912356d77333c711638af905455e9f4ee8577bc75cc733a92",
+    "author": "u/Ohsusannamarie",
+    "links": [
+      "https://www.reddit.com/r/ChatGPT/comments/1w0jh1w/i_started_asking_chatgpt_to_create_images_using/",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-illustration.md"
+    ],
+    "titles": {
+      "en": "Find Ling Yuan in the Night Market",
+      "zh_hant": "夜市尋找 Ling Yuan",
+      "zh_hans": "夜市寻找 Ling Yuan"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "創作一幅人群密集的手繪尋物圖，場景為多層的賽博朋克夜市。把參考圖中 26 歲的成年工程師藏在畫中，只出現一個小身影：銀髮、藍色眼鏡、白配深藍外套、黑色工裝褲。將他放在右下四分之一區域，部分被掛起的外套遮住，細看仍可辨認。不要重複畫他，也不要在圖中另加提示用肖像。場景布滿數百個微小故事細節：機械人討價還價買備用手指、麵檔廚師六手齊用、一隻鴿子修理無人機、一隻章魚操作自拍亭、一台在雨傘裏賣雨傘的售賣機、排隊的送貨機械人被睡貓擋路、露台棋局、小型天台菜園、發光的小食檔、晾曬的衣物、電線、樓梯和小橋。其他所有人類均為成年人。每組人都在做不同的事情。纖細銳利的墨線、高飽和純色、高角度剖面透視、由邊到邊的橫向圖幅，無突出的主角、無大面積留白、無標題或標籤。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "创作一幅人群密集的手绘寻物图，场景为多层的赛博朋克夜市。把参考图中 26 岁的成年工程师藏在画中，只出现一个小身影：银发、蓝色眼镜、白配深蓝外套、黑色工装裤。将他放在右下四分之一区域，部分被挂起的外套遮住，细看仍可辨认。不要重复画他，也不要在图中另加提示用肖像。场景布满数百个微小故事细节：机械人讨价还价买备用手指、面档厨师六手齐用、一只鸽子修理无人机、一只章鱼操作自拍亭、一台在雨伞里卖雨伞的售卖机、排队的送货机械人被睡猫挡路、露台棋局、小型天台菜园、发光的小食档、晾晒的衣物、电线、楼梯和小桥。其他所有人类均为成年人。每组人都在做不同的事情。纤细锐利的墨线、高饱和纯色、高角度剖面透视、由边到边的横向图幅，无突出的主角、无大面积留白、无标题或标签。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Create a densely populated hand-drawn seek-and-find picture of a multilevel cyberpunk night market. Hide exactly one small instance of the adult 26-year-old engineer in the reference: silver hair, blue glasses, white-and-navy jacket, black utility trousers. Place him in the lower-right quarter, partially obscured by hanging coats, still identifiable on close inspection. Do not duplicate him or place a portrait key on the image. Fill the scene with hundreds of tiny narrative details: robots bargaining over spare fingers, a noodle chef using six arms, a pigeon repairing a drone, an octopus operating a photo booth, a vending machine selling umbrellas inside umbrellas, a queue of delivery robots blocked by a sleeping cat, a balcony chess match, a tiny rooftop vegetable farm, glowing food stalls, laundry, cables, stairs and little bridges. All other humans are adults. Every group is doing something different. Crisp thin ink outlines, saturated flat colours, high-angle cutaway perspective, edge-to-edge landscape picture, no dominant hero, no large blank space, no title or labels.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-flatpack-dragon-26",
+    "edition": "A2",
+    "image": "docs/infographics-field-guides/flatpack-dragon-26.png",
+    "sha256": "e38e9a578f7b3216686c7e9d0629460e8d8858452a0cc62903c145744bc7a5f4",
+    "author": "u/Mary_ry",
+    "links": [
+      "https://www.reddit.com/r/ChatGPT/comments/1pd0qeu/from_nuclear_to_summoning_a_dragon_ais_cursed/",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-infographics-and-field-guides.md"
+    ],
+    "titles": {
+      "en": "Flat-Pack Dragon Assembly",
+      "zh_hant": "平板包裝龍組裝指南",
+      "zh_hans": "平板包装龙组装指南"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "教育與資訊圖表",
+    "tags": [
+      "education-infographics",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "一張一本正經的平板包裝家具組裝說明書，用來組裝一條名叫 DRAKON 的活龍。六個有編號的圖解步驟，以暖白紙上的黑色技術線稿繪製，附細小的芥末黃色警告框。頂部整齊列出零件清單：龍頭、兩隻翼、捲起的尾巴、四隻腳、巨大的有肋紋身體、一袋小螺絲和一支小得滑稽的六角匙。第 1 步，愉快的火柴人分類零件。第 2 步，兩人吃力地對準一隻翼。第 3 步，剩下一顆多餘的螺絲。第 4 步，組裝好的龍打噴嚏，噴出一小撮火焰落在說明書上。第 5 步，龍吃了六角匙。第 6 步，龍蜷在梳化上把它壓塌，主人淡定地打電話給客服。一幅細小的備用示意圖顯示翼裝反了，並劃掉。底部警告寫着 WARNING: DO NOT FEED AFTER ASSEMBLY。圖解精準易讀，視覺笑料逐步升級，格與格之間乾淨寬闊，直向佈局。只呈現虛構奇幻組裝，無現實中的危險指示。不要使用真實公司標誌。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "一张一本正经的平板包装家具组装说明书，用来组装一条名叫 DRAKON 的活龙。六个有编号的图解步骤，以暖白纸上的黑色技术线稿绘制，附细小的芥末黄色警告框。顶部整齐列出零件清单：龙头、两只翼、卷起的尾巴、四只脚、巨大的有肋纹身体、一袋小螺丝和一支小得滑稽的六角匙。第 1 步，愉快的火柴人分类零件。第 2 步，两人吃力地对准一只翼。第 3 步，剩下一颗多余的螺丝。第 4 步，组装好的龙打喷嚏，喷出一小撮火焰落在说明书上。第 5 步，龙吃了六角匙。第 6 步，龙蜷在梳化上把它压塌，主人淡定地打电话给客服。一幅细小的备用示意图显示翼装反了，并划掉。底部警告写着 WARNING: DO NOT FEED AFTER ASSEMBLY。图解精准易读，视觉笑料逐步升级，格与格之间干净宽阔，直向布局。只呈现虚构奇幻组装，无现实中的危险指示。不要使用真实公司标志。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A deadpan flat-pack furniture assembly instruction sheet for assembling a living dragon, named DRAKON. Six numbered illustrated stages, black technical line art on warm white paper, small mustard-yellow warning boxes. At the top a neat parts inventory: dragon head, two wings, coiled tail, four feet, huge ribbed body, bag of tiny screws, one comically small hex key. Step 1 a cheerful stick person sorts parts. Step 2 two people struggle to align a wing. Step 3 one extra screw remains. Step 4 assembled dragon sneezes a tiny flame onto the instruction page. Step 5 dragon eats the hex key. Step 6 dragon has curled up on the sofa, crushing it, while owner calmly phones support. Tiny alternate wrong-way wing diagram crossed out. Bottom warning reads WARNING: DO NOT FEED AFTER ASSEMBLY. Precise readable diagrams, escalating visual comedy, clean generous gutters, portrait layout. Fictional fantasy assembly only, no realistic dangerous instructions. Do not use a real company logo.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-five-minute-fix-26",
+    "edition": "A2",
+    "image": "docs/anime-manga/five-minute-fix-26.png",
+    "sha256": "d42d647e37eb9a81bb50d6ac0ab970fc58f6195b62bdb0f4a5cdc685849b164c",
+    "author": "u/Ohsusannamarie",
+    "links": [
+      "https://www.reddit.com/r/ChatGPT/comments/1w0jh1w/i_started_asking_chatgpt_to_create_images_using/",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-anime-and-manga.md"
+    ],
+    "titles": {
+      "en": "The Five-Minute Fix",
+      "zh_hant": "五分鐘就修好",
+      "zh_hans": "五分钟就修好"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "一頁直向的風趣六格編輯漫畫，兩欄三列。標題：JUST A FIVE-MINUTE FIX。每格都出現同一名 30 歲的虛構成年開發者，戴圓眼鏡、穿芥末黃色連帽衛衣。第 1 格：他放鬆地坐在整齊的手提電腦前，一張小任務卡寫着 CHANGE BUTTON COLOR。第 2 格：他打開標有 CSS 的櫃門，成堆纏繞的電線一湧而出。第 3 格：他用放大鏡查看一隻小蟲，後方高聳着一隻標有 LEGACY 的恐龍。第 4 格：他戴上安全帽，拆掉整間房，招牌寫着 REBUILD EVERYTHING。第 5 格：午夜，他筋疲力竭，被十二部發亮的顯示器和便利貼包圍，一隻小貓睡在鍵盤上，字幕為 THREE DAYS LATER。第 6 格：他得意地坐在同一部手提電腦前，按鈕依然是原本一模一樣的藍色，小對話框寫着 IT WAS FINE BEFORE。以清晰生動的肢體喜劇和逐格誇張的細節背景呈現，在暖白紙上用俐落墨線和純色塊上色，短句準確易讀，不加格數。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "一页直向的风趣六格编辑漫画，两栏三列。标题：JUST A FIVE-MINUTE FIX。每格都出现同一名 30 岁的虚构成年开发者，戴圆眼镜、穿芥末黄色连帽卫衣。第 1 格：他放松地坐在整齐的手提电脑前，一张小任务卡写着 CHANGE BUTTON COLOR。第 2 格：他打开标有 CSS 的柜门，成堆缠绕的电线一涌而出。第 3 格：他用放大镜查看一只小虫，后方高耸着一只标有 LEGACY 的恐龙。第 4 格：他戴上安全帽，拆掉整间房，招牌写着 REBUILD EVERYTHING。第 5 格：午夜，他筋疲力竭，被十二部发亮的显示器和便利贴包围，一只小猫睡在键盘上，字幕为 THREE DAYS LATER。第 6 格：他得意地坐在同一部手提电脑前，按钮依然是原本一模一样的蓝色，小对话框写着 IT WAS FINE BEFORE。以清晰生动的肢体喜剧和逐格夸张的细节背景呈现，在暖白纸上用俐落墨线和纯色块上色，短句准确易读，不加格数。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "A witty six-panel editorial comic on one portrait page, two columns by three rows. Title: JUST A FIVE-MINUTE FIX. Same fictional adult developer, age 30, round glasses, mustard hoodie in every panel. Panel 1: relaxed at a tidy laptop, a tiny task card says CHANGE BUTTON COLOR. Panel 2: opens a cupboard labelled CSS, an avalanche of tangled wires falls out. Panel 3: inspects a small bug with a magnifier, behind it towers a dinosaur labelled LEGACY. Panel 4: now wearing a hard hat, demolishes the room, sign REBUILD EVERYTHING. Panel 5: midnight, exhausted, surrounded by twelve glowing monitors and sticky notes, tiny cat asleep on keyboard, caption THREE DAYS LATER. Panel 6: proud before the same laptop, button is exactly its original blue, small speech bubble IT WAS FINE BEFORE. Clear expressive physical comedy, detailed backgrounds that escalate, crisp ink and flat spot colours on warm white paper, readable exact short text, no extra panels.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-overthinking-departments-26",
+    "edition": "A2",
+    "image": "docs/infographics-field-guides/overthinking-departments-26.png",
+    "sha256": "c406dfb88a081b1988cf0c18bbf460d9f60d6b95b9641da6cec0cd31653b8605",
+    "author": "u/Ohsusannamarie",
+    "links": [
+      "https://www.reddit.com/r/ChatGPT/comments/1w0jh1w/i_started_asking_chatgpt_to_create_images_using/",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-infographics-and-field-guides.md"
+    ],
+    "titles": {
+      "en": "Inside the Overthinking Department",
+      "zh_hant": "過度思考部門內部",
+      "zh_hans": "过度思考部门内部"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "教育與資訊圖表",
+    "tags": [
+      "education-infographics",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "畫一幅精細的剖面插畫，把一個虛構的過度思考者的大腦描繪成混亂的六層辦公大樓。標題：INSIDE MY BRAIN。每間辦公室都有各自的小員工、機器、事件和清晰可讀的短招牌。頂層：IDEA DEPARTMENT 向隔壁辦公室發射紙飛機。FACT CHECKING 用剷車搬運引文文件夾。REPLAYING ONE AWKWARD MOMENT 有一間電影院，重播同一次握手。COFFEE POWER PLANT 是一台由倉鼠滾輪推動的特濃咖啡機。FIVE-MINUTE TASK 有建築工人把工程擴展至鄰近房間。SLEEP OFFICE 上鎖，員工在走廊打瞌睡。紅色的限期警報響起，一群吃餅乾的委員置之不理。用氣動輸送管、樓梯和輸送帶在部門之間畫出荒誕的連接。採用俐落的編輯風格鋼筆插畫，配上豐富的低飽和色彩、大量細小的視覺笑料和清晰易讀的大標題。直向構圖，全幅繪製成插畫，避免畫成只有空框的圖表。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "画一幅精细的剖面插画，把一个虚构的过度思考者的大脑描绘成混乱的六层办公大楼。标题：INSIDE MY BRAIN。每间办公室都有各自的小员工、机器、事件和清晰可读的短招牌。顶层：IDEA DEPARTMENT 向隔壁办公室发射纸飞机。FACT CHECKING 用铲车搬运引文文件夹。REPLAYING ONE AWKWARD MOMENT 有一间电影院，重播同一次握手。COFFEE POWER PLANT 是一台由仓鼠滚轮推动的特浓咖啡机。FIVE-MINUTE TASK 有建筑工人把工程扩展至邻近房间。SLEEP OFFICE 上锁，员工在走廊打瞌睡。红色的限期警报响起，一群吃饼干的委员置之不理。用气动输送管、楼梯和输送带在部门之间画出荒诞的连接。采用俐落的编辑风格钢笔插画，配上丰富的低饱和色彩、大量细小的视觉笑料和清晰易读的大标题。直向构图，全幅绘制成插画，避免画成只有空框的图表。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "An elaborate illustrated cutaway of a fictional overthinker’s brain shaped like a chaotic six-storey office building. Title: INSIDE MY BRAIN. Each room has its own tiny employees, machines, incident and readable short sign. Top: IDEA DEPARTMENT launches paper airplanes into neighbouring offices. FACT CHECKING uses forklifts to move citation folders. REPLAYING ONE AWKWARD MOMENT has a cinema showing the same handshake. COFFEE POWER PLANT is a hamster-wheel espresso engine. FIVE-MINUTE TASK has construction workers expanding into adjacent rooms. SLEEP OFFICE is locked while employees nap in the corridor. A red deadline alarm is ignored by a committee eating biscuits. Draw absurd connections between these departments with pneumatic tubes, stairs and conveyor belts. Crisp editorial pen illustration with rich muted colour, numerous tiny visual jokes, large legible headings, portrait composition, fully illustrated rather than a chart of empty boxes.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-engineer-inventory-26",
+    "edition": "A2",
+    "image": "docs/gaming/engineer-inventory-26.png",
+    "sha256": "49e3fb5ccd2102b8d5c294f92c363a352dd54e1f02e2a0865071ae96ea62e757",
+    "author": "@chachaai_jp",
+    "links": [
+      "https://x.com/chachaai_jp/status/2049066868502405257",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-gaming.md"
+    ],
+    "titles": {
+      "en": "Inside a Cyber Engineer’s Bag",
+      "zh_hant": "電馭工程師的背包",
+      "zh_hans": "电驭工程师的背包"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "使用角色參考表中虛構的 26 歲成年角色。製作一張介紹此角色背包內容的圖片。構圖要表達角色性格，設計如現代社交手機遊戲的物品欄畫面。保持得體，無露骨內容。使用英文物品標籤。呈現密集滿載的物品欄，各件物品外觀鮮明易辨，搭配簡短幽默的描述。直向 2:3。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "使用角色参考表中虚构的 26 岁成年角色。制作一张介绍此角色背包内容的图片。构图要表达角色性格，设计如现代社交手机游戏的物品栏画面。保持得体，无露骨内容。使用英文物品标签。呈现密集满载的物品栏，各件物品外观鲜明易辨，搭配简短幽默的描述。直向 2:3。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Use the fictional adult 26-year-old character in the reference sheet. このキャラのカバンの中身を紹介する画像を作成して。キャラの性格が伝わる構成、モダンなソシャゲのインベントリ画面のようなデザイン。 Keep this tasteful and non-explicit. Use English for item labels. Show a densely packed inventory with visually distinct items and short humorous descriptions. Portrait 2:3.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-engineer-share-life-26",
+    "edition": "A2",
+    "image": "docs/architecture-interior/engineer-share-life-26.png",
+    "sha256": "fd5b6f96018f2f7266809f4625da4e555c5e041a4f635ea729ed9a4331652ea7",
+    "author": "@_a5_s_",
+    "links": [
+      "https://x.com/_a5_s_/status/2118282185845174678",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-architecture-and-interior.md"
+    ],
+    "titles": {
+      "en": "The Cyber Engineer’s Home",
+      "zh_hant": "電馭工程師的家",
+      "zh_hans": "电驭工程师的家"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "建築與室內",
+    "tags": [
+      "architecture-interiors",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "使用參考圖中虛構的 26 歲電馭工程師 Ling Yuan。想像他與一位不露面的室友同住的家。以角色設定中記錄的職業、設備和新上海背景帶動空間佈局、材質、工具與日常雜物，避免只採用他的代表色。呈現成對的日用品，以及清楚分開的共用和私人空間。畫面中只出現 Ling Yuan，讓他偏離中心並保持較小比例，以便展現全房。他應換上新的休閒家居服、姿勢和表情，同時保留可辨識的臉孔、銀髮和眼鏡。捕捉他在家中做一件符合環境的日常活動，目光集中在手上的事情。從不露面的室友在房內的位置以廣角取景，家具比例和接觸關係須可信。採用高質素 3D 動畫的光影與材質。無字幕。畫面得體、無露骨內容，衣著完整。直向 3:4。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "使用参考图中虚构的 26 岁电驭工程师 Ling Yuan。想像他与一位不露面的室友同住的家。以角色设定中记录的职业、设备和新上海背景带动空间布局、材质、工具与日常杂物，避免只采用他的代表色。呈现成对的日用品，以及清楚分开的共用和私人空间。画面中只出现 Ling Yuan，让他偏离中心并保持较小比例，以便展现全房。他应换上新的休闲家居服、姿势和表情，同时保留可辨识的脸孔、银发和眼镜。捕捉他在家中做一件符合环境的日常活动，目光集中在手上的事情。从不露面的室友在房内的位置以广角取景，家具比例和接触关系须可信。采用高质素 3D 动画的光影与材质。无字幕。画面得体、无露骨内容，衣著完整。直向 3:4。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Use Ling Yuan, the fictional 26-year-old cyber engineer in the reference. Imagine the home he shares with an unseen roommate. Let his documented occupation, equipment and Neo-Shanghai setting drive the layout, materials, tools and lived-in clutter, rather than merely using his colors. Show paired everyday objects and distinct shared and personal spaces. Keep only Ling Yuan visible, off-center and small enough to reveal the whole room. Give him new relaxed indoor clothing, pose and expression, while retaining his recognizable face, silver hair and glasses. Catch him doing an ordinary activity suited to this home, looking at his work rather than the camera. View from the unseen roommate’s position inside the room, wide angle, believable furniture scale and contact. High-quality 3D animation lighting and materials. No captions. Tasteful, non-explicit, fully clothed. Portrait 3:4.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-failed-camera-roll-26",
+    "edition": "A2",
+    "image": "docs/photography/failed-camera-roll-26.png",
+    "sha256": "46c6a1dad6f4d558ccbadf7433b4cd8abd0e56f515d1f86f065212d405e42e4f",
+    "author": "@8co28",
+    "links": [
+      "https://x.com/8co28/status/2099257877231972428",
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-photography.md"
+    ],
+    "titles": {
+      "en": "A Character’s Failed Camera Roll",
+      "zh_hant": "角色的失敗相簿",
+      "zh_hans": "角色的失败相簿"
+    },
+    "model": "gpt-image-2.6-flare",
+    "category": "角色與動畫",
+    "tags": [
+      "characters-anime",
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "使用角色參考表中 26 歲的成年角色。呈現各種業餘拍攝的失敗照片，3x3，9:16。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "ja",
+          "derived_from": "ja",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "使用角色参考表中 26 岁的成年角色。呈现各种业余拍摄的失败照片，3x3，9:16。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "ja",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": false,
+        "is_primary": false,
+        "text": "Use the adult 26-year-old character in the reference sheet. Show an assortment of failed amateur snapshots, 3x3, 9:16.",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "ja",
+          "derived_from": "ja",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "ja",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Use the adult 26-year-old character in the reference sheet. 素人の失敗写真の数々、3x3、9:16。",
+        "provenance": {
+          "kind": "source",
+          "source_language": "ja",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  },
+  {
+    "slug": "sample-gpt-image-2-skill-gallery-llm-persona-atlas",
+    "edition": "A2",
+    "image": "docs/research-paper-figures/llm-persona-atlas.png",
+    "sha256": "20e33225300705cfd42a46ce3c63ef95ab0b14d00735f0660625a3d679760f06",
+    "author": "Wuyoscar",
+    "links": [
+      "https://github.com/wuyoscar/GPT-Image2-Skill/blob/a43ac26e6bd26bd58fafefa49e789321c68192f4/skills/gpt-image/references/gallery-research-paper-figures.md"
+    ],
+    "titles": {
+      "en": "LLM Persona Atlas",
+      "zh_hant": "LLM 人格圖鑑",
+      "zh_hans": "LLM 人格图鉴"
+    },
+    "model": "GPT Image 2 sample",
+    "category": "技術與研究圖解",
+    "tags": [
+      "full_catalog",
+      "gpt_image_2_skill",
+      "sample",
+      "sample-v2",
+      "technical-research"
+    ],
+    "prompts": [
+      {
+        "language": "zh_hant",
+        "is_original": false,
+        "is_primary": true,
+        "text": "為 EMNLP / ACL 論文製作一幅優質概念圖，橫向 16:9，高解像度，採用精緻的學術編輯風格。主題為「LLM Persona Atlas」。避免畫成普通流程圖。畫面應像頂尖 NLP / 智能代理論文精心設計的 Figure 1，簡約、講究、令人印象深刻，並具有鮮明的核心視覺比喻。\n\n採用暖米白紙張背景、細微紙紋、寬闊乾淨的留白、俐落如向量圖的線條、淡雅陰影，並節制地使用細緻漸變。使用低調、高級的色板，包括墨黑、暖灰、低飽和鈷藍、霧藍綠、柔和鼠尾草綠、淡琥珀、低飽和珊瑚色和石板藍。避免高飽和彩虹色、卡通風格、寫實攝影效果和普通圖庫插畫。\n\n構圖：左方「Utterance Stream」由細小半透明的語句片段組成，以弧形資料帶流入；中央「Persona Lens」是一個玻璃質感的六角柱稜鏡 / 智能代理透鏡，將語句資料帶折射成六股不同顏色的人格線束；右方「Six Persona Glyphs」是編排一致的 2x3 抽象符號化頭像畫廊，分別標示「Concise」、「Explainer」、「Cautious」、「Supportive」、「Creative」和「Analyst」。\n\n字體排版應精簡、清晰、俐落。加入小標題「LLM Persona Atlas」和副標題「from utterance style to model profile」。避免密集的方法標籤、大方框、假公式、假引文、亂碼、寫實人物、幼稚卡通頭像、厚重陰影和紫色漸變背景。",
+        "provenance": {
+          "kind": "translation",
+          "source_language": "en",
+          "derived_from": "en",
+          "method": "codex"
+        }
+      },
+      {
+        "language": "zh_hans",
+        "is_original": false,
+        "is_primary": false,
+        "text": "为 EMNLP / ACL 论文制作一幅优质概念图，横向 16:9，高解像度，采用精致的学术编辑风格。主题为「LLM Persona Atlas」。避免画成普通流程图。画面应像顶尖 NLP / 智能代理论文精心设计的 Figure 1，简约、讲究、令人印象深刻，并具有鲜明的核心视觉比喻。\n\n采用暖米白纸张背景、细微纸纹、宽阔干净的留白、俐落如向量图的线条、淡雅阴影，并节制地使用细致渐变。使用低调、高级的色板，包括墨黑、暖灰、低饱和钴蓝、雾蓝绿、柔和鼠尾草绿、淡琥珀、低饱和珊瑚色和石板蓝。避免高饱和彩虹色、卡通风格、写实摄影效果和普通图库插画。\n\n构图：左方「Utterance Stream」由细小半透明的语句片段组成，以弧形资料带流入；中央「Persona Lens」是一个玻璃质感的六角柱棱镜 / 智能代理透镜，将语句资料带折射成六股不同颜色的人格线束；右方「Six Persona Glyphs」是编排一致的 2x3 抽象符号化头像画廊，分别标示「Concise」、「Explainer」、「Cautious」、「Supportive」、「Creative」和「Analyst」。\n\n字体排版应精简、清晰、俐落。加入小标题「LLM Persona Atlas」和副标题「from utterance style to model profile」。避免密集的方法标签、大方框、假公式、假引文、乱码、写实人物、幼稚卡通头像、厚重阴影和紫色渐变背景。",
+        "provenance": {
+          "kind": "conversion",
+          "source_language": "en",
+          "derived_from": "zh_hant",
+          "method": "opencc-t2s"
+        }
+      },
+      {
+        "language": "en",
+        "is_original": true,
+        "is_primary": false,
+        "text": "Create a premium conceptual figure for an EMNLP / ACL paper, landscape 16:9, high-resolution, polished editorial-academic style. Theme: \"LLM Persona Atlas\". This should not look like a generic pipeline diagram. It should look like a beautifully designed Figure 1 from a top NLP / agent paper: minimal, refined, memorable, with a strong central visual metaphor.\n\nUse a warm off-white paper background, subtle grain, large clean margins, crisp vector-like linework, delicate shadows, and fine gradients used sparingly. Use an understated, high-end color palette: ink black, warm gray, muted cobalt, dusty teal, soft sage, pale amber, muted coral, slate blue. No saturated rainbow colors, no cartoon style, no photorealism, no generic stock illustration.\n\nComposition: left \"Utterance Stream\" with small translucent speech fragments flowing in as curved data ribbons; center \"Persona Lens\" as a glass-like hexagonal prism / agent lens that refracts utterance ribbons into six colored persona strands; right \"Six Persona Glyphs\" as a coherent 2x3 gallery of abstract symbolic avatars labeled \"Concise\", \"Explainer\", \"Cautious\", \"Supportive\", \"Creative\", and \"Analyst\".\n\nKeep typography sparse, crisp, and clean. Add a small title \"LLM Persona Atlas\" and subtitle \"from utterance style to model profile\". Avoid dense method labels, big boxes, fake equations, fake citations, garbled text, photoreal humans, childish cartoon avatars, heavy shadows, and purple gradient backgrounds.",
+        "provenance": {
+          "kind": "source",
+          "source_language": "en",
+          "derived_from": null,
+          "method": null
+        }
+      }
+    ]
+  }
+]

@@ -1,6 +1,6 @@
 # Upgrading from v0.12.0
 
-See [v0.12.0](v0.12.0.md) for the current stable release. [v0.13.0 · The Studio Update](v0.13.0.md) is in development.
+See [v0.13.0](v0.13.0.md) for the current stable release. The steps below apply to upgrades from [v0.12.0](v0.12.0.md).
 
 [繁體中文](v0.13.0_zh-TW.md) · [简体中文](v0.13.0_zh-CN.md) · [Changelog](../../CHANGELOG.md) · [Illustrated guide](../GUIDE.md)
 
@@ -14,7 +14,7 @@ Migration 013 lets the app recognize a retried save or upload. It also changes w
 
 ## The first update on the host
 
-Once a new stable version is available, follow the [steps for your installation](../INSTALLATION.md#update-from-the-app).
+Follow the [steps for your installation](../INSTALLATION.md#update-from-the-app).
 
 - **Native Windows** with the command on PATH and an ASCII-only installation path. Run the PowerShell command shown in Config, then `image-prompt-library start`.
 - **Native Windows** with a non-ASCII path, a command off PATH or a [stale record](../INSTALLATION.md#windows-reports-a-stale-record-while-the-app-is-open). Use the [updated installer](../INSTALLATION.md#keep-a-windows-installation-off-path) with the same installation folder and `-SkipPath`.
