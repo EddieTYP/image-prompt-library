@@ -553,22 +553,54 @@ def test_windows_runtime_setup_is_local_and_never_installs_python():
     assert "Start-Process" not in script
 
 
-def test_windows_runtime_setup_forwards_checked_argument_arrays():
+def runtime_setup_function() -> str:
     setup_runtime = powershell_literal(ROOT / "scripts" / "setup-runtime.ps1")
-    python = powershell_literal(Path(sys.executable))
-    result = run_powershell(
-        f"""
+    return f"""
 $source = [IO.File]::ReadAllText({setup_runtime})
 $functionStart = $source.IndexOf('function Invoke-PythonChecked')
 $entryPoint = $source.IndexOf('$AppRoot = [IO.Path]::GetFullPath')
 if ($functionStart -lt 0 -or $entryPoint -lt 0) {{ throw 'Runtime setup function was not found.' }}
 Invoke-Expression $source.Substring($functionStart, $entryPoint - $functionStart)
+"""
+
+
+def test_windows_runtime_setup_forwards_checked_argument_arrays():
+    python = powershell_literal(Path(sys.executable))
+    result = run_powershell(
+        f"""
+{runtime_setup_function()}
 Invoke-PythonChecked -Exe {python} -Arguments @('-c', 'import json,sys; print(json.dumps(sys.argv[1:]))', 'alpha', 'beta gamma') -FailureMessage 'forwarding failed'
 """
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout.strip()) == ["alpha", "beta gamma"]
+
+
+def test_windows_runtime_setup_handles_unicode_output_and_restores_encoding():
+    python = powershell_literal(Path(sys.executable))
+    result = run_powershell(
+        f"""
+$ErrorActionPreference = 'Stop'
+{runtime_setup_function()}
+$env:PYTHONUTF8 = '0'
+$env:PYTHONIOENCODING = 'cp1252:strict'
+Invoke-PythonChecked -Exe {python} -Arguments @('-c', 'print(chr(0x5716) + chr(0x5eab))') -FailureMessage 'Unicode output failed'
+if ($env:PYTHONIOENCODING -ne 'cp1252:strict') {{ throw 'Encoding changed after success' }}
+$env:PYTHONIOENCODING = $null
+try {{
+    Invoke-PythonChecked -Exe {python} -Arguments @('-c', 'raise SystemExit(7)') -FailureMessage 'Expected error'
+    throw 'Python failure was ignored'
+}} catch {{
+    if ($_.Exception.Message -ne 'Expected error') {{ throw }}
+}}
+if (Test-Path Env:PYTHONIOENCODING) {{ throw 'Encoding leaked after failure' }}
+Write-Output 'restored'
+"""
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip().endswith("restored")
 
 
 def test_windows_runtime_setup_probes_from_extracted_app_root(tmp_path: Path):

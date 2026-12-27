@@ -58,8 +58,15 @@ function Find-SupportedPython {
 
 function Invoke-PythonChecked {
     param([string]$Exe, [string[]]$Arguments, [string]$FailureMessage)
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) { throw $FailureMessage }
+    # pip prints the installation path even when redirected to a legacy code page.
+    $previousEncoding = $env:PYTHONIOENCODING
+    try {
+        $env:PYTHONIOENCODING = "utf-8"
+        & $Exe @Arguments
+        if ($LASTEXITCODE -ne 0) { throw $FailureMessage }
+    } finally {
+        $env:PYTHONIOENCODING = $previousEncoding
+    }
 }
 
 $AppRoot = [IO.Path]::GetFullPath($AppRoot)
