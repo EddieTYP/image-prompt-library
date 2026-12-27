@@ -47,7 +47,7 @@ If you have a running local server, also run:
 
 Update [the changelog](CHANGELOG.md) and the links in all three READMEs. For a curated GitHub release, follow [the v0.13.0 example](docs/releases/v0.13.0.md). Start the heading with the exact tag. Keep preview status above `<!-- release-notes -->` and put the publishable copy below it. Use simple inline Markdown links and images with descriptive alt text.
 
-The release workflow pins relative links and images to the verified source commit. It compares the draft and published title and body with the reviewed text. A missing or empty v0.13.0 body stops the release. Other tags without a marked page keep GitHub's generated notes.
+The release workflow pins relative links and images to the verified source commit. It compares the draft and published title and body with the reviewed text. Both v0.13.0 and v0.13.1 require reviewed notes. Other tags without a marked page keep GitHub's generated notes.
 
 ### Verify the candidate
 

@@ -57,6 +57,7 @@ REQUIRED_STORAGE_ROOTS = (
 )
 
 _INTERNAL_ACCEPT_CLAIM_TOKEN_RE = re.compile(r"accept_[0-9a-f]{16}")
+_LAYOUT_HEADER = re.compile(r'(?<!\\)"header"(?=\s*:\s*\{)')
 
 # Limits are intentionally conservative enough to avoid archive bombs while
 # allowing normal personal libraries.  Tests and packaged callers may inspect
@@ -521,6 +522,48 @@ def _validate_database(
             conn.close()
 
 
+def _has_auth_line(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_has_auth_line(key) or _has_auth_line(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_has_auth_line(item) for item in value)
+    return isinstance(value, str) and bool(re.search(r"(?:^|[\r\n])\s*(?:Basic|Bearer)\s+", value, re.I))
+
+
+def _prompt_for_archive_check(prompt: Any) -> Any:
+    """Disambiguate a legacy poster heading without altering the archived prompt."""
+    if not isinstance(prompt, str) or '"header"' not in prompt or not prompt.lstrip().startswith("{"):
+        return prompt
+    try:
+        design = json.loads(prompt, object_pairs_hook=_json_no_duplicate_pairs)
+        if not isinstance(design, dict) or not isinstance(design.get("layout"), dict) or not design["layout"]:
+            return prompt
+        if not all(isinstance(design.get(key), str) and design[key].strip() for key in ("type", "style")):
+            return prompt
+        heading = design.pop("header", None)
+        if not isinstance(heading, dict):
+            return prompt
+        if heading.keys() == {"title", "subtitles"}:
+            if not isinstance(heading["subtitles"], list) or not heading["subtitles"]:
+                return prompt
+            lines = [heading["title"], *heading["subtitles"]]
+        elif heading.keys() in ({"title", "subtitle"}, {"main_title", "english_title", "subtitle"}):
+            lines = list(heading.values())
+        else:
+            return prompt
+        if any(not isinstance(line, str) or not line.strip() or "\r" in line or "\n" in line for line in lines):
+            return prompt
+        # Check decoded values too: JSON escapes can hide an assignment in the raw text.
+        decoded = {"design": design, "heading": heading}
+        if _has_auth_line(decoded) or sanitize_generation_parameters(decoded) != decoded:
+            return prompt
+        # The caller still scans the original spelling of every other key and value.
+        inspected, count = _LAYOUT_HEADER.subn('"heading"', prompt)
+        return inspected if count == 1 else prompt
+    except (ValueError, RecursionError):
+        return prompt
+
+
 def _validate_no_stored_credentials(conn: sqlite3.Connection) -> None:
     """Reject archives that would copy credential-shaped legacy JSON."""
 
@@ -534,14 +577,16 @@ def _validate_no_stored_credentials(conn: sqlite3.Connection) -> None:
             continue
         for row in conn.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL AND {column} != ''"):
             try:
-                payload = json.loads(row[0])
-            except (TypeError, ValueError) as exc:
+                payload = json.loads(row[0], object_pairs_hook=_json_no_duplicate_pairs)
+            except (TypeError, ValueError, RecursionError) as exc:
                 raise _error(f"Library database contains invalid JSON in {table}.{column}") from exc
             if not isinstance(payload, dict):
                 raise _error(f"Library database contains invalid JSON in {table}.{column}")
             inspected_payload = payload
             if table == "generation_jobs" and column == "metadata":
                 inspected_payload = dict(payload)
+                if "effective_prompt" in inspected_payload:
+                    inspected_payload["effective_prompt"] = _prompt_for_archive_check(payload["effective_prompt"])
                 claim = inspected_payload.get("_generation_accept_claim")
                 if isinstance(claim, dict):
                     valid_internal_claim = (
@@ -554,13 +599,13 @@ def _validate_no_stored_credentials(conn: sqlite3.Connection) -> None:
                     if not valid_internal_claim:
                         raise _error(
                             "Library database contains an invalid internal generation acceptance claim; "
-                            "remove the affected generation record before creating a backup"
+                            "review the affected generation record before creating a backup"
                         )
                     inspected_payload["_generation_accept_claim"] = {"mode": claim["mode"]}
             if sanitize_generation_parameters(inspected_payload) != inspected_payload:
                 raise _error(
                     f"Library database contains legacy credential-like data in {table}.{column}; "
-                    "remove the affected generation record before creating a backup"
+                    "review the affected field before creating a backup"
                 )
 
     generation_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(generation_jobs)")}
@@ -570,7 +615,7 @@ def _validate_no_stored_credentials(conn: sqlite3.Connection) -> None:
             if sanitize_generation_error(raw_error) != raw_error[:1000]:
                 raise _error(
                     "Library database contains a legacy credential-like generation error; "
-                    "remove the affected generation record before creating a backup"
+                    "review the affected generation error before creating a backup"
                 )
 
 
@@ -618,7 +663,7 @@ def _json_no_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise _error(f"Backup manifest contains a duplicate JSON key: {key}")
+            raise _error("Archive contains a duplicate JSON key")
         result[key] = value
     return result
 

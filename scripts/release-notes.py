@@ -17,8 +17,8 @@ def release_notes(version):
     text = source.read_text(encoding="utf-8") if source.is_file() else ""
     header, marker, body = text.partition(MARKER)
     if not marker:
-        if version == "v0.13.0":
-            raise ValueError("The v0.13.0 release requires its reviewed notes.")
+        if version in {"v0.13.0", "v0.13.1"}:
+            raise ValueError(f"The {version} release requires its reviewed notes.")
         return None  # Tags without an opted-in page use GitHub's generated notes.
     title = header.partition("\n")[0].removeprefix("# ").strip()
     if not title.startswith(version + " ") or not body.strip() or MARKER in body:

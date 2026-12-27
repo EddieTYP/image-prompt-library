@@ -26,6 +26,20 @@ The installer restarts a running host automatically. If the first launch fails a
 
 After this upgrade, start the app through the installed launcher to use **Update and restart** for later compatible releases. A phone connected over LAN or VPN can check the version. Start updates on the host itself. Source checkouts stay manual.
 
+### When a layout heading blocks an upgrade
+
+If an older version reports `legacy credential-like data in generation_jobs.metadata` while creating a backup, starting up or updating, a saved poster heading may have triggered the check. **Keep your generation history.** This message can also indicate a real credential. Never post your database or prompt text in an issue.
+
+The v0.13.0 in-app updater checks the backup before it can switch versions. If that check fails, or if v0.11.4 or v0.12.0 cannot create a pre-upgrade archive because of this error, follow these steps on the host.
+
+1. On the host, stop the app and any automatic restarts. For a managed macOS service, use `image-prompt-library service stop`. If you set a custom service label, append `--label <your-label>` to each service command. Confirm the app has stopped before copying files.
+2. Make a private copy of the **whole library** outside the installation and library folders. Include `db.sqlite`, any SQLite sidecar files and `import-staging`. Keep your earlier backups too.
+3. With v0.13.1 available, run `image-prompt-library update --version v0.13.1` from the same installation. On older Windows installations with a non-ASCII path or stale record, use the [updated installer](#keep-a-windows-installation-off-path) with the original installation folder. Append `-Version v0.13.1` to the PowerShell installer command for this fix.
+4. Start the app the same way as before. For a managed macOS service, use `image-prompt-library service start`. Check the version and library path and open a saved picture.
+5. Stop the app again to [create and verify a fresh backup](BACKUP_AND_RESTORE.md#supported-commands), then restart it.
+
+The fix recognizes title and subtitle fields in specific poster layouts, including bilingual titles and lists of subtitles. Other layouts can still trigger the check. If it stops again, keep the original library and the copy. Review the flagged field privately before retrying. Do not disable backup verification.
+
 ## Native Windows PowerShell (v0.8.0+)
 
 Native Windows support begins with v0.8.0.

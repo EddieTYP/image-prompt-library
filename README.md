@@ -21,6 +21,8 @@ Editing, private-library management, and generation are available only in a loca
 
 `v0.13.0` is the current stable release. [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [Previous release](docs/releases/v0.12.0.md)
 
+[v0.13.1 hotfix notes](docs/releases/v0.13.1.md) cover a backup check that can prevent older libraries from opening.
+
 **Already have a library?** [Make and verify a backup](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013) with your current version first. Opening it in v0.13.0 applies migration 013. If imports are unfinished, stop the app and keep a separate copy of the whole library, including `import-staging`. Rolling back the app leaves the database at its newer version.
 
 Install **Python 3.10+** first. Normal release installs do not require Node.js. You can [inspect the installer](docs/INSTALLATION.md) before running it.

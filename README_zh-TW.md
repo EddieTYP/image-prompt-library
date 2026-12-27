@@ -21,6 +21,8 @@
 
 `v0.13.0` 是目前穩定版本。[The Studio Update](docs/releases/v0.13.0_zh-TW.md) · [升級須知](docs/releases/unreleased.md) · [上一版](docs/releases/v0.12.0.md)
 
+若升級時卡在備份檢查，導致舊圖庫無法開啟，請參閱 [v0.13.1 修正說明](docs/releases/v0.13.1_zh-TW.md)。
+
 **已有圖庫？** 先用現有版本[備份並驗證](docs/BACKUP_AND_RESTORE.md#upgrading-to-migration-013)。v0.13.0 第一次開啟圖庫時會把資料庫升至 013。若有未完成的匯入，請先停止程式，另外複製整個圖庫，保留 `import-staging`。裝回舊版程式並不會還原資料庫。
 
 請先安裝 **Python 3.10+**。穩定版無須安裝 Node.js。如想查看安裝腳本再執行，請參閱[安裝指南](docs/INSTALLATION.md)。

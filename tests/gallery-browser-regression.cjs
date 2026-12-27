@@ -372,6 +372,14 @@ withLibrary(async ({ page, url, pageErrors }) => {
     const radius = el => parseFloat(getComputedStyle(el).borderTopRightRadius);
     const compact = innerWidth <= 730;
     const paper = body.dataset.skin === 'paper';
+    const gallery = grid.getBoundingClientRect();
+    if (innerWidth > 920) {
+      const masthead = document.querySelector('.gallery-masthead').getBoundingClientRect();
+      if (Math.abs(masthead.left - gallery.left) > 1 || Math.abs(masthead.right - gallery.right) > 1 ||
+          Math.abs(dock.getBoundingClientRect().right - gallery.right) > 1)
+        errors.push('gallery, masthead and dock do not align');
+      if (innerWidth >= 1920 && Math.abs(gallery.width - 1800) > 1) errors.push('wide gallery capped too early');
+    }
     if (radius(dock) !== (compact ? 9 : paper ? 6 : 8) || radius(dock.querySelector('.generate-fab')) !== (compact ? 5 : 4))
       errors.push('unexpected toolbar or Generate corners');
     const label = el => typeof el.className === 'string' && el.className || el.tagName;
@@ -387,7 +395,7 @@ withLibrary(async ({ page, url, pageErrors }) => {
           errors.push(label(el) + '/' + label(next));
       }
     }
-    return { errors, rects: [...controls, ...pick('[data-card-id]')].map(rect) };
+    return { errors, rects: [grid, ...controls, ...pick('[data-card-id]')].map(rect) };
   };
   const pickSkin = async skin => {
     await press('t');
@@ -396,10 +404,11 @@ withLibrary(async ({ page, url, pageErrors }) => {
     await page.waitForFunction(expected => document.documentElement.dataset.skin === expected, skin);
   };
   const daylight = new Map();
+  const desktopWidth = new Map();
   for (const skin of ['paper', 'daylight', 'darkroom']) {
     await pickSkin(skin);
     await checkDisplayColors(page, skin);
-    for (const width of [320, 375, 390, 430, 730, 731, 768, 920, 921, 1070, 1440]) {
+    for (const width of [320, 375, 390, 430, 730, 731, 768, 920, 921, 1070, 1280, 1440, 1920, 2048, 2560]) {
       await page.setViewportSize({ width, height: width > 730 ? 910 : 780 });
       let measurement = await page.evaluate(measure);
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -409,6 +418,11 @@ withLibrary(async ({ page, url, pageErrors }) => {
         measurement = next;
       }
       assert.deepEqual(measurement.errors, [], skin + ' at ' + width + 'px');
+      if (width > 920) {
+        const gridWidth = measurement.rects[0][2];
+        if (skin === 'paper') desktopWidth.set(width, gridWidth);
+        else assert.equal(gridWidth, desktopWidth.get(width), 'same gallery width at ' + width + 'px');
+      }
       if (skin === 'daylight') daylight.set(width, measurement.rects);
       if (skin === 'darkroom') assert.deepEqual(measurement.rects, daylight.get(width), 'shared geometry at ' + width + 'px');
     }
@@ -726,7 +740,6 @@ withLibrary(async ({ page, url, pageErrors }) => {
   await checkDisplayAtDepth(page, 390, 844);
   console.log('Deep Library navigation, live reflow, focus and reset passed.');
 
-  // Paper and Darkroom have different content widths at this breakpoint.
   // Library layout controls must not rearrange the Explore results.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => window.scrollTo(0, 0));

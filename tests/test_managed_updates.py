@@ -216,6 +216,88 @@ def test_first_boot_backs_up_legacy_schema_once_outside_installation(installed, 
     assert not (prefix / "backups").exists()
 
 
+def _legacy_poster(**changes):
+    return json.dumps({
+        "type": "poster", "style": "print", "layout": {"columns": 2},
+        "header": {"title": "Window seats", "subtitle": "港島電車"},
+        **changes,
+    }, ensure_ascii=False, indent=2)
+
+
+def _seed_legacy_job(library, monkeypatch, metadata):
+    create_older_library(library, monkeypatch)
+    with closing(db.connect(library)) as conn, conn:
+        conn.execute(
+            "INSERT INTO generation_jobs(id, prompt_text, metadata, created_at, updated_at) "
+            "VALUES ('poster', 'Tram poster', ?, '2026-01-01', '2026-01-01')", (metadata,),
+        )
+    assert schema(library) == db.MIGRATIONS[:-1]
+
+
+@pytest.mark.parametrize("heading", [
+    {"title": "Window seats", "subtitle": "港島電車"},
+    {"main_title": "電車", "english_title": "Tram", "subtitle": "Window seats"},
+    {"title": "Tram", "subtitles": ["Window seats", "上層前座"]},
+])
+def test_legacy_layout_header_survives_first_boot_backup_and_restore(installed, monkeypatch, tmp_path, heading):
+    prefix, library, root = installed
+    poster = _legacy_poster(header=heading, palette=["sand", "blue"], footer="Transport")
+    original = json.dumps({"effective_prompt": poster, "token_count": 17}, ensure_ascii=False)
+    _seed_legacy_job(library, monkeypatch, original)
+    (library / "originals/poster.bin").write_bytes(b"original artwork")
+
+    upgrade.initialize_library(library, root)
+    upgrade.initialize_library(library, root)
+    archive, = prefix.with_name(prefix.name + ".backups").glob("*.tar.gz")
+    assert verify_backup(archive)["migrations"] == db.MIGRATIONS[:-1]
+    restored = installer.restore_library(archive, tmp_path / "restored", confirm=True)
+    for path in (library, restored):
+        assert schema(path) == db.MIGRATIONS
+        assert (path / "originals/poster.bin").read_bytes() == b"original artwork"
+        with closing(db.connect(path)) as conn:
+            row, = conn.execute("SELECT id, prompt_text, metadata FROM generation_jobs")
+            assert tuple(row) == ("poster", "Tram poster", original)
+
+
+@pytest.mark.parametrize("metadata", [
+    {"effective_prompt": _legacy_poster(type=None)},
+    {"effective_prompt": _legacy_poster(layout=False)},
+    {"effective_prompt": _legacy_poster(style=[])},
+    {"effective_prompt": _legacy_poster(layout={})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitle": "Basic Y2FuYXJ5"})},
+    {"effective_prompt": _legacy_poster(footer="Basic Y2FuYXJ5")},
+    {"effective_prompt": _legacy_poster(layout={"rows": [{"label": "Text\n bEaReR canary"}]})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitle": "   "})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitles": []})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitles": ["Text", {"value": "Text"}]})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitles": ["Text", "Basic Y2FuYXJ5"]})},
+    {"effective_prompt": _legacy_poster(header={"main_title": "Text", "english_title": "x\r\ny", "subtitle": "Text"})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitle": "Text", "token": "canary"})},
+    {"effective_prompt": _legacy_poster(header={"title": {"value": "secret"}, "subtitle": "Text"})},
+    {"effective_prompt": _legacy_poster(header={"title": "Title", "subtitle": "Authorization: canary"})},
+    {"effective_prompt": _legacy_poster().replace("Window seats", r"\u0061pi_key=credential-canary")},
+    {"effective_prompt": _legacy_poster(style="design").replace('"design"', r'"api_key=\n"')},
+    {"effective_prompt": _legacy_poster().replace('"title":', '"title": "credential-canary", "title":')},
+    {"effective_prompt": _legacy_poster(layout={"header": {"title": "Title", "subtitle": "Text"}})},
+    {"effective_prompt": _legacy_poster(), "api_key": "credential-canary"},
+    {"effective_prompt": _legacy_poster(headers={"Authorization": "credential-canary"})},
+    {"effective_prompt": '{"header":{"title":"Title","subtitle":"Text"}}'},
+    {"note": _legacy_poster()},
+    '{"effective_prompt":"api_key=credential-canary","effective_prompt":"safe"}',
+])
+def test_legacy_layout_exception_fails_closed_before_migration(installed, monkeypatch, metadata):
+    prefix, library, root = installed
+    raw = metadata if isinstance(metadata, str) else json.dumps(metadata)
+    _seed_legacy_job(library, monkeypatch, raw)
+    with pytest.raises(LibraryArchiveError, match=r"generation_jobs\.metadata") as caught:
+        upgrade.initialize_library(library, root)
+    assert "credential-canary" not in str(caught.value)
+    assert schema(library) == db.MIGRATIONS[:-1]
+    assert not list(prefix.with_name(prefix.name + ".backups").glob("*.tar.gz"))
+    with closing(db.connect(library)) as conn:
+        assert conn.execute("SELECT metadata FROM generation_jobs").fetchone()[0] == raw
+
+
 def test_legacy_first_import_cannot_bypass_verified_migration(installed, monkeypatch):
     prefix, library, root = installed
     create_older_library(library, monkeypatch)

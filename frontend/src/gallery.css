@@ -106,9 +106,7 @@
 :root[data-layout="paper"] {
   --font-ui: "Instrument Sans", var(--gallery-cjk);
   --gallery-heading: var(--gallery-serif);
-  --gallery-gutter: clamp(32px, 5vw, 76px);
   --dock-radius: 6px;
-  --gallery-width: 1100px;
   --gallery-title: 27px;
   --gallery-height: 112px;
   --gallery-radius: 3px;

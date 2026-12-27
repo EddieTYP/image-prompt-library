@@ -2,6 +2,14 @@
 
 [Latest stable release](https://github.com/EddieTYP/image-prompt-library/releases/latest) · [All releases on GitHub](https://github.com/EddieTYP/image-prompt-library/releases)
 
+## v0.13.1 · Library Upgrade Hotfix
+
+[Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)
+
+A title and subtitle in a saved poster prompt could stop the backup that runs before an upgrade. The app now recognizes that layout and preserves the original prompt. [Recover a library that won't open](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade).
+
+Paper now uses the same desktop gallery width as Daylight and Darkroom, up to 1,800 pixels. Its centered masthead and mobile layout stay in place.
+
 ## v0.13.0 · The Studio Update
 
 **[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.0)** · [Illustrated release notes](docs/releases/v0.13.0.md) · [繁體中文](docs/releases/v0.13.0_zh-TW.md) · [简体中文](docs/releases/v0.13.0_zh-CN.md)

@@ -167,8 +167,7 @@ function DisplayDialog({ items, change, onClose, temporary }: {
   }, []);
   useLayoutEffect(() => {
     if (!position) return;
-    // Paper changes the available width, so the grid can resize a second
-    // time after React has committed the chosen display settings.
+    // Row heights and the dialog can settle after the display change commits.
     const dialog = ref.current!;
     const align = () => {
       if (dialog.open) restorePosition(position, dialog.getBoundingClientRect());

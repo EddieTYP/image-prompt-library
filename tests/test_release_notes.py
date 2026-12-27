@@ -85,14 +85,31 @@ def test_unknown_tags_keep_github_notes_and_do_not_borrow_the_candidate(tmp_path
         assert not output.exists()
 
 
-def test_candidate_cannot_fall_back_to_generated_notes(tmp_path):
+@pytest.mark.parametrize("version", [VERSION, "v0.13.1"])
+def test_candidate_cannot_fall_back_to_generated_notes(tmp_path, version):
     output = tmp_path / "body.md"
-    notes(tmp_path, "--output", output, ok=False)
+    notes(tmp_path, "--output", output, version=version, ok=False)
     pages = tmp_path / "docs/releases"
     pages.mkdir(parents=True)
-    (pages / f"{VERSION}.md").write_text(f"# {VERSION} preview\n", encoding="utf-8")
-    notes(tmp_path, "--output", output, ok=False)
+    (pages / f"{version}.md").write_text(f"# {version} preview\n", encoding="utf-8")
+    notes(tmp_path, "--output", output, version=version, ok=False)
     assert not output.exists()
+
+
+def test_hotfix_links_recovery_and_translations_to_the_verified_commit(tmp_path):
+    output = tmp_path / "body.md"
+    version = "v0.13.1"
+    fields = dict(line.split("=", 1) for line in notes(ROOT, "--output", output, version=version).splitlines())
+    assert fields["title"] == f"{version} · Library Upgrade Hotfix"
+    body = output.read_text(encoding="utf-8")
+    blob = f"https://github.com/someone/library/blob/{SHA}/"
+    assert blob + "docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade" in body
+    for suffix in ("", "_zh-TW", "_zh-CN"):
+        name = f"docs/releases/{version}{suffix}.md"
+        if suffix:
+            assert blob + name in body
+        assert f"({name})" in (ROOT / f"README{suffix}.md").read_text(encoding="utf-8")
+        assert f"({name})" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("target", ["", "[Broken](missing.md)", "![Private](../../../outside.jpg)", "[Local](file:///tmp/x)"])
