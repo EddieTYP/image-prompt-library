@@ -113,7 +113,7 @@ function Invoke-IsolatedPowerShell {
     $wrapper = @'
 [CmdletBinding()]
 param([string]$Target, [string]$ArgumentsPath)
-$childArguments = @((Get-Content -LiteralPath $ArgumentsPath -Raw | ConvertFrom-Json))
+$childArguments = @((Get-Content -LiteralPath $ArgumentsPath -Encoding UTF8 -Raw | ConvertFrom-Json))
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Target @childArguments
 exit $LASTEXITCODE
 '@

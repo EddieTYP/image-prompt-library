@@ -178,6 +178,9 @@ def test_native_windows_smoke_preserves_switch_like_argument_arrays(tmp_path: Pa
     child = percent_dir / "echo-arguments.ps1"
     child.write_text(
         "param([Parameter(ValueFromRemainingArguments=$true)][string[]]$CommandArgs)\n"
+        # Compare the prefix before console redirection can replace Unicode characters.
+        "if ($CommandArgs[-1] -cne ('App Prefix ' + [char]0x5716 + [char]0x5eab)) { exit 8 }\n"
+        "$CommandArgs[-1] = 'prefix verified'\n"
         "ConvertTo-Json -InputObject ([object[]]@($CommandArgs)) -Compress\n",
         encoding="ascii",
     )
@@ -191,7 +194,8 @@ $repoRoot = {powershell_literal(ROOT)}
 $workRoot = {powershell_literal(percent_dir / 'capture-root')}
 New-Item -ItemType Directory -Path $workRoot | Out-Null
 Invoke-Expression $source.Substring($functionStart, $functionEnd - $functionStart)
-$result = Invoke-IsolatedPowerShell -ScriptPath {powershell_literal(child)} -Arguments @('update', '--version', 'v2.0.0', '-ReleaseBaseUrl', 'release with spaces')
+$prefix = 'App Prefix ' + [char]0x5716 + [char]0x5eab
+$result = Invoke-IsolatedPowerShell -ScriptPath {powershell_literal(child)} -Arguments @('update', '--version', 'v2.0.0', '-ReleaseBaseUrl', 'release with spaces', '-Prefix', $prefix)
 $result | ConvertTo-Json -Compress
 """
 
@@ -206,6 +210,8 @@ $result | ConvertTo-Json -Compress
         "v2.0.0",
         "-ReleaseBaseUrl",
         "release with spaces",
+        "-Prefix",
+        "prefix verified",
     ]
 
 
