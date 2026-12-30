@@ -134,10 +134,13 @@ node tests/onboarding-browser.cjs
 node tests/gallery-browser-regression.cjs
 node tests/studio-browser-regression.cjs
 node tests/generation-recovery-browser.cjs
+node tests/generation-batch-browser.cjs
 node tests/item-edit-browser-regression.cjs
 node tests/library-lifecycle-browser.cjs
 node tests/editor-browser-regression.cjs
+node tests/editor-precision.cjs
 node tests/openai-images-browser.cjs
+node tests/app-update-browser.cjs
 ```
 
 The OpenAI API regression uses a disposable local library and a recording HTTP stub. It checks confirmation, reference edits, local resizing, expired access, uncertain delivery, receipt recovery and the request limit for restored notes. It never needs a real API key.

@@ -85,7 +85,7 @@ def test_unknown_tags_keep_github_notes_and_do_not_borrow_the_candidate(tmp_path
         assert not output.exists()
 
 
-@pytest.mark.parametrize("version", [VERSION, "v0.13.1"])
+@pytest.mark.parametrize("version", [VERSION, "v0.13.1", "v0.14.0"])
 def test_candidate_cannot_fall_back_to_generated_notes(tmp_path, version):
     output = tmp_path / "body.md"
     notes(tmp_path, "--output", output, version=version, ok=False)
@@ -94,6 +94,35 @@ def test_candidate_cannot_fall_back_to_generated_notes(tmp_path, version):
     (pages / f"{version}.md").write_text(f"# {version} preview\n", encoding="utf-8")
     notes(tmp_path, "--output", output, version=version, ok=False)
     assert not output.exists()
+
+
+def test_batch_review_links_the_translations_and_guide_from_the_same_snapshot(tmp_path):
+    version = "v0.14.0"
+    output = tmp_path / "body.md"
+    fields = dict(line.split("=", 1) for line in notes(ROOT, "--output", output, version=version).splitlines())
+    assert fields["title"] == f"{version} · Batch Review"
+    body = output.read_text(encoding="utf-8")
+    blob = f"https://github.com/someone/library/blob/{SHA}/"
+    assert blob + "docs/GENERATION.md#review-a-batch" in body
+    assert "unreleased" not in body.lower()
+    for suffix in ("", "_zh-TW", "_zh-CN"):
+        name = f"docs/releases/{version}{suffix}.md"
+        if suffix:
+            assert blob + name in body
+        assert f"({name})" in (ROOT / f"README{suffix}.md").read_text(encoding="utf-8")
+        assert f"({name})" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        local = (ROOT / name).read_text(encoding="utf-8")
+        assert f"(../GUIDE{suffix}.md)" in local
+
+
+def test_pinned_batch_review_pages_remain_accurate_after_promotion():
+    # GitHub keeps linking to these exact files even after main moves on.
+    for suffix in ("", "_zh-TW", "_zh-CN"):
+        page = (ROOT / f"docs/releases/v0.14.0{suffix}.md").read_text(encoding="utf-8")
+        assert not any(label in page for label in ("Unreleased", "尚未發佈", "尚未发布"))
+        assert "/releases/latest)" in page
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## v0.14.0 · Batch Review" in changelog
 
 
 def test_hotfix_links_recovery_and_translations_to_the_verified_commit(tmp_path):

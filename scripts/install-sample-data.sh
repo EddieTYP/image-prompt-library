@@ -196,9 +196,9 @@ RESULT_JSON="$(cd "$REPO_ROOT" && "$PYTHON_BIN" -m backend.services.import_sampl
   --assets "$ASSET_DIR" \
   --library "$LIBRARY_PATH")"
 
-ITEMS="$($PYTHON_BIN -c 'import json,sys; print(json.load(sys.stdin)["item_count"])' <<<"$RESULT_JSON")"
-IMAGES="$($PYTHON_BIN -c 'import json,sys; print(json.load(sys.stdin)["image_count"])' <<<"$RESULT_JSON")"
-LOG="$($PYTHON_BIN -c 'import json,sys; print(json.load(sys.stdin).get("log", ""))' <<<"$RESULT_JSON")"
+ITEMS="$("$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["item_count"])' <<<"$RESULT_JSON")"
+IMAGES="$("$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["image_count"])' <<<"$RESULT_JSON")"
+LOG="$("$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin).get("log", ""))' <<<"$RESULT_JSON")"
 
 echo "Imported $ITEMS items and $IMAGES images into $LIBRARY_PATH"
 if [[ -n "$LOG" ]]; then

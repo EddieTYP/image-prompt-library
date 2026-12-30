@@ -143,10 +143,17 @@ export default function App() {
   const [generationSourceItem, setGenerationSourceItem] = useState<ItemDetail>();
   const [generationDraft, setGenerationDraft] = useState<GenerationDraftContext>();
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
-  const composerDraftRef = useRef<{ draft: GenerationComposerDraft; item?: ItemDetail; initialDraft?: GenerationDraftContext } | undefined>(undefined);
-  useUnsavedChanges(Boolean(composerDraftRef.current?.draft.dirty && (!standaloneGenerationOpen || focusedGenerationJobId)));
+  type Composer = { draft: GenerationComposerDraft; item?: ItemDetail; initialDraft?: GenerationDraftContext };
+  const composerDraftRef = useRef<Composer | undefined>(undefined);
+  // Only additional unsent drafts live here. A queue visit must not displace
+  // the launcher's unfinished prompt, even when both jobs have no source item.
+  const batchDrafts = useRef(new Map<string, Composer>());
+  const lastStandaloneReview = useRef<GenerationComposerDraft['returnTo']>(undefined);
+  useUnsavedChanges(batchDrafts.current.size > 0 || Boolean(composerDraftRef.current?.draft.dirty && (!standaloneGenerationOpen || focusedGenerationJobId)));
   const [restoredComposerDraft, setRestoredComposerDraft] = useState<GenerationComposerDraft>();
   const generationJobRequestRef = useRef(0);
+  const [generationVisit, setGenerationVisit] = useState(0);
+  useLayoutEffect(() => () => { generationJobRequestRef.current += 1; }, [detailId, imageEdit, editorOpen]);
   const editItemRequestRef = useRef(0);
   const [editingItemId, setEditingItemId] = useState<string>();
   const [appConfig, setAppConfig] = useState<AppConfig>();
@@ -574,13 +581,24 @@ export default function App() {
     setFocusedGenerationJobId(undefined);
     setGenerationSourceItem(undefined);
   };
-  const openGenerationJob = (job: GenerationJobRecord) => {
-    setRestoredComposerDraft(undefined);
-    setGenerationDraft(undefined);
+  const openGenerationJob = (job: Pick<GenerationJobRecord, 'id' | 'source_item_id' | 'generation_group_id'>, source?: ItemDetail) => {
+    const group = job.generation_group_id;
+    const primary = composerDraftRef.current;
+    const saved = primary?.draft.groupId === (group || undefined)
+      ? primary : group ? batchDrafts.current.get(group) : undefined;
+    const matching = saved?.item?.id === (job.source_item_id || undefined) ? saved : undefined;
+    setRestoredComposerDraft(matching?.draft);
+    setGenerationDraft(matching?.initialDraft);
     cancelPendingEdit();
     const requestId = generationJobRequestRef.current + 1;
     generationJobRequestRef.current = requestId;
     setFocusedGenerationJobId(job.id);
+    if (source && source.id === job.source_item_id) {
+      setGenerationSourceItem(source);
+      setGenerationQueueOpen(false);
+      setStandaloneGenerationOpen(true);
+      return;
+    }
     if (job.source_item_id) {
       api.item(job.source_item_id).then(item => {
         if (generationJobRequestRef.current !== requestId) return;
@@ -598,6 +616,25 @@ export default function App() {
     setDetailId(undefined);
     setGenerationQueueOpen(false);
     setStandaloneGenerationOpen(true);
+  };
+  const storedDrafts = [composerDraftRef.current, ...batchDrafts.current.values()];
+  const openImageHistory = async (item: ItemDetail, jobId: string, imageId: string | undefined, language: string) => {
+    // Another tab can retry a slot after we parked a draft. Resolve its
+    // actual group instead of matching a stale list of attempt IDs.
+    const request = ++generationJobRequestRef.current;
+    let job: GenerationJobRecord | undefined;
+    if (storedDrafts.some(entry => entry?.item?.id === item.id && entry.draft.groupId)) {
+      try {
+        job = await api.generationJob(jobId);
+      } catch {
+        if (request === generationJobRequestRef.current) setToast({ title: t('loadFailed'), tone: 'error' });
+        return;
+      }
+      if (request !== generationJobRequestRef.current) return;
+    }
+    setDetailReturnLanguage({ id: item.id, language: normalizePromptLanguage(language), imageId });
+    if (job?.id === jobId && job.source_item_id === item.id && job.generation_group_id) openGenerationJob(job, item);
+    else openGenerationFromDetail(item, undefined, jobId);
   };
   const closeItemDetail = () => {
     setDetailReturnLanguage(undefined);
@@ -735,9 +772,25 @@ export default function App() {
     previous: data.items[currentIndex - 1]?.id, next: data.items[currentIndex + 1]?.id,
   };
   const showManagementActions = !isDemoMode && view === 'cards';
-  const draftResultPaths = composerDraftRef.current?.draft.attachments.flatMap(
-    attachment => attachment.resultPath ? [attachment.resultPath] : [],
-  );
+  const protectedPaths = (except?: GenerationComposerDraft) => storedDrafts.flatMap(entry =>
+    entry && entry.draft !== except ? entry.draft.attachments.flatMap(a => a.resultPath ? [a.resultPath] : []) : []);
+  const draftResultPaths = protectedPaths();
+  const returnTo = !focusedGenerationJobId && (restoredComposerDraft?.returnTo
+    || (!generationSourceItem && !generationDraft && !restoredComposerDraft?.dirty ? lastStandaloneReview.current : undefined));
+  const saveComposer = (draft: GenerationComposerDraft) => {
+    const entry = { draft, item: generationSourceItem, initialDraft: generationDraft };
+    const primary = composerDraftRef.current;
+    const previous = restoredComposerDraft?.groupId;
+    if (previous && batchDrafts.current.get(previous)?.draft === restoredComposerDraft) {
+      batchDrafts.current.delete(previous);
+    }
+    if (primary?.draft.dirty && primary.draft !== restoredComposerDraft && draft.groupId) {
+      if (draft.dirty) batchDrafts.current.set(draft.groupId, entry);
+      return;
+    }
+    if (draft.groupId) batchDrafts.current.delete(draft.groupId);
+    composerDraftRef.current = entry;
+  };
   const drawerModalOpen = filtersOpen || configOpen || generationQueueOpen;
   const blockingModalOpen = !hasChosenUiLanguage || Boolean(detailId || editorOpen || imageEdit || standaloneGenerationOpen || batchActionDialog);
   const showFloatingActions = Boolean(hasChosenUiLanguage && !isDemoMode);
@@ -930,20 +983,25 @@ export default function App() {
         setDetailReturnLanguage({ id: item.id, language: normalizePromptLanguage(language), imageId: image.id });
         setImageEdit({ item, image });
       }}
-      onGenerate={openGenerationFromDetail} onGenerationHistory={(item, jobId, imageId, language) => {
-        setDetailReturnLanguage({ id: item.id, language: normalizePromptLanguage(language), imageId });
-        openGenerationFromDetail(item, undefined, jobId);
-      }}
+      onGenerate={openGenerationFromDetail} onGenerationHistory={openImageHistory}
       onEdit={(item) => { closeItemDetail(); setEditing(item); setEditorOpen(true); }} showMutations={!isDemoMode} showManagementActions={showManagementActions} canGenerate={!isDemoMode} />}
     {imageEdit && <ImageEditPanel item={imageEdit.item} image={imageEdit.image} language={uiLanguage} onClose={() => setImageEdit(undefined)} onHistory={() => { closeItemDetail(); setImageEdit(undefined); setGenerationQueueOpen(true); setGenerationQueueRefreshKey(key => key + 1); }} onSaved={saved} />}
     {toast && <div className={`toast copy-toast elegant-toast ${toast.tone}${toastClosing ? ' is-closing' : ''}`} role="status"><span className="toast-icon">{toast.tone === 'success' ? <Check size={16} /> : <XCircle size={16} />}</span><span className="toast-title">{toast.title}</span></div>}
     {editorOpen && <ItemEditorModal t={t} uiLanguage={uiLanguage} item={editing} initialImages={initialImages} clusters={localizedClusters} tags={tags} defaultAiProvider={defaultAiProvider} onClose={() => { setEditorOpen(false); setInitialImages(undefined); }} onSaved={saved} onDeleted={deleted} allowDelete={showManagementActions} />}
-    {standaloneGenerationOpen && <GenerationPanel item={generationSourceItem} initialDraft={generationDraft}
+    {standaloneGenerationOpen && <GenerationPanel key={generationVisit + ':' + (focusedGenerationJobId || 'compose')} item={generationSourceItem} initialDraft={generationDraft}
+      onBackToQueue={openGenerationQueue}
+      onBackToDraft={focusedGenerationJobId && composerDraftRef.current && !restoredComposerDraft ? openStandaloneGeneration : undefined}
       providerRefreshKey={providerRefreshKey}
       savedDraft={restoredComposerDraft}
-      parkedResultPaths={focusedGenerationJobId ? draftResultPaths : undefined}
+      parkedResultPaths={protectedPaths(restoredComposerDraft)}
+      onReviewExit={target => { if (!target.source_item_id) lastStandaloneReview.current = target; }}
+      returnTo={returnTo || undefined}
+      onReopen={job => {
+        setGenerationVisit(visit => visit + 1);
+        openGenerationJob(job, generationSourceItem);
+      }}
       hasParkedDraft={Boolean(focusedGenerationJobId && composerDraftRef.current?.draft.dirty)}
-      onSaveDraft={draft => { composerDraftRef.current = { draft, item: generationSourceItem, initialDraft: generationDraft }; }}
+      onSaveDraft={saveComposer}
       t={t} uiLanguage={uiLanguage} preferredLanguage={preferredLanguage} clusters={localizedClusters} tags={tags} defaultAiProvider={defaultAiProvider} promptVariablesEnabled={Boolean(appConfig?.features?.camelot?.percival)} initialJobId={focusedGenerationJobId} onClose={closeStandaloneGeneration} onOpenProviders={openProviders} onQueueChanged={() => setGenerationQueueRefreshKey(key => key + 1)} onAccepted={(item, message) => { saved(); setToast({ title: message || t('saveReference'), tone: 'success' }); if (item?.id) setDetailId(item.id); }} />}
     </div>
     </div>

@@ -207,7 +207,7 @@ def validate_api_request(payload: GenerationJobCreate) -> int:
         raise GenerationJobConflict("Check the selected image operation and its references")
     for image in images:
         if not isinstance(image, dict) or set(image) - {
-            "source", "name", "role", "image_id", "data_url", "source_item_id", "result_path",
+            "source", "name", "role", "image_id", "data_url", "source_item_id", "result_path", "draft_result_path",
         }:
             raise GenerationJobConflict("Invalid API image input")
         fields = [field for field in ("data_url", "image_id", "result_path") if image.get(field)]

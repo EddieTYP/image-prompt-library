@@ -708,6 +708,17 @@ test('work queue batch counts keep an omitted legacy ancestor when retry metadat
   assert.equal(counts.failed, 1);
 });
 
+test('a retry left outside a batch by the host stays standalone even with complete conflicting metadata', () => {
+  const slot = { generation_group_id: 'group', generation_group_size: 5, generation_group_index: 2 };
+  const original = { id: 'first', ...slot, provider: 'host', status: 'failed', metadata: { retried_by_generation_job_id: 'next' } };
+  const retry = { id: 'next', provider: 'host', status: 'succeeded',
+    metadata: { retry_of_generation_job_id: 'first', ...slot, retry_group_unverified: true } };
+  assert.deepEqual(groupGenerationQueueJobs([retry]), []);
+  assert.deepEqual(groupGenerationQueueJobs([retry, original])[0].jobs.map(job => job.id), ['first']);
+  const conflict = { ...retry, metadata: { ...retry.metadata, retry_group_unverified: false, generation_group_index: 1 } };
+  assert.deepEqual(groupGenerationQueueJobs([conflict, original])[0].jobs.map(job => job.id), ['first']);
+});
+
 test('work queue keeps malformed cross-group retry ancestors visible', () => {
   const jobs = [
     {
@@ -991,7 +1002,7 @@ test('Explore wiring preserves Library management, skin colors, and restrained m
   assert.match(generationPanel, /fullscreenTriggerRef\.current/);
   assert.match(generationPanel, /role="dialog" aria-modal="true" aria-label=\{t\('recentGenerations'\)\}/);
   assert.match(generationPanel, /className=\{`generation-history-scrim/);
-  assert.match(generationPanel, /className="generation-layout" inert=\{showHistoryDrawer\}/);
+  assert.match(generationPanel, /className="generation-layout" inert=\{showHistoryDrawer \|\| \(readingResult && !referencePicker\)\}/);
   assert.match(generationPanel, /className="generation-workspace-head" inert=\{showHistoryDrawer\}/);
   assert.match(itemCard, /if \(event\.key === 'Tab'\) \{[\s\S]*?setMoreOpen\(false\)/);
   assert.doesNotMatch(app, /const openProviders = \(\) => \{[^}]*setStandaloneGenerationOpen\(false\)/);
@@ -1041,14 +1052,15 @@ test('Explore wiring preserves Library management, skin colors, and restrained m
   assert.match(generationPanel, /filter\(nextProvider => nextProvider\.provider !== 'manual_upload' && nextProvider\.provider !== IMAGE_API\)/);
   assert.match(generationPanel, /\.catch\(\(\) => \{\s*if \(cancelled\) return;\s*setProviders/);
   assert.match(queueDrawer, /api\.generationSet\(group\.generationGroupId\)/);
-  assert.match(queueDrawer, /queueLoadOlder/);
+  assert.match(queueDrawer, /goToPage\(offset \+ QUEUE_PAGE_SIZE\)/);
+  assert.match(queueDrawer, /queue_view: repairsOnly \? 'repairs' : pendingOnly \? 'pending' : 'all'/);
   assert.doesNotMatch(queueDrawer, /\.slice\(0,\s*8\)/);
   assert.match(queueDrawer, /const refreshRequestRef = useRef\(0\)/);
   assert.match(queueDrawer, /if \(refreshRequestRef\.current !== requestId\) return;/);
   assert.match(queueDrawer, /const openSetRequestRef = useRef\(0\)/);
   assert.match(queueDrawer, /if \(openSetRequestRef\.current !== requestId\) return;/);
   assert.match(queueDrawer, /useEffect\(\(\) => \(\) => \{[\s\S]*?openSetRequestRef\.current \+= 1/);
-  assert.match(queueDrawer, /cancelGenerationJob\(job\.id\)[\s\S]*?await refresh\(\)/);
+  assert.match(queueDrawer, /cancelGenerationJob\(job\.id\)[\s\S]*?await refreshAfterMutation\.current\(\)/);
   assert.match(queueDrawer, /loading="lazy" decoding="async"/);
   assert.match(app, /const showFloatingActions = Boolean\(hasChosenUiLanguage/);
   assert.match(app, /const generationJobRequestRef = useRef\(0\)/);
@@ -1069,7 +1081,7 @@ test('Explore wiring preserves Library management, skin colors, and restrained m
   assert.match(editorModal, /const needsFirstResult = !item && !hasExistingResultImage/);
   assert.match(generationPanel, /const generationSetRequestRef = useRef\(0\)/);
   assert.match(generationPanel, /if \(generationSetRequestRef\.current !== requestId\) return undefined;/);
-  assert.match(generationPanel, /localizedGenerationSetProgressText\(activeGenerationSet, t\)/);
+  assert.match(generationPanel, /localizedGenerationSetProgressText\(currentSet, t\)/);
   assert.match(generationPanel, /if \(busy && !force\) return false;/);
   assert.doesNotMatch(generationPanel, /handleClose\(true\)/);
   assert.match(generationPanel, /handleReferenceSourceMenuKeyDown/);
@@ -1157,7 +1169,9 @@ test('batch review closure keeps save, provenance, references, and mobile action
   assert.match(generation, /generation-locked-record[\s\S]*?t\('providers'\)[\s\S]*?t\('queueModel'\)[\s\S]*?t\('originalItem'\)[\s\S]*?t\('batchPosition'\)/);
   assert.match(generation, /onAcceptedRef\.current\(undefined, t\('newVariantCreated'\)\)/);
   assert.match(generation, /t\('saveAndContinue'\)/);
-  assert.match(generation, /t\('continueReview'\)\.replace\('\$\{count\}'/);
+  assert.match(generation, /t\('reviewReturnImage'\)\.replace\('\{n\}', String\(index\)\) : t\('reviewResume'\)/);
+  assert.match(generation, /<header className="generation-workspace-head"[^>]*>\s*\{renderBatchReviewResume\(\)\}/);
+  assert.match(generation, /const nextJob = remembered \|\| generationReviewNext/);
   assert.match(generation, /const preservePausedReview = Boolean\(batchReviewSession && batchReviewPaused\)/);
   assert.match(generation, /reconcileGenerationReviewSession\(batchReviewSession, jobs\)/);
   assert.match(generation, /const invalidateGenerationRefreshRequests = \(\) => \{[\s\S]*?jobsRequestRef\.current \+= 1;[\s\S]*?generationSetRequestRef\.current \+= 1;/);
@@ -1166,7 +1180,7 @@ test('batch review closure keeps save, provenance, references, and mobile action
   assert.match(generation, /const fetchedJob = await api\.generationJob\(initialJobId\)/);
   assert.match(generation, /if \(options\.preserveActive\)[\s\S]*?preservedIds[\s\S]*?mergeGenerationJobs\(preservedJobs, nextJobs\)/);
   assert.match(generation, /const batchReviewCursorJobIdRef = useRef<string \| undefined>\(initialJobId\)/);
-  assert.match(generation, /const nextReady = generationReviewNext\(jobs, batchReviewSession, batchReviewCursorJobIdRef\.current\)/);
+  assert.match(generation, /const nextReady = generationReviewNext\(jobs, batchReviewSession, batchReviewCursorJobIdRef\.current, marked\)/);
   assert.match(generation, /const reviewSession = ensureBatchReviewSession\(job\);[\s\S]*?api\.cancelGenerationJob\(job\.id\)[\s\S]*?const resolvedSession = resolveGenerationReviewSlot\(reviewSession, updated, 'cancelled'\)[\s\S]*?advanceBatchReview\(updated, resolvedSession, nextJobs\)/);
   assert.match(generation, /const fetchedRetryJob = await api\.generationJob\(retryId\)/);
   assert.match(generation, /t\(language\.labelKey\)\.replace\(\/ prompt\$\/i, ''\)/);
@@ -1250,7 +1264,7 @@ test('redesign interaction guards keep overlays mutually exclusive and focus-saf
   assert.match(app, /const openGenerationFromDetail = useCallback\(\(item: ItemDetail, draft\?: GenerationDraftContext, jobId\?: string\) => \{[\s\S]*?setGenerationDraft\(draft\);[\s\S]*?setFocusedGenerationJobId\(jobId\);[\s\S]*?setGenerationSourceItem\(item\);[\s\S]*?setStandaloneGenerationOpen\(true\)/);
   assert.match(app, /const closeStandaloneGeneration = \(\) => \{[\s\S]*?setStandaloneGenerationOpen\(false\);[\s\S]*?setGenerationSourceItem\(undefined\);[\s\S]*?\};/);
   assert.match(app, /\{!standaloneGenerationOpen && !imageEdit && detailId && <ItemDetailModal key=\{detailId\}/);
-  assert.match(app, /\{standaloneGenerationOpen && <GenerationPanel item=\{generationSourceItem\}/);
+  assert.match(app, /\{standaloneGenerationOpen && <GenerationPanel key=\{generationVisit \+ ':' \+ \(focusedGenerationJobId \|\| 'compose'\)\} item=\{generationSourceItem\}/);
   assert.match(app, /className="app-content" inert=\{drawerModalOpen\}/);
   assert.match(filters, /const selectCluster = \(cluster: ClusterRecord\) => \{[\s\S]*closePanel\(\);[\s\S]*onSelect\(cluster\)/);
   assert.match(filters, /const clearSelection = \(\) => \{[\s\S]*closePanel\(\);[\s\S]*onClear\(\)/);

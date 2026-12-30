@@ -81,7 +81,18 @@ Open **Work queue** at the left end of the floating toolbar. The badge here coun
 
 These examples come from local resizes. To keep a generated image, open its result, choose **Save to library**, review the title and choose **Save**.
 
-An unsent draft stays in this tab. Copy anything you need before reloading or closing it.
+### Review a batch
+
+Choose **Multiple → Generate ×10** to try ten variations. Each image uses a separate request. Keep the host running while you browse.
+
+| To… | Choose… |
+| --- | --- |
+| Compare a draft with image 5 | **Edit prompt** → change the text → **Back to image 5** |
+| Set one image aside | **Mark to discard**. **Undo mark** takes you back to it. |
+| Discard several images | **Select images** → pick thumbnails → **Review selection**. Check the count before confirming. |
+| Tidy the queue without deleting anything | **Hide finished**. Use **Show finished** to see the history again. |
+
+**Discarding is permanent.** Marking an image leaves the file in place. Your unsent draft stays in this tab. Copy any text you need before reloading or closing it.
 
 ## Choose a provider
 

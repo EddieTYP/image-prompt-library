@@ -212,6 +212,13 @@ class GenerationJobSetCreate(BaseModel):
     job: GenerationJobCreate
     count: Literal[1, 3, 5, 10]
 
+class GenerationDiscardCheck(BaseModel):
+    result_path: str
+    result_sha256: Optional[str]
+    generation_group_id: Optional[str] = None
+    generation_group_index: Optional[int] = None
+
+
 class GenerationJobAcceptedDestination(BaseModel):
     id: str
     title: str
@@ -252,6 +259,7 @@ class GenerationJobSetRecord(BaseModel):
     accepted: int = 0
     discarded: int = 0
     cancelled: int = 0
+    cancelled_now: Optional[int] = None
     completed: int = 0
     remaining: int = 0
     jobs: List[GenerationJobRecord] = Field(default_factory=list)
@@ -292,6 +300,7 @@ class GenerationJobList(BaseModel):
     total: int
     limit: int
     offset: int
+    pending_cleanup_count: int = 0
     status_counts: GenerationJobStatusCounts = Field(default_factory=GenerationJobStatusCounts)
     generation_sets: List[GenerationJobSetRecord] = Field(default_factory=list)
     provider_queue_states: List[GenerationProviderQueueState] = Field(default_factory=list)

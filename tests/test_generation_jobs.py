@@ -2280,16 +2280,32 @@ def test_accept_as_new_retry_does_not_recreate_deleted_target(tmp_path):
     assert repo.items.list_items(limit=10).total == 0
 
 
-def test_accept_as_new_retry_does_not_reinterpret_accept_into_existing(tmp_path):
+@pytest.mark.parametrize("first_action", ["accept", "accept-into-item", "accept-as-new-item"])
+def test_completed_save_rejects_other_destinations_without_creating_a_copy(tmp_path, first_action):
     c = client(tmp_path)
     source_item = create_source_item(c)
     repo = GenerationJobRepository(tmp_path / "library")
     job = repo.create_job(GenerationJobCreate(source_item_id=source_item["id"], provider="manual_upload", prompt_text="existing target"))
     repo.stage_result(job.id, png_bytes("blue"), "generated.png")
-    repo.accept_result(job.id)
-    replay = c.post(f"/api/generation-jobs/{job.id}/accept-as-new-item")
-    assert replay.status_code == 409
-    assert repo.items.list_items(limit=10).total == 1
+    base = f"/api/generation-jobs/{job.id}/"
+    existing = {"item_id": source_item["id"]}
+    new = {"title": "Separate work"}
+    saved = c.post(base + first_action, json={
+        "accept": None, "accept-into-item": existing, "accept-as-new-item": new,
+    }[first_action])
+    assert saved.status_code == 200
+    as_new = first_action == "accept-as-new-item"
+    target = saved.json()["item"]["id"]
+    assert (target != source_item["id"]) == as_new
+    other_actions = [("accept", None), ("accept-into-item", existing)] if as_new else [("accept-as-new-item", new)]
+    for action, payload in other_actions:
+        conflict = c.post(base + action, json=payload)
+        assert conflict.status_code == 409
+        assert conflict.headers.get("X-Library-Conflict") == "generation-save-changed"
+    assert repo.items.list_items(limit=10).total == (2 if as_new else 1)
+    assert [image.id for image in repo.items.get_item(target).images] == [saved.json()["job"]["accepted_image_id"]]
+    if as_new:
+        assert repo.items.get_item(source_item["id"]).images == []
 
 
 def test_accept_as_new_replay_cannot_be_enabled_by_prompt_provenance(tmp_path):
@@ -3302,6 +3318,7 @@ def test_stale_existing_item_without_artifact_marker_must_resume_before_discard(
 
 
 def test_fresh_accept_claim_blocks_accept_discard_and_retry(tmp_path):
+    c = client(tmp_path)
     repo = GenerationJobRepository(tmp_path / "library")
     job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="fresh claim"))
     repo.stage_result(job.id, png_bytes("pink"), "generated.png")
@@ -3309,12 +3326,22 @@ def test_fresh_accept_claim_blocks_accept_discard_and_retry(tmp_path):
 
     with pytest.raises(GenerationJobConflict, match="already being accepted"):
         repo._claim_acceptance(job.id, require_source_item=False)
+    endpoint = f"/api/generation-jobs/{job.id}/accept-as-new-item"
+    payload = {"title": "Keep this draft"}
+    busy = c.post(endpoint, json=payload)
+    assert busy.status_code == 409
+    assert busy.headers["X-Library-Conflict"] == "generation-save-in-progress"
+    assert repo.items.list_items(limit=5).total == 0
     with pytest.raises(GenerationJobConflict):
         repo.discard_job(job.id)
     with pytest.raises(GenerationJobConflict):
         repo.discard_and_retry_job(job.id)
 
     repo._release_acceptance(job.id, claim_token)
+    saved = c.post(endpoint, json=payload)
+    assert saved.status_code == 200
+    assert saved.json()["item"]["title"] == payload["title"]
+    assert repo.items.list_items(limit=5).total == 1
 
 
 def test_stage_result_merges_provider_metadata_without_dropping_retry_provenance(tmp_path):
@@ -4510,3 +4537,320 @@ def test_generation_job_api_filters_by_source_item_with_status_and_pagination(tm
         "discarded": 0,
         "cancelled": 0,
     }
+
+
+def test_queue_view_filters_before_paging_and_keeps_mixed_batches(tmp_path):
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = GenerationJobCreate(provider="test_provider", prompt_text="variant")
+    single = repo.create_job(job)
+    repo.mark_failed(single.id, "retry me")
+    retry = repo.retry_failed_job(single.id)
+    repo.stage_result(retry.id, png_bytes(), "result.png")
+    group = repo.create_job_set(job, 3)
+    repo.mark_failed(group.jobs[1].id, "retry me")
+    replacement = repo.retry_failed_job(group.jobs[1].id)
+    repo.stage_result(replacement.id, png_bytes(), "result.png")
+    cancelled = repo.cancel_generation_set(group.generation_group_id)
+    assert cancelled.cancelled_now == 2
+    assert repo.cancel_generation_set(group.generation_group_id).cancelled_now == 0
+    for _ in range(11):
+        done = repo.create_job_set(job, 10)
+        repo.cancel_generation_set(done.generation_group_id)
+    assert repo.list_jobs().status_counts.failed == 2
+    latest = repo.list_jobs(queue_view="all")
+    assert latest.status_counts.failed == 0
+    assert latest.total == 114
+    assert latest.status_counts.succeeded == 2
+    assert all(row.status == "cancelled" for row in latest.jobs)
+    pages = [repo.list_jobs(queue_view="pending", limit=2, offset=offset) for offset in [0, 2]]
+    assert [page.total for page in pages] == [4, 4]
+    assert {j.id for page in pages for j in page.jobs} == {
+        retry.id, group.jobs[0].id, replacement.id, group.jobs[2].id,
+    }
+    assert len(repo.get_generation_set(group.generation_group_id).jobs) == 4
+    assert repo.list_jobs().total == 116
+
+
+def test_queue_view_keeps_unfinished_discard_repair(tmp_path, monkeypatch):
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="cleanup"))
+    repo.stage_result(job.id, png_bytes(), "result.png")
+    with monkeypatch.context() as mp:
+        def locked(*_):
+            raise PermissionError("busy")
+        mp.setattr(repo, "_remove_discarded_result_file", locked)
+        with pytest.raises(PermissionError):
+            repo.discard_job(job.id)
+    # A later page can be the only place with an unfinished cleanup.
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="newer")
+    for _ in range(11):
+        repo.cancel_generation_set(repo.create_job_set(payload, 10).generation_group_id)
+    first = repo.list_jobs(queue_view="all")
+    assert first.pending_cleanup_count == 1 and len(first.jobs) == 100
+    assert all(candidate.id != job.id for candidate in first.jobs)
+    pending = repo.list_jobs(queue_view="pending")
+    assert pending.total == 1 and pending.jobs[0].metadata["discard_repair_pending"]
+    repairs = repo.list_jobs(queue_view="repairs")
+    assert [row.id for row in repairs.jobs] == [job.id]
+    assert repairs.pending_cleanup_count == 1
+    api = client(tmp_path)
+    assert api.get("/api/generation-jobs?queue_view=all").json()["pending_cleanup_count"] == 1
+    assert [row["id"] for row in api.get("/api/generation-jobs?queue_view=repairs").json()["jobs"]] == [job.id]
+    repo.discard_job(job.id)
+    assert repo.list_jobs(queue_view="pending").total == 0
+    assert repo.list_jobs(queue_view="repairs").total == 0
+    assert repo.list_jobs(queue_view="all").pending_cleanup_count == 0
+    assert repo.list_jobs().total == 111
+
+
+@pytest.mark.parametrize("count", [None, 3])
+@pytest.mark.parametrize("retry", [True, False])
+def test_draft_reference_survives_another_tab_discard(tmp_path, count, retry):
+    root = tmp_path / "library"
+    repo = GenerationJobRepository(root)
+    job = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="source"))
+    original = png_bytes()
+    result = repo.stage_result(job.id, original, "result.png")
+    draft = {"source": "generated_result", "draft_result_path": result.result_path,
+             "data_url": "data:image/png;base64," + base64.b64encode(original).decode()}
+    if retry:
+        repo.discard_and_retry_job(job.id)
+    else:
+        repo.discard_job(job.id)
+    assert not (root / result.result_path).exists()
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="draft", parameters={"input_images": [draft]})
+    created, inserted = repo.create_once(payload, "draft", count)
+    assert inserted
+    for row in (created.jobs if count else [created]):
+        spec = row.parameters["input_images"][0]
+        assert (root / spec["result_path"]).read_bytes() == original
+        assert row.id in spec["result_path"]
+        assert "data_url" not in spec and "draft_result_path" not in spec
+        assert spec["source_generation_job_id"] == job.id
+        assert spec["source_result_path"] == result.result_path
+        assert row.metadata["reference_image_copies"][0]["sha256"] == result.result_sha256
+    assert repo.create_once(payload, "draft", count)[1] is False
+    payload.parameters["input_images"].append({
+        **draft, "data_url": "data:image/png;base64," + base64.b64encode(png_bytes("blue")).decode(),
+    })
+    with pytest.raises(GenerationJobConflict) as conflict:
+        repo.create_once(payload, "changed", count)
+    assert conflict.value.conflict_code == "generation-reference-2"
+    assert repo.list_jobs().total == 1 + int(retry) + (count or 1)
+
+
+def test_missing_reference_reports_one_based_position(tmp_path):
+    payload = {"provider": "test_provider", "prompt_text": "two", "parameters": {"input_images": [
+        {"source": "uploaded", "data_url": "data:image/png;base64," + base64.b64encode(png_bytes()).decode()},
+        {"source": "generated_result", "result_path": "generation-results/no-longer-there/result.png"},
+    ]}}
+    api = client(tmp_path)
+    for route, request in [("", payload), ("/sets", {"job": payload, "count": 3})]:
+        response = api.post("/api/generation-jobs" + route, json=request)
+        assert response.status_code == 409
+        assert response.headers["X-Library-Conflict"] == "generation-reference-2"
+    assert api.get("/api/generation-jobs?queue_view=pending").json()["total"] == 0
+
+@pytest.mark.parametrize("regenerate", [False, True])
+def test_discard_cleanup_wakes_only_the_existing_queued_replacement(tmp_path, monkeypatch, regenerate):
+    api = client(tmp_path)
+    repo = GenerationJobRepository(tmp_path / "library")
+    job = repo.create_job(GenerationJobCreate(provider="openai_codex_oauth_native", prompt_text="repair"))
+    ready = repo.stage_result(job.id, png_bytes(), "ready.png")
+    attempted = []
+    wakes = []
+    remove = GenerationJobRepository._remove_discarded_result_file
+
+    def fail_once(self, path):
+        attempted.append(path)
+        if len(attempted) == 1:
+            raise GenerationJobConflict("Image file is busy")
+        remove(self, path)
+
+    monkeypatch.setattr(GenerationJobRepository, "_remove_discarded_result_file", fail_once)
+    monkeypatch.setattr("backend.routers.generation_jobs._continue_generation_queue",
+                        lambda library, provider: wakes.append(provider))
+    monkeypatch.setattr("backend.routers.generation_jobs.enqueue_generation_jobs",
+                        lambda library, *, provider: wakes.append(provider))
+    url = f"/api/generation-jobs/{ready.id}/discard"
+    assert api.post(url + ("-and-retry" if regenerate else "")).status_code == 409
+    assert not wakes
+    before = repo.list_jobs().jobs
+    assert len(before) == 1 + int(regenerate)
+    if regenerate:
+        assert repo.get_job(repo.get_job(job.id).metadata["retried_by_generation_job_id"]).status == "queued"
+    done = api.post(url)
+    assert done.status_code == 200
+    assert not done.json()["metadata"].get("discard_repair_pending")
+    assert wakes == ([job.provider] if regenerate else [])
+    assert {row.id for row in repo.list_jobs().jobs} == {row.id for row in before}
+    assert api.post(url).status_code == 409
+    assert len(wakes) == int(regenerate)
+
+
+
+def test_recorded_reference_rejects_changed_original(tmp_path):
+    root = tmp_path / "library"
+    repo = GenerationJobRepository(root)
+    source = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="source"))
+    buf = BytesIO()
+    Image.new("RGB", (8, 6), "navy").save(buf, format="TIFF")
+    result = repo.stage_result(source.id, buf.getvalue(), "output.tiff")
+    ref = {"source": "generated_result", "result_path": result.result_path, "source_sha256": result.result_sha256}
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="draft", parameters={"input_images": [ref]})
+    created, _ = repo.create_once(payload, "recorded", None)
+    assert (root / created.parameters["input_images"][0]["result_path"]).read_bytes() == buf.getvalue()
+    (root / result.result_path).write_bytes(png_bytes())
+    with pytest.raises(GenerationJobConflict, match="changed"):
+        repo.create_once(payload, "changed", None)
+
+
+def test_native_bmp_draft_keeps_original_bytes_after_discard(tmp_path):
+    root = tmp_path / "library"
+    repo = GenerationJobRepository(root)
+    job = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="source"))
+    buf = BytesIO()
+    Image.new("RGB", (8, 6), "olive").save(buf, format="BMP")
+    result = repo.stage_result(job.id, buf.getvalue(), "old.bmp")
+    draft = {"source": "generated_result", "draft_result_path": result.result_path,
+             "data_url": "data:image/bmp;base64," + base64.b64encode(buf.getvalue()).decode()}
+    repo.discard_job(job.id)
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="draft", parameters={"input_images": [draft]})
+    created, _ = repo.create_once(payload, "draft", None)
+    assert (root / created.parameters["input_images"][0]["result_path"]).read_bytes() == buf.getvalue()
+    with pytest.raises(GenerationJobConflict, match="type"):
+        repo._verified_sources(payload, None)
+
+
+def test_draft_snapshots_preserve_queued_formats_and_per_file_budget(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    repo = GenerationJobRepository(root)
+    buf = BytesIO()
+    Image.new("RGB", (8, 6), "olive").save(buf, format="GIF")
+    images = [(png_bytes(), "png"), (png_bytes("red"), "png"), (buf.getvalue(), "gif")]
+    references = []
+    for data, ext in images:
+        job = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="source"))
+        result = repo.stage_result(job.id, data, f"result.{ext}")
+        references.append({"source": "generated_result", "draft_result_path": result.result_path,
+                           "data_url": f"data:image/{ext};base64," + base64.b64encode(data).decode()})
+    monkeypatch.setattr("backend.services.generation_jobs.MAX_API_UPLOAD_BYTES", max(len(d) for d, _ in images))
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="draft", parameters={"input_images": references})
+    for index, group in enumerate((references[:2], references[2:], references)):
+        payload.parameters["input_images"] = group
+        created, _ = repo.create_once(payload, f"queue-{index}", None)
+        files = [root / spec["result_path"] for spec in created.parameters["input_images"]]
+        assert [file.read_bytes() for file in files] == [
+            (root / ref["draft_result_path"]).read_bytes() for ref in group
+        ]
+        # The direct API keeps its original combined budget and allowed formats.
+        with pytest.raises(GenerationJobConflict, match="type|limit"):
+            repo._verified_sources(payload, None)
+
+
+
+def test_legacy_retry_keeps_its_slot_across_queue_pages_without_rewriting_history(tmp_path):
+    repo = GenerationJobRepository(tmp_path / "library")
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="a batch with an old retry")
+    batch = repo.create_job_set(payload, 3)
+    parent = batch.jobs[1]
+    repo.mark_failed(parent.id, "retry me")
+    first = repo.retry_failed_job(parent.id)
+    repo.mark_failed(first.id, "try again")
+    latest = repo.retry_failed_job(first.id)
+    repo.stage_result(latest.id, png_bytes(), "preview.png")
+    repo.cancel_generation_set(batch.generation_group_id)
+    # Old hosts wrote the two-way links but not the batch columns on retries.
+    with connect(repo.library_path) as conn:
+        conn.execute("""UPDATE generation_jobs SET generation_group_id=NULL, generation_group_index=NULL,
+                        generation_group_size=NULL WHERE id IN (?,?)""", (first.id, latest.id))
+    for _ in range(11):
+        repo.cancel_generation_set(repo.create_job_set(payload, 10).generation_group_id)
+
+    raw = repo.list_jobs(offset=110)
+    assert raw.total == 115 and raw.status_counts.failed == 2
+    current = repo.list_jobs(queue_view="all", offset=110)
+    assert current.total == 113 and current.status_counts.failed == 0
+    assert next(job for job in current.jobs if job.id == latest.id).generation_group_index == 2
+    pending = repo.list_jobs(queue_view="pending")
+    assert {j.id for j in pending.jobs} == {batch.jobs[0].id, latest.id, batch.jobs[2].id}
+    assert pending.generation_sets[0].failed == 0 and pending.generation_sets[0].succeeded == 1
+    detail = repo.get_generation_set(batch.generation_group_id)
+    assert detail.failed == 0 and detail.succeeded == 1
+    assert [job.generation_group_index for job in detail.jobs if job.id in {first.id, latest.id}] == [2, 2]
+    assert repo.get_job(latest.id).generation_group_id is None
+    assert repo.get_job(latest.id, project_retry=True).generation_group_index == 2
+    raw_latest = next(job for job in raw.jobs if job.id == latest.id)
+    assert raw_latest.generation_group_index == 2
+    repo.discard_job(latest.id)
+    assert repo.list_jobs(queue_view="pending").total == 0
+
+
+@pytest.mark.parametrize("link", ["verified", "missing", "conflict"])
+def test_legacy_retry_cancellation_follows_only_verified_links(tmp_path, link):
+    valid = link == "verified"
+    repo = GenerationJobRepository(tmp_path / "library")
+    batch = repo.create_job_set(GenerationJobCreate(provider="test_provider", prompt_text="batch"), 3)
+    parent = batch.jobs[1]
+    repo.mark_failed(parent.id, "retry")
+    child = repo.retry_failed_job(parent.id)
+    with connect(repo.library_path) as conn:
+        conn.execute("""UPDATE generation_jobs SET generation_group_id=NULL, generation_group_index=NULL,
+                        generation_group_size=NULL WHERE id=?""", (child.id,))
+        if link == "missing":
+            conn.execute("UPDATE generation_jobs SET metadata='{}' WHERE id=?", (child.id,))
+        elif link == "conflict":
+            conn.execute("UPDATE generation_jobs SET metadata=? WHERE id=?",
+                         (json.dumps({**child.metadata, "retry_generation_group_index": 1}), child.id))
+    page = repo.list_jobs(queue_view="pending", limit=1)
+    assert page.status_counts.failed == int(not valid)
+    child_in_list = next(row for row in repo.list_jobs(queue_view="all").jobs if row.id == child.id)
+    assert bool(child_in_list.generation_group_id) == valid
+    api = client(tmp_path)
+    detail = api.get(f"/api/generation-jobs/{child.id}").json()
+    assert bool(detail["generation_group_id"]) == valid
+    if link == "conflict":
+        assert detail["metadata"]["retry_group_unverified"] is True
+        listed = api.get("/api/generation-jobs?queue_view=all").json()["jobs"]
+        assert next(row for row in listed if row["id"] == child.id)["metadata"]["retry_group_unverified"] is True
+    updated = repo.cancel_generation_set(batch.generation_group_id)
+    assert updated.cancelled_now == (3 if valid else 2)
+    assert repo.get_job(child.id).status == ("cancelled" if valid else "queued")
+
+
+@pytest.mark.parametrize("action", ["discard", "discard-and-retry"])
+@pytest.mark.parametrize("change", ["digest", "path", "referenced", "wrong-slot", "wrong-batch", "none"])
+def test_batch_discard_commits_only_the_confirmed_unused_image(tmp_path, change, action):
+    root = tmp_path / "library"
+    repo = GenerationJobRepository(root)
+    api = client(tmp_path)
+    payload = GenerationJobCreate(provider="test_provider", prompt_text="batch")
+    group = repo.create_job_set(payload, 3)
+    job = repo.stage_result(group.jobs[1].id, png_bytes(), "preview.png")
+    selection = {"result_path": job.result_path, "result_sha256": job.result_sha256,
+                 "generation_group_id": job.generation_group_id, "generation_group_index": 2}
+    if change == "digest":
+        selection["result_sha256"] = "0" * 64
+    elif change == "path":
+        selection["result_path"] = job.result_path + ".old"
+    elif change == "wrong-batch":
+        selection["generation_group_id"] = "unrelated"
+    elif change == "wrong-slot":
+        selection["generation_group_index"] = 3
+    elif change == "referenced":
+        # A reference was attached after review opened, potentially on another page.
+        repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="use this image", parameters={
+            "input_images": [{"source": "generated_result", "result_path": job.result_path}],
+        }))
+    before = repo.list_jobs().total
+    response = api.post(f"/api/generation-jobs/{job.id}/{action}", json=selection)
+    assert repo.list_jobs().total == before + int(change == "none" and action == "discard-and-retry")
+    if change == "none":
+        assert response.status_code == 200
+        assert repo.get_job(job.id).status == "discarded"
+        assert not (root / job.result_path).exists()
+    else:
+        assert response.status_code == 409
+        assert response.headers["X-Library-Conflict"] == "generation-selection-changed"
+        assert repo.get_job(job.id).status == "succeeded"
+        assert (root / job.result_path).read_bytes() == png_bytes()

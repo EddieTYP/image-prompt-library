@@ -5,11 +5,15 @@ const { withLibrary } = require('./browser-fixture.cjs');
 
 withLibrary(async ({ page, url, pageErrors }) => {
   const current = 'v1.0.0', target = 'v1.1.0';
-  let capability = 'local_only', working = true;
+  let capability = 'local_only', working = true, unavailable = false;
   let phase = 'accepted', receipt;
   let submissions = 0, checks = 0;
   await page.route('**/api/update-status*', route => {
     checks++;
+    if (unavailable) return route.fulfill({ json: {
+      current_version: current, latest_version: null, update_available: false, update_capability: capability,
+      error: 'Could not check for updates', active_generation_jobs: { running: 1, queued: 1, paid_running: 1 },
+    } });
     return route.fulfill({ json: {
       current_version: current, latest_version: target, update_available: true, update_capability: capability,
       active_generation_jobs: { running: +working, queued: +working, paid_running: +working },
@@ -56,6 +60,19 @@ withLibrary(async ({ page, url, pageErrors }) => {
   await wait.click();
   await button('Update later').click();
   assert.equal(submissions, 0);
+
+  await update.click();
+  await wait.click();
+  unavailable = true;
+  await panel.getByText('Could not check for updates.', { exact: true }).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /available version changed|up to date/i);
+  assert.equal(submissions, 0);
+  unavailable = false;
+  const manual = page.waitForResponse(r => r.url().includes('/api/update-status?refresh=true'));
+  await button('Check for updates').click();
+  await manual;
+  await update.waitFor();
+  assert.equal(submissions, 0, 'rechecking must not restart an interrupted update');
 
   await update.click();
   await wait.click();

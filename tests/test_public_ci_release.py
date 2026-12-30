@@ -174,8 +174,8 @@ def test_release_candidate_smoke_uses_public_assets_and_default_user_paths():
     assert "macos-latest" in workflow
     assert "windows-latest" in workflow
     assert "fail-fast: false" in workflow
-    assert "default: 'v0.12.0'" in workflow
-    assert "for example, v0.13.0" in workflow
+    assert "default: 'v0.13.1'" in workflow
+    assert "for example, v0.14.0" in workflow
     assert "Candidate is not the requested published prerelease" in workflow
     assert "Candidate assets are not the exact expected set" in workflow
     assert "The rollback baseline must be a stable bare SemVer tag" in workflow
@@ -200,6 +200,11 @@ def test_release_candidate_smoke_uses_public_assets_and_default_user_paths():
     assert 'Invoke-App -Arguments @("rollback")' in workflow
     assert '-File $candidateInstaller -Version $env:CANDIDATE_VERSION -NoStart -NoBrowser' in workflow
     assert workflow.count('Invoke-App -Arguments @("uninstall")') == 2
+    assert workflow.count("Assert-InstalledCommand $true") == 2
+    assert workflow.count("Assert-InstalledCommand $false") == 2
+    assert '[Environment]::GetEnvironmentVariable("Path", "User")' in workflow
+    assert "Get-Command image-prompt-library -CommandType Application" in workflow
+    assert '$resolved.Source -ne $app' in workflow
     assert "release-smoke-sentinel.txt" in workflow
     assert '"$app" backup --output "$backup"' in workflow
     assert '"$app" restore "$backup" --yes' in workflow
@@ -237,6 +242,8 @@ def test_candidate_smoke_starts_migration_before_testing_rollback():
     assert workflow.count('"$probe" assets "$downloads" "$CANDIDATE_VERSION" "$ASSET_DIGEST"') == 2
     assert workflow.count("$probe assets $downloads $env:CANDIDATE_VERSION $env:ASSET_DIGEST") == 2
     posix, windows = workflow.split("  windows-default-paths:")
+    assert '"$BASELINE_VERSION" = "v0.13.1"' in posix
+    assert '$env:BASELINE_VERSION -in @("v0.12.0", "v0.13.1")' in windows
     for job, update in ((posix, '"$app" update'), (windows, 'Invoke-App -Arguments @("update"')):
         assert job.index("probe") < job.index(" seed ") < job.index(update)
         assert job.index(" launch ") < job.index("init_db(library)") < job.index(" upgraded ")

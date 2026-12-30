@@ -343,7 +343,7 @@ withLibrary(
       await studio.getByText(/Local processing · 146 ×/).waitFor();
     };
     await reopenEdit();
-    await studio.getByRole('button',{name:'Use these settings'}).click();
+    await studio.getByRole('button',{name:'Edit from this prompt'}).click();
     await studio.locator('.generation-quality-trigger').getByText('Auto',{exact:true}).waitFor();
     await reopenEdit();
     await studio.locator('.generation-secondary-actions summary').click();

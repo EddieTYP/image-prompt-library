@@ -5,6 +5,7 @@ import { applyDisplay, loadDisplay } from './utils/galleryDisplay';
 import './styles.css';
 import './gallery.css';
 import './studio.css';
+import './generation-review.css';
 
 if (import.meta.env.VITE_DEMO_MODE === 'true') void import('./demo.css');
 

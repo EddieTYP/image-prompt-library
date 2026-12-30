@@ -8,6 +8,7 @@ import ts from 'typescript';
 const queueDrawer = await readFile(new URL('../frontend/src/components/GenerationQueueDrawer.tsx', import.meta.url), 'utf8');
 const generation = await readFile(new URL('../frontend/src/components/GenerationPanel.tsx', import.meta.url), 'utf8');
 const generationSets = await readFile(new URL('../frontend/src/utils/generationSets.ts', import.meta.url), 'utf8');
+const generationReview = await readFile(new URL('../frontend/src/utils/generationReview.ts', import.meta.url), 'utf8');
 const app = await readFile(new URL('../frontend/src/App.tsx', import.meta.url), 'utf8');
 const detail = await readFile(new URL('../frontend/src/components/ItemDetailModal.tsx', import.meta.url), 'utf8');
 const editor = await readFile(new URL('../frontend/src/components/ItemEditorModal.tsx', import.meta.url), 'utf8');
@@ -544,7 +545,26 @@ function handler(source, name, context) {
     context.savePanelClosingRef ??= { current: false };
     context.editSessionStatus ??= { current: {} };
     context.editResults ??= [];
+    context.isHistoryReview ??= false;
+    context.readingAttachments ??= false;
+    context.readingResultRef ??= { current: undefined };
+    context.caret ??= { current: undefined };
+    context.restoreDraftFocus ??= { current: false };
+    context.missingReference ??= false;
+    context.missingInputId ??= undefined;
+    context.promptInputRef ??= { current: null };
+    context.setNotice ??= () => {};
+    context.setMissingInputId ??= id => { context.missingInput = id; };
+    context.setBatchReviewPaused ??= paused => { context.paused = paused; };
+    context.inform ??= value => context.setMessage?.(value);
+    if (['acceptAttach', 'acceptIntoGroupedItem', 'acceptAsNew'].includes(name)) {
+      context.showSaveError ??= handler(generation, 'showSaveError', context);
+    }
     if (['discardJob', 'discardAndRetryJob'].includes(name)) {
+      context.reviewLocked ??= handler(generation, 'reviewLocked', context);
+      context.discardEligible ??= handler(generationReview, 'discardEligible', {
+        isActionableGenerationResult: job => job.status === 'succeeded' && !job.accepted_image_id && job.result_path,
+      });
       context.editAttachments ??= [];
       context.parkedResultPaths ??= [];
       context.isDraftReference ??= handler(generation, 'isDraftReference', context);
@@ -595,7 +615,8 @@ function handler(source, name, context) {
 }
 function draftContext(overrides = {}) {
   const context = {
-    busy: false, isClosing: false, isHistoryReview: false, onSaveDraft: undefined, initialJobId: undefined,
+    draftGroup: { current: undefined }, batchDraftId: undefined, savedDraft: undefined,
+    reviewTarget: () => undefined, busy: false, isClosing: false, isHistoryReview: false, onSaveDraft: undefined, initialJobId: undefined,
     readingAttachments: false, readingAttachmentsRef: { current: false }, closeStartedRef: { current: false },
     createJobInFlightRef: { current: false }, hasParkedDraft: false,
     promptLanguage: 'en', provider: 'openai_codex_oauth_native', aspectRatio: 'auto', quality: 'high', grokQuality: 'medium', grokResolution: '1k',
@@ -615,6 +636,36 @@ function draftContext(overrides = {}) {
   context.hasUnsubmittedDraft = handler(generation, 'hasUnsubmittedDraft', context);
   return context;
 }
+
+test('closing during loading keeps the last image only for its own batch', () => {
+  const returnTo = { id: 'retry', generation_group_id: 'one', generation_group_index: 5 };
+  for (const groupId of ['one', 'two']) {
+    const c = draftContext({ savedDraft: { groupId: 'one', returnTo }, draftGroup: { current: groupId },
+      onSaveDraft: draft => { c.saved = draft; } });
+    handler(generation, 'handleClose', c)();
+    assert.equal(c.saved.returnTo, groupId === 'one' ? returnTo : undefined);
+  }
+});
+
+test('detail history looks up a retried batch and ignores stale opens after leaving the item', async () => {
+  const item = { id: 'source' };
+  const job = { id: 'new-attempt', generation_group_id: 'group', source_item_id: item.id };
+  const c = {
+    storedDrafts: [{ item, draft: { groupId: 'group' } }], generationJobRequestRef: { current: 0 },
+    api: { generationJob: async () => job }, normalizePromptLanguage: value => value,
+    setDetailReturnLanguage: value => { c.detail = value; },
+    openGenerationJob: (record, source) => { c.job = record; c.item = source; },
+  };
+  const history = handler(app, 'openImageHistory', c);
+  const stale = history(item, job.id, 'image', 'en');
+  c.generationJobRequestRef.current++;
+  await stale;
+  assert.equal(c.detail, undefined);
+  await history(item, job.id, 'image', 'en');
+  assert.equal(c.item, item);
+  assert.equal(c.job, job);
+  assert.equal(c.detail.imageId, 'image');
+});
 
 test('generated editor submits the selected version without saving the base or requiring a library item', async () => {
   const payloads = [];
@@ -783,15 +834,59 @@ test('the final attachment slot remains reserved until its file read finishes', 
   assert.equal(c.editAttachments[1].dataUrl, reader.result);
 });
 
+test('native drafts bind unusual originals by digest and never bypass API upload limits', async () => {
+  const job = { id: 'old', result_path: 'generation-results/old/result.png', result_sha256: 'a'.repeat(64) };
+  const c = draftContext({
+    AbortController, editAttachments: [], selectedProviderMaxInputImages: 4,
+    window: { setTimeout, clearTimeout }, jobResultUrl: item => '/' + item.result_path,
+    setMessage: value => { c.message = value; }, setReadingAttachments() {}, setHistoryReviewJobId() {},
+    setEditAttachments: update => { c.editAttachments = update(c.editAttachments); },
+    uploadLimit: 30, apiFormats: ['image/png', 'image/jpeg', 'image/webp'],
+    fetch: async () => ({ ok: true, blob: async () => c.blob }),
+    FileReader: class {
+      readAsDataURL(blob) { this.result = 'data:' + blob.type + ';base64,Qk0='; this.onload(); this.onloadend(); }
+    },
+  });
+  c.fitsApiUploads = handler(generationReview, 'fitsApiUploads', c);
+  c.captureDraftImage = handler(generationReview, 'captureDraftImage', c);
+  const add = handler(generation, 'addResultAsAttachment', c);
+  const payload = handler(generation, 'imageAttachmentPayload', c);
+  for (const blob of [new Blob(['II*\0']), new Blob(['x'.repeat(c.uploadLimit + 1)])]) {
+    c.blob = blob;
+    c.paid = false;
+    c.editAttachments = [];
+    await add(job);
+    const [ref] = payload();
+    assert.equal(ref.source_sha256, job.result_sha256);
+    assert.equal(ref.result_path, job.result_path);
+    assert.equal(ref.data_url, undefined);
+    assert.equal(c.fitsApiUploads(c.editAttachments), false);
+    c.paid = true;
+    c.editAttachments = [];
+    await add(job);
+    assert.equal(c.message, 'imageApiUploadLimit');
+    assert.equal(c.editAttachments.length, 0);
+  }
+  c.paid = false;
+  c.blob = new Blob(['BM']);
+  await add(job);
+  assert.equal(payload()[0].draft_result_path, job.result_path);
+  assert.match(payload()[0].data_url, /^data:image\/bmp;/);
+  assert.equal(c.fitsApiUploads(c.editAttachments), false);
+});
+
 test('results referenced by a current or parked draft cannot be discarded or replaced', async () => {
   for (const name of ['discardJob', 'discardAndRetryJob']) {
     for (const active of [true, false]) {
+      const path = 'generation-results/stage/result.png';
       const c = draftContext({
-        editAttachments: active ? [{ resultPath: 'result.png' }] : [],
-        parkedResultPaths: active ? [] : ['result.png'],
+        editAttachments: active ? [{ resultPath: path }] : [],
+        parkedResultPaths: active ? [] : [path],
+        setDiscardSelection: () => assert.fail('cannot offer to discard an attached reference'),
         ensureBatchReviewSession: () => assert.fail('draft reference must stay usable'),
       });
-      await handler(generation, name, c)({ id: 'stage', result_path: 'result.png' });
+      await handler(generation, name, c)({ id: 'stage', status: 'succeeded', result_path: path });
+      assert.equal(c.confirms, 0);
     }
   }
 });
@@ -856,7 +951,7 @@ test('source discard and retry cannot strand pending or running editor sessions'
       const c = { busy: false, editSessionStatus: { current: { base: session } },
         ensureBatchReviewSession: () => assert.fail('protected source cannot reach mutation'),
       };
-      await handler(generation, name, c)({ id: 'base' });
+      await handler(generation, name, c)({ id: 'base', status: 'succeeded', result_path: 'generation-results/base/result.png' });
     }
   }
 });
@@ -877,7 +972,7 @@ test('history revision mutations and nested editing route to the owning session'
   const c = { editSessionStatus: { current: { original: { childJobIds: ['v1'] } } } };
   assert.equal(handler(generation, 'resumeOwnedEdit', c)({ id: 'original' }), false);
   assert.equal(handler(generation, 'resumeOwnedEdit', c)({ id: 'unrelated' }), false);
-  assert.match(generation, /onClick=\{\(\) => \{ if \(resumeOwnedEdit\(job\)\) return; setEditResults/);
+  assert.match(generation, /const renderEditAction =[\s\S]*?if \(resumeOwnedEdit\(job\)\) return;\s*setEditResults/);
 });
 
 test('generated edited save preserves actual generation prompt rather than gallery source prompt', async () => {
@@ -1048,11 +1143,11 @@ test('accepting a result never closes the composer, and records only that job ta
   }
 });
 
-test('discard and regenerate runs directly without confirmation and still respects busy state', async () => {
+test('discard and regenerate requires explicit confirmation and respects busy state', async () => {
   const calls = [];
   const context = {
     busy: false, t: value => value,
-    window: { confirm: () => { throw new Error('Must not prompt'); } },
+    window: { confirm: message => { calls.push(message); return false; } },
     ensureBatchReviewSession: () => { calls.push('review'); },
     api: { discardAndRetryGenerationJob: async () => { calls.push('api'); return { retry_job: { id: 'retry' }, discarded_job: { id: 'result' } }; } },
     setBusy: value => { calls.push(`busy:${value}`); },
@@ -1061,11 +1156,16 @@ test('discard and regenerate runs directly without confirmation and still respec
     setFocusedJobHighlightId: () => {}, onQueueChangedRef: {}, setHistoryReviewJobId: () => {},
     refreshJobs: () => { throw new Error('Unexpected failure'); },
   };
-  await handler(generation, 'discardAndRetryJob', context)({ id: 'result' });
-  assert.deepEqual(calls, ['review', 'busy:true', 'api', 'busy:false']);
+  const retry = handler(generation, 'discardAndRetryJob', context);
+  await retry({ id: 'result' });
+  assert.deepEqual(calls, ['reviewRegenerateConfirm']);
+  context.window.confirm = () => true;
+  await retry({ id: 'result' });
+  assert.deepEqual(calls, ['reviewRegenerateConfirm', 'review', 'busy:true', 'api', 'busy:false']);
   context.busy = true;
-  await handler(generation, 'discardAndRetryJob', context)({ id: 'result' });
-  assert.deepEqual(calls, ['review', 'busy:true', 'api', 'busy:false']);
+  context.window.confirm = () => assert.fail('busy request must not prompt');
+  await retry({ id: 'result' });
+  assert.equal(calls.length, 5);
 });
 
 test('generation details suppress duplicated prompts but retain distinct historical text', async () => {
@@ -1102,7 +1202,7 @@ test('mobile toast clears the fixed command dock and respects the safe area', as
 
 test('composer keeps a visible prompt label after typing', () => {
   assert.match(generation, /<label className="generation-prompt-label" htmlFor="generation-prompt-input">/);
-  assert.match(generation, /<textarea id="generation-prompt-input"[^\n]*aria-label=\{t\('generationPrompt'\)\}/);
+  assert.match(generation, /<textarea id="generation-prompt-input"[\s\S]*?aria-label=\{t\('generationPrompt'\)\}/);
 });
 
 test('provider readiness stays loading until the request settles and ignores an unmounted response', async () => {
@@ -1197,7 +1297,14 @@ test('pending generated-image save announces saving instead of an inert save act
   const expression = generation.match(/onClick=\{acceptAsNew\} disabled=\{busy \|\| isSavePanelClosing\}>\{([^\n]+)\}<\/button>/)?.[1];
   assert.ok(expression);
   for (const [busy, hasNext, expected] of [[true, true, 'saving'], [true, false, 'saving'], [false, true, 'saveAndContinue'], [false, false, 'confirmSave']]) {
-    assert.equal(vm.runInNewContext(expression, { busy, batchReviewSession: {}, generationReviewNext: () => hasNext, jobs: [], reviewJob: { id: 'job' }, t: key => key }), expected);
+    assert.equal(vm.runInNewContext(expression, {
+      busy, batchReviewSession: {}, jobs: [], reviewJob: { id: 'job' }, marked: ['other'], t: key => key,
+      generationReviewNext: (_jobs, _batch, id, skip) => {
+        assert.equal(id, 'job');
+        assert.deepEqual(Array.from(skip), ['other', 'job']);
+        return hasNext;
+      },
+    }), expected);
   }
 });
 
@@ -1395,7 +1502,7 @@ test('single saved results expose only their own explicit item destination', () 
   for (const id of ['job-A', 'job-B']) {
     const navigations = [];
     const render = handler(generation, 'renderStage', {
-      selectedStageJob: { id, status: 'accepted' }, batchReviewSession: undefined, ResultQuality: 'ResultQuality',
+      selectedStageJob: { id, status: 'accepted' }, batchReviewSession: undefined, editingBatch: false, ResultQuality: 'ResultQuality',
       pendingRetryJobIds: [], acceptedTargets: { 'job-A': { id: 'saved-A', title: 'Saved A' } },
       t: value => value, jobResultUrl: () => 'result.png', isStageFullscreen: false,
       fullscreenFrameRef: {}, resultImageRef: {}, fullscreenCloseRef: {}, X: 'X',
@@ -1449,6 +1556,7 @@ test('loading a historical draft never claims a clipboard copy or runs a job', (
   let message;
   const context = {
     ...draftContext({ initialJobId: 'job' }),
+    setBatchReviewPaused: value => { context.paused = value; },
     provider: 'provider', ensureBatchReviewSession: () => undefined,
     hasUnsubmittedDraft: () => false, setTemplateValues: () => {},
     jobAttachments: () => [{}, {}], restorableJobAttachments: () => [{}],
@@ -1460,12 +1568,17 @@ test('loading a historical draft never claims a clipboard copy or runs a job', (
   };
   handler(generation, 'useJobAsDraft', context)({ id: 'job', prompt_language: 'zh_hant' });
   assert.equal(context.promptLanguage, 'zh_hant');
-  assert.equal(message, 'draftLoaded draftReferencesMissing');
+  assert.equal(message, 'draftReferencesMissing');
+  assert.equal(context.paused, true);
 });
 
-test('modal focus excludes controls disabled through a fieldset, not only their own attribute', () => {
+test('modal focus excludes disabled fieldsets and the inert review stage in both Tab directions', () => {
   let focused = 0;
-  const enabled = { matches: () => false, getClientRects: () => [1], focus: () => { focused++; } };
+  const enabled = {
+    isConnected: true, getAttribute: () => null, closest: () => null, matches: () => false,
+    getClientRects: () => [1], focus: () => { focused++; },
+  };
+  const inert = { ...enabled, closest: selector => selector.includes('[inert]') ? {} : null };
   const inheritedDisabled = {
     isConnected: true, matches: selector => selector === ':disabled', hasAttribute: () => false,
     getClientRects: () => [1], getAttribute: () => null, closest: () => null,
@@ -1473,8 +1586,13 @@ test('modal focus excludes controls disabled through a fieldset, not only their 
   const document = { activeElement: enabled, body: {}, documentElement: {} };
   assert.equal(handler(modalFocus, 'isAvailableFocusTarget', { document })(inheritedDisabled), false);
   let prevented = false;
-  const container = { querySelectorAll: () => [enabled, inheritedDisabled], contains: () => true };
-  const trap = handler(modalFocus, 'handleModalKeyDown', { document, containerRef: { current: container }, FOCUSABLE_SELECTOR: 'button:not(:disabled)' });
+  const container = { querySelectorAll: () => [inert, enabled, inheritedDisabled, inert], contains: () => true };
+  const isAvailableFocusTarget = handler(modalFocus, 'isAvailableFocusTarget', {
+    document, window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+  });
+  const trap = handler(modalFocus, 'handleModalKeyDown', {
+    document, containerRef: { current: container }, FOCUSABLE_SELECTOR: 'button:not(:disabled)', isAvailableFocusTarget,
+  });
   trap({ key: 'Tab', nativeEvent: {}, shiftKey: false, stopPropagation: () => {}, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(focused, 1);

@@ -18,11 +18,13 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
   const onRequest = r => {
     if(r.method()==='POST' && r.url().endsWith('/api/generation-jobs')) jobs.push(r.postDataJSON());
   };
-  const openBatch = async () => {
+  const openBatch = async (resume = false) => {
     await page.getByRole('button',{name:'Work queue',exact:true}).click();
     await page.locator('.generation-open-set:visible').click();
-    await generator.locator('.generation-sibling-count').getByText('1 / 3',{exact:true}).waitFor();
-    await generator.locator('.generation-sibling-next').click();
+    if (!resume) {
+      await generator.locator('.generation-sibling-count').getByText('1 / 3',{exact:true}).waitFor();
+      await generator.locator('.generation-sibling-next').click();
+    }
     await generator.locator('.generation-sibling-count').getByText('2 / 3',{exact:true}).waitFor();
     await stageImage.evaluate(el=>el.decode());
   };
@@ -44,12 +46,15 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
   const before = new Set((await items()).map(i=>i.id));
   page.on('request',onRequest);
   try {
-    const edit = action(generator,'Edit image');
-    await edit.waitFor({timeout:4500});await capture('generated-actions');
-    await generator.locator('.generation-secondary-actions summary').click();
-    assert.ok(await action(generator,'Use as reference image').isVisible());
-    await generator.locator('.generation-secondary-actions summary').click();
-    await edit.click();await image.evaluate(el=>el.decode());
+    const editBatchImage = async (label = 'Edit image') => {
+      const more = generator.locator('.generation-secondary-actions summary');
+      assert.equal(await action(generator,label).count(),0);
+      await more.click();
+      assert.ok(await action(generator,'Use as reference image').isVisible());
+      await action(generator,label).click();
+    };
+    await generator.locator('.review-mark').waitFor({timeout:4500});await capture('generated-actions');
+    await editBatchImage();await image.evaluate(el=>el.decode());
     assert.equal(await digest(await image.getAttribute('src')),original);assert.equal(jobs.length,0);
     await action(editor,'Original').click();
     assert.equal(await editor.getByText('Loading image…',{exact:true}).count(),0);
@@ -67,10 +72,10 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
     assert.ok(await action(editor,'Version 2').isVisible());
     await back();assert.equal(await stageImage.getAttribute('src'),base);
     await generator.locator('.generation-sibling-next').click();
-    await action(generator,'Edit image').click();await image.evaluate(el=>el.decode());
+    await editBatchImage();await image.evaluate(el=>el.decode());
     assert.equal(await action(editor,'Version 1').count(),0);
     await back();await generator.locator('.generation-sibling-previous').click();
-    await action(generator,'Continue editing').click();
+    await editBatchImage('Continue editing');
     assert.equal(await image.getAttribute('src'),three);
     const selectInHistory = async src => {
       const row=generator.locator('.generation-history-item').filter({has:page.locator('img[src='+JSON.stringify(src)+']')});
@@ -93,13 +98,13 @@ module.exports = async function generatedResultEditor({page, url, capture}) {
       page.once('dialog',async d=>{notices.push(d.message());confirm?await d.accept():await d.dismiss()});
       await close.click();
       if(!confirm){
-        assert.ok(await generator.isVisible());await action(generator,'Continue editing').click();
+        assert.ok(await generator.isVisible());await editBatchImage('Continue editing');
         assert.equal(await image.getAttribute('src'),two);assert.ok(await action(editor,'Saved').isDisabled());await back();
       }
     }
     await generator.waitFor({state:'hidden'});
     assert.equal(notices.length,2);assert.match(notices[0],/2.*(unsaved|version)|unsaved.*2/i);
-    await openBatch();await action(generator,'Edit image').click();assert.equal(await action(editor,'Version 1').count(),0);
+    await openBatch(true);await editBatchImage();assert.equal(await action(editor,'Version 1').count(),0);
     assert.equal(await digest(await image.getAttribute('src')),original);
     assert.equal((await items()).length,before.size+1);
     for(const src of [one,two,three])assert.ok((await page.request.get(new URL(src,url).href)).ok(),'discarding editor workspace must not delete job media');

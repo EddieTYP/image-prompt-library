@@ -33,6 +33,16 @@ async function responseError(response: Response) {
   return body || `${response.status} ${response.statusText}`;
 }
 
+// Bind a confirmation to the exact attempt and image the user reviewed.
+function discardRequest(job?: GenerationJobRecord): RequestInit {
+  return { method: 'POST', body: job ? JSON.stringify({
+    result_path: job.result_path,
+    result_sha256: job.result_sha256 ?? null,
+    generation_group_id: job.generation_group_id,
+    generation_group_index: job.generation_group_index,
+  }) : undefined };
+}
+
 function demoUrl(path: string) {
   const base = import.meta.env.BASE_URL || '/';
   return `${base}${path.replace(/^\/+/, '')}`;
@@ -379,8 +389,10 @@ export const api = isDemoMode ? {
   cancelGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/cancel`, { method: 'POST' }),
   retryGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/retry`, { method: 'POST' }),
   markGenerationJobFailed: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/mark-failed`, { method: 'POST' }),
-  discardGenerationJob: (id: string) => json<GenerationJobRecord>(`/api/generation-jobs/${id}/discard`, { method: 'POST' }),
-  discardAndRetryGenerationJob: (id: string) => json<GenerationJobRetryResult>(`/api/generation-jobs/${id}/discard-and-retry`, { method: 'POST' }),
+  discardGenerationJob: (id: string, checked?: GenerationJobRecord, signal?: AbortSignal) =>
+    json<GenerationJobRecord>(`/api/generation-jobs/${id}/discard`, { ...discardRequest(checked), signal }),
+  discardAndRetryGenerationJob: (id: string, checked: GenerationJobRecord) =>
+    json<GenerationJobRetryResult>(`/api/generation-jobs/${id}/discard-and-retry`, discardRequest(checked)),
   clusters: () => json<ClusterRecord[]>('/api/clusters'),
   tags: () => json<TagRecord[]>('/api/tags'),
 };

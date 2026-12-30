@@ -632,6 +632,72 @@ def test_controller_gate_spans_paid_transport_and_releases_on_finish(local, tran
     assert can_stop()
 
 
+@pytest.mark.parametrize("image_format", ["BMP", "GIF", "DDS"])
+def test_paid_history_rejects_native_only_images_before_sending(local, transport, image_format):
+    client, root = local
+    token = connect_local(client)
+    repo = GenerationJobRepository(root)
+    source = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="original"))
+    data = BytesIO()
+    Image.new("RGB", (16, 12), "seagreen").save(data, image_format)
+    result = repo.stage_result(source.id, data.getvalue(), "mislabeled.png")
+    if image_format == "DDS":
+        # Pillow supports DDS but registers no MIME type. Native history can
+        # hold a verified path for it even when the extension says PNG.
+        draft = {"source": "generated_result", "result_path": result.result_path, "source_sha256": result.result_sha256}
+    else:
+        draft = {"source": "generated_result", "draft_result_path": result.result_path,
+                 "data_url": f"data:image/{image_format.lower()};base64," + base64.b64encode(data.getvalue()).decode()}
+    native = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="draft",
+                                                parameters={"input_images": [draft]}))
+    copied = native.parameters["input_images"][0]["result_path"]
+    for path in (result.result_path, copied):
+        body = payload(input_images=[{"source": "generated_result", "result_path": path}])
+        rejected = client.post(SEND, headers=confirm(token), json=body)
+        assert rejected.status_code == 409
+        assert rejected.headers["X-Library-Conflict"] == "generation-upload-limit"
+    assert not transport[0]
+    assert len(client.get(JOBS).json()["jobs"]) == 2
+
+
+def test_paid_batch_counts_library_recorded_and_uploaded_bytes_together(local, transport, monkeypatch):
+    from backend.services import generation_jobs
+
+    client, root = local
+    token = connect_local(client)
+    raw = base64.b64decode(image())
+    item = client.post("/api/items", json={
+        "title": "Original", "prompts": [{"language": "en", "text": "Test", "is_original": True}],
+    }).json()
+    ref = client.post(f"/api/items/{item['id']}/images",
+                      files={"file": ("original.png", raw, "image/png")}, data={"role": "result_image"}).json()
+    repo = GenerationJobRepository(root)
+    job = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="source"))
+    result = repo.stage_result(job.id, raw, "source.png")
+    images = [{"source": "library", "image_id": ref["id"]},
+              {"source": "generated_result", "result_path": result.result_path},
+              {"source": "uploaded", "data_url": "data:image/png;base64," + image()}]
+    total = (root / result.result_path).stat().st_size + (root / ref["original_path"]).stat().st_size + len(raw)
+
+    def submit(refs):
+        return client.post(SEND + "/sets", headers=confirm(token, 3),
+                           json={"job": payload(input_images=refs), "count": 3})
+
+    monkeypatch.setattr(generation_jobs, "MAX_API_UPLOAD_BYTES", total - 1)
+    for offset in range(3):
+        rejected = submit(images[offset:] + images[:offset])
+        assert rejected.status_code == 409
+        assert rejected.headers["X-Library-Conflict"] == "generation-upload-limit"
+    assert not transport[0]
+    assert len(client.get(JOBS).json()["jobs"]) == 1
+    monkeypatch.setattr(generation_jobs, "MAX_API_UPLOAD_BYTES", total)
+    accepted = submit(images)
+    assert accepted.status_code == 200
+    for row in accepted.json()["jobs"]:
+        assert wait_job(client, row["id"])["status"] == "succeeded"
+    assert len(transport[0]) == 3
+
+
 def test_rejected_second_reference_leaves_no_uploaded_file(local, transport):
     client, root = local
     token = connect_local(client)
@@ -854,3 +920,39 @@ def test_vault_unlock_cannot_extend_an_expired_paid_session(monkeypatch):
     vault.read = slow_read
     with pytest.raises(api.ImageAPIError, match="Reconnect"):
         sessions.reserve(token, None, "never-reserved", 1)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_receipt_replay_preserves_verified_draft_after_discard(local, transport, count):
+    client, root = local
+    token = connect_local(client)
+    repo = GenerationJobRepository(root)
+    source = repo.create_job(GenerationJobCreate(provider="test_provider", prompt_text="draft source"))
+    original = base64.b64decode(image())
+    ready = repo.stage_result(source.id, original, "result.png")
+    draft = {"source": "generated_result", "draft_result_path": ready.result_path,
+             "data_url": "data:image/png;base64," + base64.b64encode(original).decode()}
+    repo.discard_job(source.id)
+    missing = {**draft, "draft_result_path": "generation-results/missing/result.png"}
+    refused = client.post(SEND, headers=confirm(token), json=payload(input_images=[draft, missing]))
+    assert refused.status_code == 409
+    assert refused.headers["X-Library-Conflict"] == "generation-reference-2"
+    assert not transport[0]
+    body = payload(input_images=[draft])
+    url = SEND if count == 1 else SEND + "/sets"
+    if count > 1:
+        body = {"job": body, "count": count}
+    headers = confirm(token, count)
+    result = client.post(url, json=body, headers=headers)
+    assert result.status_code == 200, result.text
+    replay = client.post(url, json=body, headers={**headers, "X-Recover-Image-Request": "only"})
+    assert replay.status_code == 200, replay.text
+    rows = lambda response: [response.json()] if count == 1 else response.json()["jobs"]
+    assert [j["id"] for j in rows(result)] == [j["id"] for j in rows(replay)]
+    for job in rows(result):
+        row = wait_job(client, job["id"])
+        assert row["status"] == "succeeded"
+        spec = row["parameters"]["input_images"][0]
+        assert "data_url" not in spec and spec["source_generation_job_id"] == source.id
+        assert (root / spec["result_path"]).read_bytes() == original
+    assert len(transport[0]) == count

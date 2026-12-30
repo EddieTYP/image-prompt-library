@@ -2595,12 +2595,21 @@ def test_posix_env_consumers_share_literal_allowlisted_parser(tmp_path):
 def test_installed_sample_data_script_imports_into_installer_library_by_default(tmp_path):
     release_dir = package_release(tmp_path, "v9.9.7-test")
 
-    prefix = tmp_path / "prefix"
+    prefix = tmp_path / "app directory"
     library = tmp_path / "installer-library"
+    # Updates use the installed Python, whose absolute path can contain spaces.
+    python = tmp_path / "Python tools" / "python"
+    python.parent.mkdir()
+    python.write_text(
+        f'#!/usr/bin/env bash\nexec {shlex.quote(git_bash_path(sys.executable))} "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    python.chmod(0o755)
     env = os.environ.copy()
     env["IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL"] = release_dir.as_uri()
     env["IMAGE_PROMPT_LIBRARY_INSTALL_SKIP_RUNTIME_SETUP"] = "1"
-    env["PYTHON"] = sys.executable
+    env["PYTHON"] = str(python)
     install = subprocess.run(
         [
             "bash",

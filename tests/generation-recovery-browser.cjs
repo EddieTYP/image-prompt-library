@@ -92,6 +92,9 @@ withLibrary(async ({ page, url, pageErrors }) => {
   await retained.waitFor();
   check(await retained.isEnabled(), 'explicitly removing the reference restores discard');
   await retained.click();
+  await one('.review-dialog[open]').waitFor();
+  check(await retained.isVisible(), 'single result stays intact until explicit confirmation');
+  await click('.review-dialog .review-confirm:enabled');
   await retained.waitFor({ state: 'hidden' });
   await close('.generation-queue-drawer.open');
 
@@ -174,10 +177,38 @@ withLibrary(async ({ page, url, pageErrors }) => {
   assert.equal(countSaves.length, 1, 'downloading must not resubmit');
   page.once('dialog', dialog => dialog.accept());
   await close('.generation-save-view');
+  // Hold a pre-save status poll. A completed conflict must read the exact
+  // job even when a list refresh is in flight or no longer includes it.
+  await page.evaluate(() => {
+    const originalFetch = window.fetch;
+    const held = new Promise(resolve => { window.releaseHistoryPoll = resolve; });
+    window.fetch = async (...args) => {
+      const response = await originalFetch(...args);
+      const path = new URL(response.url);
+      if (path.pathname === '/api/generation-jobs' && path.searchParams.get('limit') === '100') {
+        window.fetch = originalFetch;
+        window.historyPollHeld = true;
+        await held;
+      }
+      return response;
+    };
+  });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForFunction(() => window.historyPollHeld);
   await saveTrigger.click();
   assert.equal(await confirm.evaluate(el => el.tagName), 'BUTTON', 'reopening reviews the current result afresh');
   await title.fill('First title');
   assert.equal(await title.inputValue(), 'First title');
+  // Another client has claimed this result but has not committed an item yet.
+  await page.route('**/accept-as-new-item', route => route.fulfill({
+    status: 409, headers: { 'X-Library-Conflict': 'generation-save-in-progress' },
+    json: { detail: 'Generation job is already being accepted' },
+  }), { times: 1 });
+  await confirm.click();
+  await one('.generation-save-message').filter({ hasText: /being saved/i }).waitFor();
+  assert.equal(await title.inputValue(), 'First title');
+  assert.equal(await confirm.isEnabled(), true);
+  assert.equal(countSaves.length, 2, 'a pending save keeps the draft without resubmitting');
   await page.evaluate(() => {
     const originalFetch = window.fetch;
     window.fetch = async (...args) => {
@@ -195,8 +226,15 @@ withLibrary(async ({ page, url, pageErrors }) => {
   assert.match(await message.textContent(), /Reply interrupted/);
   await title.fill('Later title');
   const response = page.waitForResponse(r => r.url().endsWith('/accept-as-new-item'));
-  await confirm.click();
-  const status = (await response).status();
+  const [conflict, refreshed] = await Promise.all([
+    response,
+    page.waitForResponse(r => r.request().method() === 'GET' && /^\/api\/generation-jobs\/[^/]+$/.test(new URL(r.url()).pathname)),
+    confirm.click(),
+  ]);
+  const status = conflict.status();
+  assert.equal(new URL(refreshed.url()).pathname, new URL(conflict.url()).pathname.replace('/accept-as-new-item', ''));
+  assert.equal((await refreshed.json()).status, 'accepted');
+  await page.evaluate(() => window.releaseHistoryPoll());
   await page.waitForFunction(() => !document.querySelector('.generation-save-actions .primary:disabled'));
   check(status === 409 && await title.isVisible() && await title.inputValue() === 'Later title',
     'changed metadata after a lost response stays editable without falsely reporting success');

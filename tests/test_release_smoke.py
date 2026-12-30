@@ -32,6 +32,7 @@ def test_smoke_compares_the_archive_and_both_sidecars(tmp_path, monkeypatch):
 
 
 def test_recovery_probe_reads_the_card_and_rejects_wrong_ledgers_before_opening(tmp_path, monkeypatch):
+    monkeypatch.setenv("BASELINE_VERSION", "v0.12.0")
     library = tmp_path / "library"
     originals = library / "originals"
     originals.mkdir(parents=True)
@@ -66,3 +67,25 @@ def test_recovery_probe_reads_the_card_and_rejects_wrong_ledgers_before_opening(
     original.write_bytes(b"damaged")
     with pytest.raises(SystemExit, match="original file changed"):
         probe("upgraded")
+
+
+def test_same_schema_probe_checks_batch_results_after_restore_and_rollback(tmp_path, monkeypatch):
+    library = tmp_path / "library"
+    originals = library / "originals"
+    originals.mkdir(parents=True)
+    (originals / "release-smoke-sentinel.txt").write_text("release-smoke\n", encoding="utf-8")
+    monkeypatch.setenv("BASELINE_VERSION", "v0.13.1")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    def probe(stage):
+        monkeypatch.setattr(sys, "argv", [str(TOOL), stage, str(ROOT), str(library)])
+        smoke.main()
+
+    probe("seed")
+    probe("upgraded")
+    probe("recovered")
+    results = list((library / "generation-results").rglob("*.png"))
+    assert len(results) == 3
+    results[1].write_bytes(results[0].read_bytes())
+    with pytest.raises(SystemExit, match="batch result"):
+        probe("recovered")

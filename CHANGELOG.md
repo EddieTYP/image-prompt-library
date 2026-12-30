@@ -2,6 +2,16 @@
 
 [Latest stable release](https://github.com/EddieTYP/image-prompt-library/releases/latest) · [All releases on GitHub](https://github.com/EddieTYP/image-prompt-library/releases)
 
+## v0.14.0 · Batch Review
+
+[Release notes](docs/releases/v0.14.0.md) · [繁體中文](docs/releases/v0.14.0_zh-TW.md) · [简体中文](docs/releases/v0.14.0_zh-CN.md)
+
+- Move between a result and its prompt without losing your place in a batch. The thumbnail strip keeps images in order as jobs finish.
+- Mark results as you go or select several at once. Review the selection before discarding. The app skips results that have changed or are in use.
+- Hide finished jobs in **Work queue** and bring them back at any time. Cancelling an OpenAI API batch leaves requests already sent to the provider running.
+- A failed update check now shows an error and offers a fresh check. Windows uses the system certificate store for official release downloads unless you specify a CA file or directory.
+- The macOS and Linux installer and custom sample importer now handle Python paths with spaces. [Updating from v0.13.1](docs/TROUBLESHOOTING.md#spaces-in-the-python-path-on-macos-and-linux)
+
 ## v0.13.1 · Library Upgrade Hotfix
 
 **[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.1)** · [Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)

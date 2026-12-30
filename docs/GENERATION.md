@@ -40,9 +40,22 @@ Keys are scoped to the host account, configuration path and library path. Backup
 
 Press **G** for a new prompt. To reuse a picture, open its card and choose **Generate from prompt** for text alone or **Use as reference** to attach the selected image. Check the reference tray. You can put `{{variables}}` such as `{{subject}}` in a prompt and fill them before sending.
 
-**Generate** submits one image. The adjacent menu offers sets of 3, 5 or 10. Each result takes its own request. The app can run up to five generation jobs at a time. Leave the host running and open **Work queue** to review completed results. Copy unsent text before you reload or close the tab.
+**Generate** submits one image. **Multiple** offers sets of 3, 5 or 10. Each image takes a separate request. The app can run up to five generation jobs at a time. Leave the host running and open **Work queue** to review completed results.
 
-Choose **Save to library** to keep a result. **More details** reveals optional fields. For a set, **Save and continue** advances to the next result. You can also [edit the result first](#edit-a-result-before-saving).
+### Review a batch
+
+Select a thumbnail to jump to that image. The order stays the same even when later requests finish first.
+
+| Goal | Steps |
+| --- | --- |
+| Keep a result | Choose **Save to library**, check the title and choose **Save and continue** if another result is ready. You can also [edit the result first](#edit-a-result-before-saving). |
+| Change the prompt | On image 5, choose **Edit prompt**. Use **Back to image 5** to check the picture again. Copy unsent text before reloading or closing the tab. |
+| Decide as you go | **Mark to discard** moves on when another result is available. **Undo mark** returns to the previous choice. Open **Review selection** to check your marks. |
+| Select several at once | Choose **Select images**, pick the thumbnails, then **Review selection**. Use **Change selection** to revise the list. |
+
+Marking or selecting images leaves the files in place. **Confirming the discard permanently removes the selected images.** Saved images and results in use stay protected. If a result changed in another tab, check the remaining selection before trying again.
+
+In **Work queue**, **Hide finished** keeps the whole batch visible while any image still needs attention. Use **Show finished** to see the full history again. For OpenAI API batches, **Cancel queued** leaves requests already sent to the provider running. Check [usage](https://platform.openai.com/usage) before sending a replacement.
 
 ### Read the quality and size
 

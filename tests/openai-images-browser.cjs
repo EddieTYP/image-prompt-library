@@ -74,6 +74,17 @@ withLibrary(async ({ page, url, pageErrors }) => {
     await action(dialog, 'Cancel').click();
     assert.deepEqual(await calls(), []);
     assert.equal(await prompt.inputValue(), 'Test for the API mode');
+    // A restored reference may only have a recorded path. The host checks
+    // its actual bytes and can reject before sending anything to the provider.
+    await page.route('**/api/generation-jobs/openai-images', route => route.fulfill({
+      status: 409, headers: { 'X-Library-Conflict': 'generation-upload-limit' },
+      json: { detail: 'Check image type and combined upload size' },
+    }), { times: 1 });
+    await generate.click();
+    await submit.click();
+    await studio.getByText('Use PNG, JPEG or WebP files up to 30 MB in total.', { exact: true }).waitFor();
+    assert.equal(await prompt.inputValue(), 'Test for the API mode');
+    assert.deepEqual(await calls(), []);
     await generate.click();
     await submit.click();
     await action(studio, 'Edit image').waitFor();
@@ -156,7 +167,7 @@ withLibrary(async ({ page, url, pageErrors }) => {
     await action(page,'Work queue').click();
     await page.locator('.generation-queue-result-main').filter({has:page.locator('img[data-queue-src='+JSON.stringify(repairedPath)+']')}).click();
     await action(studio,'Edit image').waitFor();
-    assert.equal(await action(studio,'Use these settings').count(),0);
+    assert.equal(await action(studio,'Edit from this prompt').count(),0);
     await studio.locator('.generation-secondary-actions summary').click();
     assert.equal(await studio.getByRole('button',{name:/Discard and (regenerate|retry)/i}).count(),0);
     await action(studio,'Edit image').click();

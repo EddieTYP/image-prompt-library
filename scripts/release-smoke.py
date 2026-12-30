@@ -37,14 +37,48 @@ def read_ledger(database):
         return [row[0] for row in db.execute("SELECT version FROM schema_migrations ORDER BY rowid")]
 
 
-def first_launch(root, library, command):
+def seed_batch(library):
+    """Stage three distinct local results without contacting a provider."""
+    from backend.schemas import GenerationJobCreate
+    from backend.services.generation_jobs import GenerationJobRepository
+    from PIL import Image
+
+    repo = GenerationJobRepository(library)
+    batch = repo.create_job_set(GenerationJobCreate(provider="release_fixture", prompt_text=PROMPT), 3)
+    for job in batch.jobs:
+        with BytesIO() as data:
+            Image.new("RGB", (8, 8), (0, job.generation_group_index, 255)).save(data, "PNG")
+            repo.stage_result(job.id, data.getvalue(), "result.png")
+
+
+def check_batch(library):
+    from backend.services.generation_jobs import GenerationJobRepository
+    from PIL import Image
+
+    with closing(sqlite3.connect((library / "db.sqlite").resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        (group_id,), = db.execute("SELECT generation_group_id FROM generation_sets")
+    batch = GenerationJobRepository(library).get_generation_set(group_id)
+    if len(batch.jobs) != 3 or batch.succeeded != 3:
+        raise SystemExit("Expected all three unsaved batch results.")
+    for index, job in enumerate(batch.jobs, 1):
+        if job.generation_group_index != index or job.prompt_text != PROMPT or not job.result_path:
+            raise SystemExit("The batch result order or prompt changed.")
+        data = (library / job.result_path).read_bytes()
+        if hashlib.sha256(data).hexdigest() != job.result_sha256:
+            raise SystemExit("A batch result changed.")
+        with Image.open(BytesIO(data)) as picture:
+            if picture.size != (8, 8) or picture.getpixel((0, 0)) != (0, index, 255):
+                raise SystemExit("A batch result belongs to the wrong slot.")
+
+
+def first_launch(root, library, command, *, migrating):
     from backend.services.library_archives import verify_backup
 
     prefix = root.parents[2]
     backups = prefix.with_name(prefix.name + ".backups")
     before = read_ledger(library / "db.sqlite")
-    if not before[-1].startswith("012_") or any(backups.glob("*.tar.gz")):
-        raise SystemExit("Expected the untouched v0.12.0 database and a clean backup location.")
+    if not before[-1].startswith("012_" if migrating else "013_") or any(backups.glob("*.tar.gz")):
+        raise SystemExit("Expected the original baseline database and a clean backup location.")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -83,6 +117,10 @@ def first_launch(root, library, command):
             server.terminate()
             server.wait(timeout=30)
 
+    if not migrating:
+        if read_ledger(library / "db.sqlite") != before:
+            raise SystemExit("Unexpected migration on a same-schema update.")
+        return
     archive, = backups.glob("*.tar.gz")
     if verify_backup(archive)["migrations"] != before:
         raise SystemExit("Automatic backup did not preserve the pre-upgrade schema.")
@@ -115,11 +153,15 @@ def main():
     from PIL import Image
 
     database = library / "db.sqlite"
+    baseline = os.environ.get("BASELINE_VERSION", "v0.12.0")
+    if baseline not in {"v0.12.0", "v0.13.1"}:
+        raise SystemExit("Unsupported baseline for the library smoke test.")
+    migrating = baseline == "v0.12.0"
     if stage == "launch":
-        first_launch(root, library, *args)
+        first_launch(root, library, *args, migrating=migrating)
     if stage == "seed":
-        if database.exists() or not MIGRATIONS[-1].startswith("012_"):
-            raise SystemExit("Expected a fresh v0.12.0 installation.")
+        if database.exists() or not MIGRATIONS[-1].startswith("012_" if migrating else "013_"):
+            raise SystemExit(f"Expected a fresh {baseline} installation.")
         repo = ItemRepository(library)
         repo.create_item(ItemCreate(title="Release smoke", prompts=[PromptIn(language="en", text=PROMPT)]),
                          forced_id=ITEM)
@@ -127,12 +169,17 @@ def main():
             Image.new("RGB", (8, 8), "seagreen").save(data, "PNG")
             stored = store_image(library, data.getvalue())
         repo.add_image(ITEM, StoredImageInput(**asdict(stored)))
+        if not migrating:
+            seed_batch(library)
 
     # Opening the repository runs migrations. Check the existing ledger first
     # so a missing restore or an accidental upgrade cannot pass as recovery.
     ledger = read_ledger(database)
-    if ledger != MIGRATIONS or ("013_item_write_receipts.sql" in ledger) != (stage in {"launch", "upgraded"}):
+    expect_013 = not migrating or stage in {"launch", "upgraded"}
+    if ledger != MIGRATIONS or ("013_item_write_receipts.sql" in ledger) != expect_013:
         raise SystemExit("Unexpected release smoke database version.")
+    if not migrating:
+        check_batch(library)
     item = ItemRepository(library).get_item(ITEM)
     if item.title != "Release smoke" or [prompt.text for prompt in item.prompts] != [PROMPT]:
         raise SystemExit("The original card or prompt was lost.")

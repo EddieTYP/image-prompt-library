@@ -13,7 +13,7 @@ export type GenerationRetryGroupResolution = {
  * one-based slot metadata is trusted; a retry without it stays standalone.
  */
 export function generationRetryGroupFields(job?: GenerationJobRecord): GenerationRetryGroupFields | undefined {
-  if (!job || job.generation_group_id || typeof job.metadata?.retry_of_generation_job_id !== 'string') return undefined;
+  if (!job || job.generation_group_id || job.metadata?.retry_group_unverified === true || typeof job.metadata?.retry_of_generation_job_id !== 'string') return undefined;
   const metadata = job.metadata || {};
   const generationGroupId = typeof metadata.generation_group_id === 'string'
     ? metadata.generation_group_id
@@ -51,7 +51,7 @@ export function resolveGenerationRetryGroup(
 ): GenerationRetryGroupResolution | undefined {
   const ownFields = explicitGenerationGroupFields(job) || generationRetryGroupFields(job);
   const retryOf = job.metadata?.retry_of_generation_job_id;
-  if (typeof retryOf !== 'string') return undefined;
+  if (typeof retryOf !== 'string' || job.metadata?.retry_group_unverified === true) return undefined;
   const jobsById = new Map(jobs.map(candidate => [candidate.id, candidate]));
   const visited = new Set([job.id]);
   const ancestorIds: string[] = [];
@@ -63,9 +63,16 @@ export function resolveGenerationRetryGroup(
     visited.add(parentId);
     const parent = jobsById.get(parentId);
     if (!parent) return fields ? { fields, sourceJob, ancestorIds } : undefined;
+    const childId = ancestorIds.at(-1) || job.id;
+    if (parent.provider !== job.provider || (parent.source_item_id ?? null) !== (job.source_item_id ?? null)
+        || parent.metadata?.retry_group_unverified === true
+        || (parent.metadata?.retried_by_generation_job_id && parent.metadata.retried_by_generation_job_id !== childId)) return undefined;
     ancestorIds.push(parent.id);
     const parentExplicitFields = explicitGenerationGroupFields(parent);
     const parentFields = parentExplicitFields || generationRetryGroupFields(parent);
+    if (fields && parentFields && (parentFields.generation_group_id !== fields.generation_group_id
+        || parentFields.generation_group_index !== fields.generation_group_index
+        || parentFields.generation_group_size !== fields.generation_group_size)) return undefined;
     if (!fields && parentFields) fields = parentFields;
     if (!sourceJob && parentExplicitFields) sourceJob = parent;
     const nextRetryOf = parent.metadata?.retry_of_generation_job_id;
@@ -239,10 +246,33 @@ export function reconcileGenerationReviewSession(
   jobs: GenerationJobRecord[],
 ): GenerationReviewSession {
   const byIndex = groupJobsByStableSlot(jobs, session.generationGroupId);
+  const byId = new Map(jobs.map(job => [job.id, job]));
   let changed = false;
   const slots = session.slots.map(slot => {
-    const currentJob = slot.currentJobId ? jobs.find(job => job.id === slot.currentJobId) : undefined;
+    const currentJob = slot.currentJobId ? byId.get(slot.currentJobId) : undefined;
     if (currentJob) {
+      // A retry in another tab may leave its failed ancestor in the history
+      // page. Accept only reciprocal links that stay in this batch and slot.
+      let latest = currentJob;
+      const visited = new Set<string>();
+      while (latest.status === 'failed' || latest.status === 'discarded') {
+        const id = latest.metadata?.retried_by_generation_job_id;
+        const next = typeof id === 'string' ? byId.get(id) : undefined;
+        if (!next || next.metadata?.retry_of_generation_job_id !== latest.id ||
+            next.provider !== latest.provider || (next.source_item_id ?? null) !== (latest.source_item_id ?? null) ||
+            next.generation_group_size !== session.generationGroupSize ||
+            next.generation_group_id !== session.generationGroupId || next.generation_group_index !== slot.index) break;
+        visited.add(latest.id);
+        if (visited.has(next.id)) { latest = currentJob; break; }
+        latest = next;
+      }
+      if (latest !== currentJob) {
+        changed = true;
+        return {
+          index: slot.index, originalJobId: slot.originalJobId || currentJob.id, currentJobId: latest.id,
+          resultPath: latest.result_path || undefined, ...generationReviewAcceptance(latest),
+        };
+      }
       if (currentJob.status === 'accepted' && currentJob.accepted_destination !== undefined) {
         const accepted = generationReviewAcceptance(currentJob);
         const resolution = accepted.resolution || slot.resolution || 'saved';
@@ -265,9 +295,7 @@ export function reconcileGenerationReviewSession(
       currentJobId: job.id,
       originalJobId: slot.originalJobId || job.id,
       ...generationReviewAcceptance(job),
-      resultPath: ['discarded', 'cancelled', 'failed'].includes(job.status)
-        ? undefined
-        : slot.resultPath || job.result_path || undefined,
+      resultPath: ['discarded', 'cancelled', 'failed'].includes(job.status) ? undefined : job.result_path || undefined,
     };
   });
   return changed ? { ...session, slots } : session;
@@ -343,6 +371,7 @@ export function generationReviewNext(
   jobs: GenerationJobRecord[],
   session: GenerationReviewSession,
   currentJobId?: string,
+  skipIds: readonly string[] = [],
 ): GenerationJobRecord | undefined {
   if (!session.slots.length) return undefined;
   const currentSlot = session.slots.findIndex(slot => slot.currentJobId === currentJobId);
@@ -353,7 +382,7 @@ export function generationReviewNext(
     const candidate = slot.currentJobId
       ? jobs.find(job => job.id === slot.currentJobId)
       : jobs.find(job => job.generation_group_id === session.generationGroupId && job.generation_group_index === slot.index);
-    if (isActionableGenerationResult(candidate)) return candidate;
+    if (candidate && !skipIds.includes(candidate.id) && isActionableGenerationResult(candidate)) return candidate;
   }
   return undefined;
 }
@@ -371,10 +400,12 @@ export function generationReviewSummary(
   let attached = 0;
   let discarded = 0;
   let failedOrCancelled = 0;
+  let hasFailure = false;
   session.slots.forEach(slot => {
     const job = slot.currentJobId
       ? jobs.find(candidate => candidate.id === slot.currentJobId)
       : jobs.find(candidate => candidate.generation_group_id === session.generationGroupId && candidate.generation_group_index === slot.index);
+    if ((slot.resolution || job?.status) === 'failed') hasFailure = true;
     if (slot.resolution === 'saved') saved += 1;
     else if (slot.resolution === 'attached') attached += 1;
     else if (slot.resolution === 'discarded') discarded += 1;
@@ -389,6 +420,8 @@ export function generationReviewSummary(
     else if (!job) pendingGeneration += 1;
   });
   const resolved = saved + attached + discarded + failedOrCancelled;
+  const needsCleanup = jobs.some(job => job.generation_group_id === session.generationGroupId &&
+    job.status === 'discarded' && job.metadata?.discard_repair_pending === true);
   return {
     total: session.generationGroupSize,
     actionable,
@@ -399,7 +432,7 @@ export function generationReviewSummary(
     discarded,
     failedOrCancelled,
     resolved,
-    complete: actionable === 0 && pendingGeneration === 0 && pendingRetry === 0,
+    complete: !hasFailure && !needsCleanup && actionable === 0 && pendingGeneration === 0 && pendingRetry === 0,
   };
 }
 

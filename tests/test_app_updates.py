@@ -1,8 +1,13 @@
 import json
 import os
+import ssl
 import subprocess
+import sys
 from contextlib import closing
+from http.client import IncompleteRead
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 from fastapi import HTTPException
@@ -19,6 +24,7 @@ from backend.schemas import GenerationJobCreate
 @pytest.fixture(autouse=True)
 def reset_update_check_cache(monkeypatch):
     monkeypatch.setattr("backend.routers.app_updates._UPDATE_CHECK_CACHE", None)
+    app_updates._manifest_capabilities.cache_clear()
 
 
 def write_release_assets(root: Path, version: str = "v9.9.9"):
@@ -360,6 +366,40 @@ def test_latest_web_redirect_avoids_rate_limited_api(monkeypatch):
     assert latest_complete_release() == "v2.0.0"
 
 
+@pytest.mark.parametrize("platform,override", [
+    ("win32", None),
+    ("win32", "SSL_CERT_FILE"),
+    ("win32", "SSL_CERT_DIR"),
+    ("win32", "IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL"),
+    ("darwin", None),
+    ("linux", None),
+])
+def test_only_official_windows_downloads_use_native_trust(monkeypatch, platform, override):
+    for key in ("SSL_CERT_FILE", "SSL_CERT_DIR", "IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    if override:
+        monkeypatch.setenv(override, "https://mirror.example.invalid" if override.startswith("IMAGE") else "test-ca")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setitem(sys.modules, "truststore", SimpleNamespace(SSLContext=ssl.SSLContext))
+    calls = []
+
+    def reject(request, **options):
+        calls.append(options)
+        raise ssl.SSLCertVerificationError()
+
+    monkeypatch.setattr(app_updates, "urlopen", reject)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        app_updates._open_release_url(app_updates.LATEST_RELEASE_URL, timeout=5)
+    assert len(calls) == 1  # Never retry a failed verification with weaker settings.
+    options = calls[0]
+    assert options["timeout"] == 5
+    if platform == "win32" and not override:
+        assert options["context"].check_hostname
+        assert options["context"].verify_mode == ssl.CERT_REQUIRED
+    else:
+        assert "context" not in options
+
+
 def test_manual_refresh_retries_the_same_manifest_after_timeout(monkeypatch):
     monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
     monkeypatch.setattr(app_updates, "resolve_url", lambda *_args, **_kw:
@@ -378,10 +418,244 @@ def test_manual_refresh_retries_the_same_manifest_after_timeout(monkeypatch):
         })
 
     monkeypatch.setattr(app_updates, "open_url_text", manifest)
-    assert app_updates.cached_latest_complete_release() is None
+    with pytest.raises(app_updates.ReleaseCheckError):
+        app_updates.cached_latest_complete_release()
     assert app_updates.cached_latest_complete_release(force_refresh=True) == "v2.0.0"
     assert app_updates.release_manifest_is_compatible("v2.0.0", managed=True)
     assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("failure", ["tls", "timeout", "truncated", "malformed", "wrong-version"])
+def test_unknown_manifest_shows_a_retryable_error(tmp_path, monkeypatch, failure):
+    from ssl import SSLCertVerificationError
+    from urllib.error import URLError
+
+    enable_packaged_mode(tmp_path, monkeypatch)
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    monkeypatch.setattr(app_updates, "resolve_url", lambda *_a, **_k:
+                        "https://github.com/EddieTYP/image-prompt-library/releases/tag/v2.0.0")
+    monkeypatch.setattr(app_updates, "github_release_versions", lambda **kwargs: pytest.fail("unverified fallback"))
+    valid = {
+        "name": "image-prompt-library", "version": "v2.0.0",
+        "artifact": "image-prompt-library-v2.0.0.tar.gz",
+        "capabilities": ["windows-powershell-v1", "posix-shell-v1", "managed-update-v1"],
+    }
+    calls = []
+
+    def fetch(url, **kwargs):
+        calls.append(url)
+        if len(calls) > 1:
+            return json.dumps(valid)
+        if failure == "tls":
+            raise URLError(SSLCertVerificationError("unknown issuer"))
+        if failure == "timeout":
+            raise TimeoutError()
+        if failure == "truncated":
+            raise IncompleteRead(b"{")
+        if failure == "malformed":
+            return "{"
+        return json.dumps({**valid, "version": "v1.0.0"})
+
+    monkeypatch.setattr(app_updates, "open_url_text", fetch)
+    with local_client(create_app(library_path=tmp_path / "library")) as client:
+        for _ in range(2):
+            status = client.get("/api/update-status")
+            assert status.status_code == 200
+            body = status.json()
+            assert body["error"] == "Could not check for updates"
+            assert not body["update_available"] and body["latest_version"] is None
+        assert len(calls) == 1
+        retry = client.get("/api/update-status?refresh=true").json()
+        assert retry["error"] is None and retry["update_available"]
+        assert retry["latest_version"] == "v2.0.0" and retry["update_capability"] == "in_app"
+        assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_cached_release_with_unavailable_managed_manifest_returns_an_error(tmp_path, monkeypatch):
+    enable_packaged_mode(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_updates, "cached_latest_complete_release", lambda **kwargs: "v2.0.0")
+    monkeypatch.setattr(app_updates, "release_manifest_is_compatible",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(app_updates.ReleaseCheckError()))
+    with local_client(create_app(library_path=tmp_path / "library")) as client:
+        answer = client.get("/api/update-status")
+        assert answer.status_code == 200
+        assert answer.json()["error"] == "Could not check for updates"
+
+
+@pytest.mark.parametrize("failed_tag", ["v2.0.0", "v1.0.0"])
+def test_api_fallback_does_not_confuse_failed_manifest_with_incompatibility(monkeypatch, failed_tag):
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    monkeypatch.setattr(app_updates, "resolve_url", lambda *_a, **_k: "")
+    checked = []
+    releases = [
+        {
+            "tag_name": tag,
+            "assets": [{"name": f"image-prompt-library-{tag}.{ext}"}
+                       for ext in ("tar.gz", "tar.gz.sha256", "manifest.json")],
+        }
+        for tag in ("v1.0.0", "v2.0.0")
+    ]
+
+    def fetch(url, **kwargs):
+        if "api.github.com" in url:
+            return json.dumps(releases)
+        tag = url.split("/")[-2]
+        checked.append(tag)
+        if tag == failed_tag:
+            raise TimeoutError()
+        return json.dumps({
+            "name": "image-prompt-library", "version": tag,
+            "artifact": f"image-prompt-library-{tag}.tar.gz",
+            "capabilities": ["posix-shell-v1", "windows-powershell-v1"],
+        })
+
+    monkeypatch.setattr(app_updates, "open_url_text", fetch)
+    if failed_tag == "v2.0.0":
+        with pytest.raises(app_updates.ReleaseCheckError):
+            app_updates.latest_complete_release()
+    else:
+        assert app_updates.latest_complete_release() == "v2.0.0"
+    assert checked == ["v2.0.0"]
+
+
+@pytest.mark.parametrize("at", ["discovery", "checksum", "archive"])
+def test_manifest_failure_before_install_preserves_generation_jobs(tmp_path, monkeypatch, at):
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    enable_packaged_mode(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_updates, "resolve_url", lambda *_a, **_k:
+                        "https://github.com/EddieTYP/image-prompt-library/releases/tag/v2.0.0")
+
+    def unavailable(url, **kwargs):
+        if at == "discovery":
+            raise TimeoutError()
+        if url.endswith(".sha256"):
+            if at == "checksum":
+                raise IncompleteRead(b"0")
+            return "0" * 64
+        return json.dumps({
+            "name": "image-prompt-library", "version": "v2.0.0",
+            "artifact": "image-prompt-library-v2.0.0.tar.gz", "sha256": "0" * 64,
+            "capabilities": ["posix-shell-v1", "windows-powershell-v1", "managed-update-v1"],
+        })
+
+    def interrupted(*args, **kwargs):
+        assert at == "archive"
+        raise IncompleteRead(b"")
+
+    monkeypatch.setattr(app_updates, "open_url_text", unavailable)
+    monkeypatch.setattr(app_updates, "urlopen", interrupted)
+    app = create_app(library_path=tmp_path / "library")
+    with local_client(app) as client:
+        repo = GenerationJobRepository(app.state.library_path)
+        queued = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="queued"))
+        running = repo.create_job(GenerationJobCreate(provider="manual_upload", prompt_text="running"))
+        repo.mark_running(running.id)
+        result = client.post("/api/app-update/jobs", json={
+            "target_version": "v2.0.0", "cancel_active_generation_jobs": True,
+        })
+        assert result.status_code == 409
+        assert result.json()["detail"]["error"] == "release_check_failed"
+        assert repo.get_job(queued.id).status == "queued"
+        assert repo.get_job(running.id).status == "running"
+        assert not app.state.handoffs
+        assert client.get("/api/app-update/progress").json()["job"] is None
+
+
+def _github_assets(tag):
+    return [{"name": f"image-prompt-library-{tag}.{ext}"}
+            for ext in ("tar.gz", "tar.gz.sha256", "manifest.json")]
+
+
+@pytest.mark.parametrize("inventory", ["absent", "unknown", "listed", "malformed"])
+def test_latest_404_requires_confirmation_from_release_inventory(monkeypatch, inventory):
+    latest = "v2.0.0"
+    older = "v1.0.0"
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    monkeypatch.setattr(app_updates, "resolve_url", lambda *a, **kw:
+                        "https://github.com/EddieTYP/image-prompt-library/releases/tag/" + latest)
+    releases = [{"tag_name": older, "assets": _github_assets(older)}]
+    if inventory != "unknown":
+        assets = {"absent": [], "listed": _github_assets(latest), "malformed": [None]}
+        releases.append({"tag_name": latest, "assets": assets[inventory]})
+
+    def fetch(url, **kwargs):
+        if "api.github.com" in url:
+            return json.dumps(releases)
+        if latest in url:
+            raise HTTPError(url, 404, "missing", {}, None)
+        return json.dumps({"name": "image-prompt-library", "version": older,
+                           "artifact": f"image-prompt-library-{older}.tar.gz",
+                           "capabilities": ["posix-shell-v1", "windows-powershell-v1"]})
+
+    monkeypatch.setattr(app_updates, "open_url_text", fetch)
+    if inventory == "absent":
+        assert app_updates.latest_complete_release() == older
+    else:
+        with pytest.raises(app_updates.ReleaseCheckError):
+            app_updates.latest_complete_release()
+
+
+@pytest.mark.parametrize("response", [200, 404, 503, "invalid", "timeout"])
+def test_partial_mirror_checks_its_own_manifests(monkeypatch, response):
+    mirror = "https://mirror.example.invalid/releases"
+    monkeypatch.setenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", mirror)
+    tags = ["v3.0.0", "v2.0.0", "v1.0.0"]
+    monkeypatch.setattr(app_updates, "github_latest_release_version", lambda: tags[0])
+    seen = []
+
+    def fetch(url, **kwargs):
+        if "api.github.com" in url:
+            return json.dumps([{"tag_name": tag, "assets": _github_assets(tag)} for tag in tags])
+        assert url.startswith(mirror + "/")
+        version = url.split("/")[-2]
+        seen.append(version)
+        if version == tags[0] or (version == tags[1] and response in (200, 404)):
+            raise HTTPError(url, 404, "not mirrored", {}, None)
+        if response == "timeout":
+            raise TimeoutError()
+        if response == "invalid":
+            return "{}"
+        if response != 200:
+            raise HTTPError(url, response, "unavailable", {}, None)
+        return json.dumps({"name": "image-prompt-library", "version": version,
+                           "artifact": f"image-prompt-library-{version}.tar.gz",
+                           "capabilities": ["posix-shell-v1", "windows-powershell-v1"]})
+
+    monkeypatch.setattr(app_updates, "open_url_text", fetch)
+    if response == 200:
+        assert app_updates.latest_complete_release() == tags[-1]
+    else:
+        with pytest.raises(app_updates.ReleaseCheckError):
+            app_updates.latest_complete_release()
+    assert seen == (tags if response in (200, 404) else tags[:2])
+
+
+def test_old_inventory_does_not_break_newer_verified_update(monkeypatch):
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    releases = [{"tag_name": "v1.0.0", "assets": None},
+                {"tag_name": "v2.0.0", "assets": _github_assets("v2.0.0")}]
+    manifest = {"name": "image-prompt-library", "version": "v2.0.0",
+                "artifact": "image-prompt-library-v2.0.0.tar.gz",
+                "capabilities": ["posix-shell-v1", "windows-powershell-v1"]}
+    monkeypatch.setattr(app_updates, "open_url_text",
+                        lambda url, **kw: json.dumps(releases if "api.github.com" in url else manifest))
+    assert app_updates.github_release_versions(limit=1) == ["v2.0.0"]
+    assert not app_updates.release_manifest_is_compatible("v2.0.0", managed=True)
+
+
+def test_pre_capability_release_is_incompatible_but_malformed_metadata_is_an_error(monkeypatch):
+    tag = "v0.7.10"
+    manifest = {"schema_version": 1, "name": "image-prompt-library", "version": tag,
+                "artifact": f"image-prompt-library-{tag}.tar.gz"}
+    monkeypatch.delenv("IMAGE_PROMPT_LIBRARY_RELEASE_BASE_URL", raising=False)
+    monkeypatch.setattr(app_updates, "open_url_text", lambda url, **kw: json.dumps(
+        [{"tag_name": tag, "assets": _github_assets(tag)}] if "api.github.com" in url else manifest))
+    assert app_updates.github_release_versions() == []
+    for bad in ({"schema_version": 2}, {"capabilities": None}, {"capabilities": [1]}):
+        app_updates._manifest_capabilities.cache_clear()
+        manifest.update(bad)
+        with pytest.raises(app_updates.ReleaseCheckError):
+            app_updates.github_release_versions()
 
 
 def test_incompatible_latest_falls_back_to_older_compatible_release(monkeypatch):

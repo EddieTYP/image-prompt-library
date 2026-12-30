@@ -82,6 +82,8 @@ image-prompt-library sample-data zh_hant awesome-gpt-image-2
 
 ## 需要帮助？
 
+[下一版 v0.14.0 · 批量选图](docs/releases/v0.14.0_zh-CN.md) 介绍如何挑选图片、修改提示词和找到未完成的任务。
+
 无法启动时，先执行 `image-prompt-library status` 和 `image-prompt-library doctor`。[故障排查](docs/TROUBLESHOOTING.md) · [安装和更新](docs/INSTALLATION.md) · [生成和编辑](docs/GENERATION.md) · [备份和还原](docs/BACKUP_AND_RESTORE.md) · [开发](docs/DEVELOPMENT.md) · [参与贡献](CONTRIBUTING.md) · [开发计划](ROADMAP.md)
 
 程序采用 [MIT 许可](LICENSE)。[第三方声明](NOTICE) · [示例来源及许可](sample-data/ATTRIBUTION.md)

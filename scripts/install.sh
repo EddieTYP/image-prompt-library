@@ -587,9 +587,13 @@ if require_runtime and not (runtime.is_file() and os.access(runtime, os.X_OK)):
 PY
 }
 
+new_nonce() {
+  "$PYTHON_BIN" -c 'import uuid; print(uuid.uuid4().hex)'
+}
+
 offline_health_check() {
   local target="$1" expected="$2" nonce
-  nonce="$($PYTHON_BIN -c 'import uuid; print(uuid.uuid4().hex)')"
+  nonce="$(new_nonce)"
   HEALTH_DIR="$PREFIX/.health-$nonce"
   mkdir "$HEALTH_DIR"
   IMAGE_PROMPT_LIBRARY_PATH="$HEALTH_DIR/library" \
@@ -749,7 +753,7 @@ python_download "$MANIFEST_URL" "$MANIFEST_PATH"
 python_download "$ARTIFACT_URL" "$ARTIFACT_PATH"
 python_download "$CHECKSUM_URL" "$CHECKSUM_PATH"
 prepare_release_verifier "$MANIFEST_PATH" "$ARTIFACT_PATH" "$CHECKSUM_PATH" "$VERSION" "$VERIFY_SCRIPT"
-STAGING_DIR="$VERSIONS_DIR/.staging-$($PYTHON_BIN -c 'import uuid; print(uuid.uuid4().hex)')"
+STAGING_DIR="$VERSIONS_DIR/.staging-$(new_nonce)"
 "$PYTHON_BIN" "$VERIFY_SCRIPT" --version "$VERSION" --manifest "$MANIFEST_PATH" --artifact "$ARTIFACT_PATH" --checksum "$CHECKSUM_PATH" --capability posix-shell-v1 --extract-to "$STAGING_DIR"
 if "$PYTHON_BIN" - "$MANIFEST_PATH" <<'PY'
 import json

@@ -29,7 +29,7 @@ export function generationQualityInfo(job: GenerationJobRecord, t: Translator) {
   const pixels = job.result_width && job.result_height ? `${job.result_width} × ${job.result_height} px` : '';
   const summary = route || [
     requested && `${t('qualityRequested')} ${from}`,
-    completed && (reported ? `${t('qualityReported')} ${to}` : to),
+    completed && (reported ? `${t('qualityReported')} ${to}` : t('reviewNoQuality')),
   ].filter(Boolean).join(' · ');
   const source = job.provider === 'openai_images_api' && !route ? 'OpenAI API' : '';
   const tokens = (usage: unknown) => {

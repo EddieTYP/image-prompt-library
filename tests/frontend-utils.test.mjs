@@ -3,12 +3,19 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
-async function importTypescript(relativePath) {
+async function typescriptUrl(relativePath, dependencies = {}) {
   const source = await readFile(new URL(relativePath, import.meta.url), 'utf8');
   const javascript = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`);
+  const resolved = Object.entries(dependencies).reduce(
+    (code, [name, url]) => code.replace(`from '${name}'`, `from '${url}'`), javascript,
+  );
+  return `data:text/javascript;base64,${Buffer.from(resolved).toString('base64')}`;
+}
+
+async function importTypescript(relativePath, dependencies) {
+  return import(await typescriptUrl(relativePath, dependencies));
 }
 
 const {
@@ -53,6 +60,12 @@ const {
   resolveGenerationRetryGroup,
   retainPendingRetryJobIds,
 } = await importTypescript('../frontend/src/utils/generationSiblings.ts');
+const {
+  reviewSlots, progressForReview, lastReviewPosition, rememberReviewPosition, sameDiscardResult, fitsApiUploads,
+  imageCount, cancellationMessage, referenceIndex,
+} = await importTypescript('../frontend/src/utils/generationReview.ts', {
+  './generationSiblings': await typescriptUrl('../frontend/src/utils/generationSiblings.ts'),
+});
 const { makeTranslator } = await importTypescript('../frontend/src/utils/i18n.ts');
 const { submitGenerationRequest, prepareGenerationRequest } = await importTypescript('../frontend/src/utils/generationSubmission.ts');
 const { generationQualityInfo, loadGenerationQuality, saveGenerationQuality, normalizeGenerationQuality, GENERATION_QUALITY_STORAGE_KEY } = await importTypescript('../frontend/src/utils/generationQuality.ts');
@@ -61,6 +74,7 @@ test('interrupted save messages explain the available action in each language', 
   for (const [language, download, resume] of [['en', 'download', 'same save'], ['zh_hant', '下載', '再儲存'], ['zh_hans', '下载', '再保存']]) {
     const t = makeTranslator(language);
     const explain = conflict => generationSaveError(Object.assign(new Error('server detail'), {conflict}), t, 'fallback');
+    assert.match(explain('generation-save-in-progress'), {en: /being saved/, zh_hant: /正在儲存/, zh_hans: /正在保存/}[language]);
     assert.ok(explain('generation-save-target-lost').includes(download));
     assert.ok(explain('generation-save-interrupted').includes(resume));
     assert.equal(explain('generation-save-changed'), t('generationSaveChanged'));
@@ -76,7 +90,7 @@ test('result quality separates requested settings, provider reports and decoded 
   assert.equal(mismatch.detail, 'Requested High · Reported Low · 320 × 240 px');
   assert.equal(mismatch.mismatch, true);
   assert.equal(mismatch.short, 'High → Low');
-  assert.equal(info({ quality: 'high' }).detail, 'Requested High · No report · 320 × 240 px');
+  assert.equal(info({ quality: 'high' }).detail, 'Requested High · Provider did not report quality · 320 × 240 px');
   assert.equal(info({ quality: 'high' }).short, 'High → No report');
   assert.equal(info({ quality: 'high' }).mismatch, false);
   assert.equal(generationQualityInfo(result, makeTranslator('zh_hant')).short, '高 → 未回報');
@@ -179,16 +193,17 @@ test('partial generation polling failures preserve active jobs and recover witho
   const source = (await readFile(new URL('../frontend/src/components/GenerationPanel.tsx', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
   const refreshFunctions = source.slice(source.indexOf('  const refreshJobs = async'), source.indexOf('\n  useEffect(() => {\n    let cancelled = false;', source.indexOf('  const refreshJobs = async')));
   const harness = ts.transpileModule(`
-    return async function(api, initialJobId) {
+    return async function(api, initialJobId, returnTo) {
       const active = { id: 'active', status: 'running' };
       const jobsRef = { current: [active] };
       const jobsRequestRef = { current: 0 }, generationSetRequestRef = { current: 0 };
+      const previewRequestRef = { current: undefined };
       const statusRefreshRequestRef = { current: 0 }, statusRefreshBusyRef = { current: false };
       const initialFocusAppliedRef = { current: false };
       const item = undefined, activeGenerationSet = undefined, historyReviewJobId = undefined;
       const reviewJob = undefined, batchReviewSession = undefined, activeJobId = 'active';
       const MAX_OPEN_CONTEXT_ACTIVE_FETCHES = 10;
-      const generationReviewOpenContext = () => initialJobId ? undefined : { jobs: [active] };
+      const generationReviewOpenContext = () => initialJobId || returnTo ? undefined : { jobs: [active] };
       const mapGenerationRetryJobs = jobs => jobs;
       const mergeGenerationJobs = (a, b) => [...new Map([...a, ...b].map(job => [job.id, job])).values()];
       const replaceGenerationJobs = jobs => { jobsRef.current = jobs; };
@@ -198,10 +213,10 @@ test('partial generation polling failures preserve active jobs and recover witho
       let stale = false;
       const setStatusRefreshFailed = value => { stale = value; };
       ${refreshFunctions}
-      await refreshStatus();
+      await refreshStatus(!returnTo);
       const first = { stale, jobs: jobsRef.current };
       await refreshStatus();
-      return { first, recovered: { stale, jobs: jobsRef.current }, busy: statusRefreshBusyRef.current };
+      return { first, recovered: { stale, jobs: jobsRef.current }, busy: statusRefreshBusyRef.current, current: () => jobsRef.current };
     };
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   const run = new Function(harness)();
@@ -239,6 +254,37 @@ test('partial generation polling failures preserve active jobs and recover witho
     generationSet: async () => ({ generation_group_id: 'batch', jobs: [saved, focused] }),
   }, focused.id);
   assert.deepEqual(opened.first.jobs.find(job => job.id === saved.id), saved);
+  // A launcher draft can point outside the first page without opening
+  // History or changing the selected source. Never adopt another batch.
+  const stalled = await Promise.race([
+    run({
+      generationJobs: async () => ({ jobs: [focused] }),
+      generationJob: () => new Promise(() => {}),
+    }, undefined, { id: saved.id, generation_group_id: 'batch' }),
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(stalled?.busy, false, 'an optional preview must never block status polling');
+  assert.equal(stalled.recovered.jobs[0].id, focused.id);
+  for (const newer of [undefined, { ...saved, status: 'discarded' }]) {
+    let deliver, page = 0;
+    const late = await run({
+      generationJobs: async () => ({ jobs: ++page === 2 && newer ? [focused, newer] : [focused] }),
+      generationJob: () => new Promise(resolve => { deliver = resolve; }),
+    }, undefined, { id: saved.id, generation_group_id: 'batch' });
+    deliver(saved);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(late.current().find(job => job.id === saved.id), newer || saved);
+  }
+  for (const record of [saved, { ...saved, generation_group_id: 'different' }, { ...saved, source_item_id: 'other' }]) {
+    const preview = await run({
+      generationJobs: async () => ({ jobs: [focused] }),
+      generationJob: async id => { assert.equal(id, saved.id); return record; },
+    }, undefined, { id: saved.id, generation_group_id: 'batch' });
+    for (const step of [preview.first, preview.recovered]) {
+      assert.equal(step.stale, false);
+      assert.equal(step.jobs.some(job => job.id === saved.id), record === saved);
+    }
+  }
 });
 
 test('API errors retain HTTP status independently of their display message', async () => {
@@ -1039,4 +1085,82 @@ test('a traced outline crossing outside a corner keeps the full image corner', (
   const full = clipOutline([[-.1,-.1], [1.1,-.1], [1.1,1.1], [-.1,1.1]]);
   assert.equal(full.length, 4);
   for (const point of [[0,0],[1,0],[0,1],[1,1]]) assert.ok(full.some(([x,y])=>point[0]===x && point[1]===y));
+});
+
+test('a retry in another tab replaces only its original slot, never a broken link or cycle', () => {
+  const base = {
+    generation_group_id: 'mixed', generation_group_index: 1, generation_group_size: 2,
+    created_at: '2026-08-01T11:00:00Z', status: 'failed',
+  };
+  const parent = { ...base, id: 'a', metadata: { retried_by_generation_job_id: 'b' } };
+  const second = { ...base, id: 'other', generation_group_index: 2, status: 'discarded' };
+  const retry = { ...base, id: 'b', metadata: { retry_of_generation_job_id: 'a', retried_by_generation_job_id: 'c' } };
+  const ready = { ...base, id: 'c', metadata: { retry_of_generation_job_id: 'b' },
+    status: 'succeeded', result_path: 'generation-results/c/out.png', result_sha256: 'original' };
+  const session = createGenerationReviewSession([parent, second], parent);
+  const jobs = [parent, second, ready, retry];
+  const current = reconcileGenerationReviewSession(session, jobs);
+  assert.deepEqual(reviewSlots(current, jobs).map(job => job.id), ['c', 'other']);
+  assert.equal(generationReviewNext(jobs, current, 'other', ['c']), undefined);
+  assert.equal(generationReviewNext(jobs, current, 'other').id, 'c');
+  const stale = { generation_group_id: 'mixed', total: 2, failed: 1, succeeded: 1, discarded: 0 };
+  const real = progressForReview(stale, current, jobs);
+  assert.deepEqual([real.failed, real.succeeded, real.discarded, real.remaining], [0, 1, 1, 0]);
+  assert.equal(progressForReview(stale, current, [ready]), stale, 'never fill a missing slot with guessed counts');
+  assert.equal(reconcileGenerationReviewSession(current, jobs), current);
+  for (const bad of [{ ...retry, generation_group_index: 2 }, { ...retry, metadata: {} }]) {
+    assert.equal(reconcileGenerationReviewSession(session, [parent, bad, second]), session);
+  }
+  const cycle = [
+    { ...parent, metadata: { ...parent.metadata, retry_of_generation_job_id: 'b' } },
+    { ...retry, metadata: { ...retry.metadata, retried_by_generation_job_id: 'a' } },
+  ];
+  assert.equal(reconcileGenerationReviewSession(session, cycle), session);
+  rememberReviewPosition(second);
+  rememberReviewPosition(ready);
+  assert.equal(lastReviewPosition('mixed'), 1);
+  assert.equal(sameDiscardResult(ready, { ...ready }), true);
+  for (const change of [{ id: 'new' }, { result_sha256: 'new' }, { status: 'accepted' }, { result_path: null }]) {
+    assert.equal(sameDiscardResult(ready, { ...ready, ...change }), false);
+  }
+});
+
+test('cancellation uses the acknowledged delta and only indexed conflicts identify a missing input', () => {
+  const before = { cancelled: 1 }, after = { cancelled: 4, cancelled_now: 1 };
+  const en = makeTranslator('en');
+  assert.equal(imageCount(0, en), '0 images');
+  assert.equal(imageCount(1, en), '1 image');
+  assert.match(cancellationMessage(before, after, en), /1 image$/);
+  assert.match(cancellationMessage(before, { ...after, cancelled_now: 0 }, en), /0 images$/);
+  assert.match(cancellationMessage(before, { cancelled: 4 }, en), /3 images$/);
+  assert.equal(referenceIndex({ status: 409, conflict: 'generation-reference-2' }), 1);
+  for (const bad of [{ status: 500, conflict: 'generation-reference-1' },
+    { status: 409, conflict: 'generation-save-changed' }, { status: 409, conflict: 'generation-reference-0' }]) {
+    assert.equal(referenceIndex(bad), undefined);
+  }
+});
+
+test('API attachment checks include existing snapshots, exact padding and unsupported formats', () => {
+  const max = 30 * 1024 * 1024;
+  const ref = { dataUrl: 'data:image/png;base64,Qg==' };
+  assert.equal(fitsApiUploads([ref, {}], [{ type: 'image/webp', size: max - 1 }]), true);
+  assert.equal(fitsApiUploads([ref, ref], [{ type: 'image/jpeg', size: max - 1 }]), false);
+  assert.equal(fitsApiUploads([{ dataUrl: 'data:image/gif;base64,QUJD' }]), false);
+});
+
+test('a batch with unresolved failures does not present a completion message', () => {
+  const job = { id: 'first', generation_group_id: 'mixed', generation_group_size: 2, generation_group_index: 1, status: 'failed' };
+  const jobs = [job, { ...job, id: 'second', status: 'discarded', generation_group_index: 2 }];
+  const session = createGenerationReviewSession(jobs, job);
+  assert.equal(generationReviewSummary(jobs, session).complete, false);
+  assert.equal(generationReviewSummary(jobs, session).failedOrCancelled, 1);
+});
+
+test('the completion message waits for a pending file cleanup, even on a replaced attempt', () => {
+  const base = { id: 'first', generation_group_id: 'repair', generation_group_size: 2, generation_group_index: 1, status: 'discarded' };
+  const rows = [base, { ...base, id: 'second', generation_group_index: 2 }];
+  const session = createGenerationReviewSession(rows, base);
+  const pending = { ...base, id: 'previous', metadata: { discard_repair_pending: true } };
+  assert.equal(generationReviewSummary([...rows, pending], session).complete, false);
+  assert.equal(generationReviewSummary(rows, session).complete, true);
 });

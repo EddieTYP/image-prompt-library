@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import threading
@@ -12,8 +13,9 @@ import uuid
 from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from functools import lru_cache
+from http.client import HTTPException as HTTPTransportError
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request as UrlRequest
 from urllib.request import url2pathname, urlopen
@@ -52,6 +54,10 @@ _UPDATE_CHECK_CACHE: tuple[tuple[str, str], float, str | None, bool] | None = No
 
 class ReleaseCheckError(RuntimeError):
     """The release source could not be checked or its metadata was incomplete."""
+
+
+class ManifestNotFound(ReleaseCheckError):
+    """A missing asset and a failed download need different fallback checks."""
 
 
 class ActiveGenerationJobs(BaseModel):
@@ -127,14 +133,26 @@ def release_asset_urls(version: str) -> dict[str, str]:
     }
 
 
+def _open_release_url(request: str | UrlRequest, *, timeout: int):
+    # Use Windows chain building for official downloads only. Keep existing
+    # urllib behavior for private mirrors and explicit CA configurations.
+    if (sys.platform == "win32" and release_base_url() == DEFAULT_RELEASE_BASE_URL
+            and not os.environ.get("SSL_CERT_FILE") and not os.environ.get("SSL_CERT_DIR")):
+        import truststore
+
+        context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return urlopen(request, timeout=timeout, context=context)  # noqa: S310
+    return urlopen(request, timeout=timeout)  # noqa: S310
+
+
 def open_url_text(url: str, timeout: int = 5) -> str:
-    with urlopen(url, timeout=timeout) as response:  # noqa: S310 - controlled release URLs or local file:// override.
+    with _open_release_url(url, timeout=timeout) as response:
         return response.read().decode("utf-8")
 
 
 def resolve_url(url: str, timeout: int = 5) -> str:
     request = UrlRequest(url, headers={"User-Agent": "image-prompt-library"})
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - controlled GitHub release URL.
+    with _open_release_url(request, timeout=timeout) as response:
         return response.geturl()
 
 
@@ -196,7 +214,7 @@ def local_release_versions() -> list[str]:
     return sorted(versions, key=version_sort_key, reverse=True)
 
 
-def github_release_versions(limit: int = 10) -> list[str]:
+def github_release_versions(limit: int = 10, *, missing_manifest: str | None = None) -> list[str]:
     api_url = "https://api.github.com/repos/EddieTYP/image-prompt-library/releases?per_page=100"
     try:
         data = json.loads(open_url_text(api_url, timeout=5))
@@ -204,43 +222,77 @@ def github_release_versions(limit: int = 10) -> list[str]:
         raise ReleaseCheckError("Release check failed") from exc
     if not isinstance(data, list):
         raise ReleaseCheckError("Release check returned invalid data")
-    versions: list[str] = []
-    accepted = 0
+    candidates: dict[str, dict] = {}
     for release in data:
         if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
             continue
         tag = str(release.get("tag_name") or "").strip()
         if not tag or not RELEASE_RE.match(tag) or not is_stable_version(tag):
             continue
-        assets = release.get("assets")
-        if not isinstance(assets, list):
+        candidates[tag] = release
+
+    def asset_names(tag: str) -> set[str]:
+        assets = candidates[tag].get("assets")
+        if not isinstance(assets, list) or not all(
+                isinstance(asset, dict) and isinstance(asset.get("name"), str) for asset in assets):
             raise ReleaseCheckError("Release check returned invalid asset data")
-        asset_names = {str(asset.get("name")) for asset in assets if isinstance(asset, dict)}
+        return {asset["name"] for asset in assets}
+
+    mirror = release_base_url() != DEFAULT_RELEASE_BASE_URL
+    if missing_manifest and not mirror and (missing_manifest not in candidates or
+            f"image-prompt-library-{missing_manifest}.manifest.json" in asset_names(missing_manifest)):
+        raise ReleaseCheckError("Release manifest availability could not be verified")
+
+    versions: list[str] = []
+    # GitHub lists published versions, not the contents of a private mirror.
+    # A mirror may lag behind. Only an explicit 404 permits trying an older tag.
+    mirror_missing = mirror and bool(missing_manifest)
+    for tag in sorted(candidates, key=version_sort_key, reverse=True):
+        if tag == missing_manifest:
+            continue
         required = {
             f"image-prompt-library-{tag}.tar.gz",
             f"image-prompt-library-{tag}.tar.gz.sha256",
             f"image-prompt-library-{tag}.manifest.json",
         }
-        if required.issubset(asset_names) and release_manifest_is_compatible(tag):
+        if not required.issubset(asset_names(tag)):
+            continue
+        try:
+            compatible = release_manifest_is_compatible(tag)
+        except ManifestNotFound:
+            if not mirror:
+                raise
+            mirror_missing = True
+            continue
+        if compatible:
             versions.append(tag)
-            accepted += 1
-            if accepted >= limit:
+            if len(versions) >= limit:
                 break
-    return sorted(set(versions), key=version_sort_key, reverse=True)
+    if mirror_missing and not versions:
+        raise ReleaseCheckError("No compatible release could be verified on the mirror")
+    return versions
 
 
 @lru_cache(maxsize=16)
 def _manifest_capabilities(url: str, version: str) -> frozenset[str]:
     try:
         manifest = json.loads(open_url_text(url, timeout=5))
-    except (OSError, ValueError, HTTPException, ReleaseCheckError):
-        return frozenset()
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise ManifestNotFound("Release manifest not found") from exc
+        raise ReleaseCheckError("Release manifest could not be downloaded") from exc
+    except (OSError, ValueError, HTTPTransportError, RecursionError) as exc:
+        raise ReleaseCheckError("Release manifest could not be read") from exc
     if (not isinstance(manifest, dict) or manifest.get("name") != "image-prompt-library"
             or manifest.get("version") != version
-            or manifest.get("artifact") != f"image-prompt-library-{version}.tar.gz"
-            or not isinstance(manifest.get("capabilities"), list)
-            or not all(isinstance(cap, str) for cap in manifest["capabilities"])):
+            or manifest.get("artifact") != f"image-prompt-library-{version}.tar.gz"):
+        raise ReleaseCheckError("Release manifest identity mismatch")
+    # v0.7 and earlier schema-1 releases predate the capability list.
+    if manifest.get("schema_version") == 1 and "capabilities" not in manifest:
         return frozenset()
+    if (not isinstance(manifest.get("capabilities"), list)
+            or not all(isinstance(cap, str) for cap in manifest["capabilities"])):
+        raise ReleaseCheckError("Release manifest is invalid")
     return frozenset(manifest["capabilities"])
 
 
@@ -266,8 +318,6 @@ def github_latest_release_version() -> str:
     version = path[len(prefix):] if trusted_pointer else ""
     if not RELEASE_RE.match(version) or not is_stable_version(version):
         raise ReleaseCheckError("Latest release pointer is invalid")
-    if not release_manifest_is_compatible(version):
-        raise ReleaseCheckError("Latest release is incomplete or incompatible")
     return version
 
 
@@ -276,11 +326,19 @@ def latest_complete_release() -> str | None:
     if local_release_root() is not None:
         local_versions = local_release_versions()
         return local_versions[0] if local_versions else None
+    missing_manifest = None
     try:
-        return github_latest_release_version()
+        latest = github_latest_release_version()
     except ReleaseCheckError:
         pass
-    versions = github_release_versions()
+    else:
+        try:
+            if release_manifest_is_compatible(latest):
+                return latest
+        except ManifestNotFound:
+            # Check the official inventory or try the mirror's older versions.
+            missing_manifest = latest
+    versions = github_release_versions(limit=1, missing_manifest=missing_manifest)
     return versions[0] if versions else None
 
 
@@ -342,7 +400,7 @@ def verify_complete_release(version: str, *, stage: Path | None = None) -> dict[
         raise HTTPException(status_code=409, detail="Release checksum sidecar mismatch")
     digest = hashlib.sha256()
     destination = (stage / expected_artifact).open("xb") if stage else nullcontext(None)
-    with destination as output, urlopen(urls["artifact"], timeout=30) as response:  # noqa: S310
+    with destination as output, _open_release_url(urls["artifact"], timeout=30) as response:
         while chunk := response.read(1024 * 1024):
             digest.update(chunk)
             if output:
@@ -444,6 +502,10 @@ def get_update_status(request: Request, response: Response, refresh: bool = Fals
         )
     try:
         latest = cached_latest_complete_release(force_refresh=refresh)
+        update_available = bool(latest and version_sort_key(latest) > version_sort_key(current))
+        if (update_available and update_capability == "in_app"
+                and not release_manifest_is_compatible(latest, managed=True)):
+            update_capability, update_reason = "command_only", "managed_release_required"
     except (ReleaseCheckError, HTTPException, URLError, OSError, ValueError, json.JSONDecodeError) as exc:
         return UpdateStatus(
             current_version=current,
@@ -456,10 +518,6 @@ def get_update_status(request: Request, response: Response, refresh: bool = Fals
             can_restart=update_capability == "in_app",
             requires_manual_restart=update_capability != "in_app",
         )
-    update_available = bool(latest and version_sort_key(latest) > version_sort_key(current))
-    if (update_available and update_capability == "in_app"
-            and not release_manifest_is_compatible(latest, managed=True)):
-        update_capability, update_reason = "command_only", "managed_release_required"
     return UpdateStatus(
         current_version=current,
         latest_version=latest,
@@ -516,7 +574,7 @@ def start_app_update(payload: AppUpdateRequest, request: Request):
             stage.mkdir(mode=0o700)
             staged = True
             verified = verify_complete_release(target, stage=stage)
-        except (ReleaseCheckError, URLError, OSError, ValueError) as exc:
+        except (ReleaseCheckError, HTTPTransportError, OSError, ValueError, RecursionError) as exc:
             raise HTTPException(409, detail={"error": "release_check_failed"}) from exc
 
         # No network access under the paid-submission lock. Writers admitted

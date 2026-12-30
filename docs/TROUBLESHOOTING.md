@@ -6,6 +6,27 @@ Check the work queue first: the server may have created the job even if the brow
 
 This protection covers job creation, not retries of a failed provider execution. A new tab/device, cleared browser storage, changed submission, or a new generation after an acknowledged response is a separate request and may incur another charge. Do not retry a provider timeout blindly; inspect its job and provider activity first. If browser session storage is unavailable, generation submission stops before sending the request.
 
+## Could not check for updates
+
+On the host computer, open **Config → Data & updates**. Select the refresh icon beside **App update** to **Check for updates** again. If you were waiting for generation to finish when the connection dropped, review the version and choose **Update and restart** again.
+
+If the message returns, check whether the host can reach [GitHub Releases](https://github.com/EddieTYP/image-prompt-library/releases/latest) and download the release assets. On Windows, the app uses the system certificate store for official downloads. A custom release mirror or an explicit `SSL_CERT_FILE` or `SSL_CERT_DIR` keeps Python's normal certificate configuration. Check the host's proxy and certificate settings before retrying.
+
+## Spaces in the Python path on macOS and Linux
+
+If v0.13.1 says “The update didn’t finish. The previous version is still running,” check whether the installation path contains spaces. The old installer can cut off the Python path at the first space before the new version takes over. A terminal update may show the shortened path followed by `No such file or directory`.
+
+Wait for the update to finish. If the app stays offline, follow [interrupted update recovery](#interrupted-in-app-update) first. Otherwise, finish any active jobs and stop the app. Run `image-prompt-library doctor` on the host. Confirm the install prefix and library match the app you stopped before you [create and verify a backup](BACKUP_AND_RESTORE.md#supported-commands).
+
+Once v0.14.0 is available, replace the example path below with the absolute path to a working Python 3.10+ executable **with no spaces in its path**. This setting applies to one command only.
+
+```bash
+PYTHON=/path/to/python3.12 image-prompt-library update --version v0.14.0
+image-prompt-library version
+```
+
+Confirm the version, restart the app as usual and check your images and pending imports. The v0.14.0 installer handles spaces in the Python path on subsequent updates.
+
 ## Windows: Python is missing or too old
 
 Native Windows support begins with v0.8.0 and requires Python 3.10+. The installer does not install Python. Install a supported version from <https://www.python.org/downloads/windows/>, open a new PowerShell window, then run the installer again.

@@ -1,8 +1,13 @@
+import { AttemptHistory, DiscardDialog, ReviewStrip, retryFileCleanup, type DiscardOutcome, type DiscardSelection } from './GenerationReview';
+import {
+  batchName, cancellationMessage, captureDraftImage, cleanupPending, discardEligible, fitsApiUploads,
+  lastReviewPosition, progressForReview, referenceIndex, rememberReviewPosition, reviewSlots,
+} from '../utils/generationReview';
 import { isDirectCutout } from '../utils/cutout';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, Paperclip, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock3, Download, FilePlus2, Images, Info, Maximize2, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
 import {
   API_ENABLED, API_LEVELS, IMAGE_API, IMAGE_API_MODELS, cancellableImages, imageApiError, imageApiProvider, isApiJob,
@@ -124,6 +129,7 @@ type EditAttachment = {
   previewUrl: string;
   dataUrl?: string;
   resultPath?: string;
+  resultSha256?: string;
   imageId?: string;
   sourceItemId?: string;
   role?: string;
@@ -140,7 +146,16 @@ type GenerationDraftSettings = {
   grokResolution: string;
 };
 
+type DraftCaret = { start: number; end: number; scroll: number };
+
+type ReviewTarget = Pick<GenerationJobRecord, 'id' | 'source_item_id' | 'generation_group_id' | 'generation_group_index'>;
+
 export type GenerationComposerDraft = GenerationDraftSettings & {
+  // The owner changes on submission, never by simply viewing another job.
+  groupId?: string;
+  returnTo?: ReviewTarget;
+  caret?: DraftCaret;
+  missingInputId?: string;
   dirty: boolean;
   promptText: string;
   attachments: EditAttachment[];
@@ -328,6 +343,8 @@ export default function GenerationPanel({
   item,
   preferredLanguage,
   onClose,
+  onBackToQueue,
+  onBackToDraft,
   onOpenProviders,
   onQueueChanged,
   onAccepted,
@@ -339,7 +356,10 @@ export default function GenerationPanel({
   defaultAiProvider,
   initialDraft,
   savedDraft,
-  hasParkedDraft = false,
+  hasParkedDraft: parkedDraftDirty = false,
+  returnTo,
+  onReopen,
+  onReviewExit,
   parkedResultPaths = [],
   onSaveDraft,
   providerRefreshKey = 0,
@@ -348,6 +368,8 @@ export default function GenerationPanel({
   item?: ItemDetail;
   preferredLanguage: PromptCopyLanguage;
   onClose: () => void;
+  onBackToQueue?: () => void;
+  onBackToDraft?: () => void;
   onOpenProviders: () => void;
   onQueueChanged?: () => void;
   onAccepted: (item?: ItemDetail, message?: string) => void;
@@ -361,6 +383,9 @@ export default function GenerationPanel({
   initialDraft?: GenerationDraftContext;
   savedDraft?: GenerationComposerDraft;
   hasParkedDraft?: boolean;
+  returnTo?: ReviewTarget;
+  onReopen?: (target: ReviewTarget) => void;
+  onReviewExit?: (target: ReviewTarget) => void;
   parkedResultPaths?: readonly string[];
   onSaveDraft?: (draft: GenerationComposerDraft) => void;
   providerRefreshKey?: number;
@@ -422,10 +447,21 @@ export default function GenerationPanel({
     ? [libraryAttachment(initialDraft.referenceImage, item?.title || '')] : []));
   const draftSettings = { promptLanguage, provider, aspectRatio, quality, grokQuality, grokResolution, apiQuality, apiImageModel };
   const openingDraftRef = useRef(savedDraft?.baseline ?? { prompt: defaultPrompt, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: {} as Record<string, string>, settings: draftSettings });
-  const composerStartedRef = useRef(!initialJobId);
+  const composerStartedRef = useRef(!initialJobId || Boolean(savedDraft));
+  const afterClose = useRef<(() => void) | undefined>(undefined);
+  const caret = useRef<DraftCaret | undefined>(savedDraft?.caret);
+  const [missingInputId, setMissingInputId] = useState(savedDraft?.missingInputId);
+  const [discardSelection, setDiscardSelection] = useState<DiscardSelection>();
+  const [marked, setMarked] = useState<string[]>([]);
+  const [markHistory, setMarkHistory] = useState<{ id: string; added: boolean }[]>([]);
+  const lastMarkTime = useRef(-Infinity);
+  const [repairing, setRepairing] = useState(false);
   const closeStartedRef = useRef(false);
   const readingAttachmentsRef = useRef(false);
   const [readingAttachments, setReadingAttachments] = useState(false);
+  const readingResultRef = useRef<AbortController | undefined>(undefined);
+  const readingResult = readingAttachments && Boolean(readingResultRef.current);
+  useEffect(() => () => readingResultRef.current?.abort(), []);
   const [referenceMenuOpen, setReferenceMenuOpen] = useState(false);
   const [referencePicker, setReferencePicker] = useState<'library' | 'recent' | null>(null);
   const [libraryItems, setLibraryItems] = useState<ItemSummary[]>([]);
@@ -435,7 +471,16 @@ export default function GenerationPanel({
   const [pickerBusy, setPickerBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [activeJobId, setActiveJobId] = useState<string | undefined>(initialJobId);
+  const [notice, setNotice] = useState('');
+  const inform = (copy: string) => { setMessage(''); setNotice(copy); };
+  useEffect(() => {
+    if (message) setNotice('');
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 4200);
+    return () => window.clearTimeout(timeout);
+  }, [message, notice]);
+  const draftGroup = useRef(savedDraft?.groupId);
+  const [activeJobId, setActiveJobId] = useState<string | undefined>(initialJobId || savedDraft?.returnTo?.id);
   const [focusedJobHighlightId, setFocusedJobHighlightId] = useState<string | undefined>(initialJobId);
   const [reviewJob, setReviewJob] = useState<GenerationJobRecord>();
   const [saveTargetLost, setSaveTargetLost] = useState(false);
@@ -506,6 +551,7 @@ export default function GenerationPanel({
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
   const jobsRequestRef = useRef(0);
+  const previewRequestRef = useRef<AbortController | undefined>(undefined);
   const generationSetRequestRef = useRef(0);
   const jobsRef = useRef<GenerationJobRecord[]>(jobs);
   const batchReviewCursorJobIdRef = useRef<string | undefined>(initialJobId);
@@ -529,6 +575,7 @@ export default function GenerationPanel({
   };
 
   const invalidateGenerationRefreshRequests = () => {
+    previewRequestRef.current?.abort();
     jobsRequestRef.current += 1;
     generationSetRequestRef.current += 1;
   };
@@ -565,10 +612,41 @@ export default function GenerationPanel({
     [batchReviewSession, jobs, pendingRetryJobIds],
   );
   const groupedBatchTarget = useMemo(() => {
+    if (!batchReviewSession || selectedStageJob?.generation_group_id !== batchReviewSession.generationGroupId) return undefined;
     const targetSlot = batchReviewSession?.slots.find(slot => slot.resolution === 'saved' && slot.targetItemId);
     return targetSlot?.targetItemId ? { id: targetSlot.targetItemId, title: targetSlot.targetItemTitle } : undefined;
-  }, [batchReviewSession]);
+  }, [batchReviewSession, selectedStageJob?.generation_group_id]);
   const batchReviewActive = Boolean(batchReviewSession);
+  const reviewingBatch = Boolean(batchReviewSession && selectedStageJob?.generation_group_id === batchReviewSession.generationGroupId);
+  const reviewJobs = useMemo(() => batchReviewSession
+    ? reviewSlots(batchReviewSession, jobs) : [], [batchReviewSession, jobs]);
+  const slotNavigation = reviewingBatch && batchReviewSession
+    ? generationReviewSlotNavigation(batchReviewSession, selectedStageJob?.id) : undefined;
+  // Both keyboard and pointer navigation must resolve the same attempt.
+  const navigation = slotNavigation && slotNavigation.index >= 0 ? {
+    index: slotNavigation.index, total: slotNavigation.total,
+    previous: reviewJobs[slotNavigation.index - 1], next: reviewJobs[slotNavigation.index + 1],
+  } : siblingNavigation;
+  const currentSet = activeGenerationSet && progressForReview(activeGenerationSet, batchReviewSession, jobs);
+  const batchDraftId = batchReviewSession?.generationGroupId;
+  const hasParkedDraft = parkedDraftDirty && !batchDraftId;
+  const reviewTarget = (): ReviewTarget | undefined => {
+    const job = reviewJobs.find(row => row && row.id === batchReviewCursorJobIdRef.current)
+      || reviewJobs.find(Boolean);
+    if (!job) return batchReviewSession ? undefined : returnTo;
+    const { id, source_item_id, generation_group_id, generation_group_index } = job;
+    return { id, source_item_id, generation_group_id, generation_group_index };
+  };
+  useEffect(() => {
+    setMarked([]);
+    setMarkHistory([]);
+  }, [batchDraftId]);
+  useEffect(() => {
+    if (reviewingBatch && historyReviewJob) {
+      batchReviewCursorJobIdRef.current = historyReviewJob.id;
+      rememberReviewPosition(historyReviewJob);
+    }
+  }, [reviewingBatch, historyReviewJob]);
   const selectedProvider = useMemo(() => providers.find(candidate => candidate.provider === provider), [providers, provider]);
   const selectedProviderCanGenerate = !providersLoading && providerCanGenerate(selectedProvider);
   const selectedProviderMaxInputImages = selectedProvider?.max_input_images || MAX_EDIT_ATTACHMENTS;
@@ -576,6 +654,7 @@ export default function GenerationPanel({
     ? selectedProvider?.features.text_to_image !== false
     : Boolean(selectedProvider?.features.image_edit);
   const selectedProviderWithinInputLimit = editAttachments.length <= selectedProviderMaxInputImages;
+  const missingReference = editAttachments.some(attachment => attachment.id === missingInputId);
   const selectedProviderSupportsDraft = selectedProviderSupportsEdit && selectedProviderWithinInputLimit;
   const selectedProviderCanGenerateDraft = selectedProviderCanGenerate && selectedProviderSupportsDraft;
   const selectedProviderMessage = providerReadinessLabel(selectedProvider, t);
@@ -628,15 +707,11 @@ export default function GenerationPanel({
     }
     return created;
   };
-  const reviewJobForSlot = (session: GenerationReviewSession, job?: GenerationJobRecord) => {
-    if (!job) return undefined;
-    return session.slots.find(slot => slot.currentJobId === job.id || slot.originalJobId === job.id);
-  };
   const advanceBatchReview = (job: GenerationJobRecord, nextSession?: GenerationReviewSession, sourceJobs?: GenerationJobRecord[]) => {
     const session = nextSession || batchReviewSession;
     if (!session) return false;
     batchReviewCursorJobIdRef.current = job.id;
-    const nextJob = generationReviewNext(sourceJobs || jobsRef.current, session, job.id);
+    const nextJob = generationReviewNext(sourceJobs || jobsRef.current, session, job.id, marked);
     setBatchReviewPaused(false);
     if (nextJob) {
       batchReviewCursorJobIdRef.current = nextJob.id;
@@ -758,6 +833,7 @@ export default function GenerationPanel({
     if (options.preserveActive) {
       const preservedIds = new Set([
         activeJobId,
+        returnTo?.id,
         historyReviewJobId,
         reviewJob?.id,
         ...((batchReviewSession?.slots || []).map(slot => slot.currentJobId)),
@@ -772,6 +848,20 @@ export default function GenerationPanel({
       ? (result.generation_sets || []).find(set => set.generation_group_id === trackedSetId)
       : undefined);
     replaceGenerationJobs(nextJobs);
+    // A parked preview can fall off the first page. Keep it independent of
+    // polling so a slow image lookup cannot delay new jobs or their status.
+    if (!options.preserveActive) previewRequestRef.current?.abort();
+    if (returnTo && !options.preserveActive && !nextJobs.some(job => job.id === returnTo.id)) {
+      const preview = new AbortController();
+      previewRequestRef.current = preview;
+      void api.generationJob(returnTo.id, preview.signal).then(previous => {
+        if (preview.signal.aborted || jobsRef.current.some(job => job.id === returnTo.id)
+          || previous.id !== returnTo.id
+          || previous.generation_group_id !== returnTo.generation_group_id
+          || (previous.source_item_id || undefined) !== item?.id) return;
+        updateGenerationJobs(current => mergeGenerationJobs(current, [previous]));
+      }).catch(() => { /* The return link works independently of this optional preview. */ });
+    }
     setProviderQueueStates(result.provider_queue_states || []);
     if (refreshedSet && generationSetRequestRef.current === generationSetRequestId) setActiveGenerationSet(refreshedSet);
     if (focusedJob) {
@@ -853,6 +943,7 @@ export default function GenerationPanel({
   useEffect(() => {
     void refreshStatus(false);
     return () => {
+      previewRequestRef.current?.abort();
       jobsRequestRef.current += 1;
       statusRefreshRequestRef.current += 1;
       statusRefreshBusyRef.current = false;
@@ -884,13 +975,24 @@ export default function GenerationPanel({
     const session = createGenerationReviewSession(jobs, focused);
     if (session) {
       batchReviewCursorJobIdRef.current = focused?.id;
+      draftGroup.current ??= session.generationGroupId;
       setBatchReviewSession(session);
     }
   }, [batchReviewSession, initialJobId, jobs, item?.id]);
 
   useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (!document.hidden && !busy && !discardSelection && !reviewJob && !readingAttachments && !closeStartedRef.current) {
+        void refreshStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
+  }, [activeGenerationSet, batchReviewSession, activeJobId, historyReviewJobId, busy, discardSelection, reviewJob, readingAttachments]);
+
+  useEffect(() => {
     if (!activeGenerationSet?.remaining && !jobs.some(job => ['queued', 'running'].includes(job.status))) return undefined;
-    const timer = window.setInterval(() => void refreshStatus(), 2500);
+    const timer = window.setInterval(() => { if (!document.hidden) void refreshStatus(); }, 2500);
     return () => window.clearInterval(timer);
   }, [jobs, item?.id, initialJobId, activeGenerationSet?.generation_group_id, activeGenerationSet?.remaining]);
 
@@ -898,6 +1000,16 @@ export default function GenerationPanel({
     if (!batchReviewSession) return;
     const reconciledSession = reconcileGenerationReviewSession(batchReviewSession, jobs);
     if (reconciledSession !== batchReviewSession) {
+      // A retry can replace the selected attempt in another tab. Follow the
+      // slot, without opening review if the composer is currently in use.
+      reconciledSession.slots.forEach((slot, index) => {
+        const before = batchReviewSession.slots[index].currentJobId;
+        const after = slot.currentJobId;
+        if (!before || !after || before === after) return;
+        if (batchReviewCursorJobIdRef.current === before) batchReviewCursorJobIdRef.current = after;
+        setActiveJobId(id => id === before ? after : id);
+        setHistoryReviewJobId(id => id === before ? after : id);
+      });
       setBatchReviewSession(reconciledSession);
       return;
     }
@@ -921,8 +1033,15 @@ export default function GenerationPanel({
   }, [batchReviewSession, jobs]);
 
   useEffect(() => {
-    if (!batchReviewSession || batchReviewPaused || historyReviewJobId) return;
-    const nextReady = generationReviewNext(jobs, batchReviewSession, batchReviewCursorJobIdRef.current);
+    if (!batchReviewSession || batchReviewPaused || historyReviewJobId || discardSelection || reviewJob ||
+        editingResultId || showHistoryDrawer || inspection || referencePicker || readingAttachments ||
+        openControl || generationCountMenuOpen || referenceMenuOpen ||
+        generationDialogRef.current?.querySelector('.generation-composer-card :focus')) return;
+    if (hasUnsubmittedDraft()) {
+      setBatchReviewPaused(true);
+      return;
+    }
+    const nextReady = generationReviewNext(jobs, batchReviewSession, batchReviewCursorJobIdRef.current, marked);
     if (!nextReady) return;
     const wasPendingRetry = pendingRetryJobIds.includes(nextReady.id);
     if (wasPendingRetry) setPendingRetryJobIds(current => current.filter(id => id !== nextReady.id));
@@ -930,8 +1049,10 @@ export default function GenerationPanel({
     setActiveJobId(nextReady.id);
     setHistoryReviewJobId(nextReady.id);
     setFocusedJobHighlightId(nextReady.id);
-    if (wasPendingRetry) setMessage(t('queueReady'));
-  }, [batchReviewPaused, batchReviewSession, historyReviewJobId, jobs, pendingRetryJobIds, t]);
+    if (wasPendingRetry) inform(t('queueReady'));
+  }, [batchReviewPaused, batchReviewSession, historyReviewJobId, jobs, pendingRetryJobIds, t,
+    discardSelection, reviewJob, editingResultId, showHistoryDrawer, inspection, referencePicker,
+    openControl, generationCountMenuOpen, referenceMenuOpen, readingAttachments, marked]);
 
   useEffect(() => {
     setPendingRetryJobIds(current => {
@@ -962,6 +1083,7 @@ export default function GenerationPanel({
     const pending = pendingAcceptedRef.current;
     pendingAcceptedRef.current = undefined;
     onCloseRef.current();
+    afterClose.current?.();
     if (pending) onAcceptedRef.current(pending.item, pending.message);
   }, [isClosing]);
 
@@ -1086,8 +1208,13 @@ export default function GenerationPanel({
   useEffect(() => {
     if (!selectedStageJob || !['succeeded', 'failed'].includes(selectedStageJob.status)) return;
     if (selectedStageJob.status === 'failed') setMessage('');
-    window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
-  }, [selectedStageJob?.id, selectedStageJob?.status]);
+    const frame = window.requestAnimationFrame(() => {
+      const composer = generationDialogRef.current?.querySelector('.generation-composer-card');
+      if (composer?.contains(document.activeElement) || (!isHistoryReview && batchReviewPaused)) return;
+      scrollIntoViewRespectingMotion(stageRef.current, 'start');
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedStageJob?.id, selectedStageJob?.status, batchReviewPaused, isHistoryReview]);
 
   const closeStageFullscreen = async () => {
     if (document.fullscreenElement === fullscreenFrameRef.current) {
@@ -1099,10 +1226,15 @@ export default function GenerationPanel({
   const createJob = async (count: GenerationSetCount = 1) => {
     if (createJobInFlightRef.current || readingAttachmentsRef.current || readingAttachments) return;
     const prompt = promptText.trim();
-    if (!prompt || hasMissingTemplateValues || !resolvedPrompt || !selectedProviderCanGenerateDraft || (provider === 'manual_upload' && count !== 1)) return;
+    if (!prompt || hasMissingTemplateValues || !resolvedPrompt || !selectedProviderCanGenerateDraft || missingReference || (provider === 'manual_upload' && count !== 1)) return;
+    if (paid && !fitsApiUploads(editAttachments)) {
+      setMessage(t('imageApiUploadLimit'));
+      return;
+    }
     createJobInFlightRef.current = true;
     const submittedDraft = { prompt: promptText, attachmentIds: editAttachments.map(attachment => attachment.id).join('|'), templateValues: { ...templateValues }, settings: draftSettings };
     const preservePausedReview = Boolean(batchReviewSession && batchReviewPaused);
+    let submittedBatch = false;
     setGenerationCountMenuOpen(false);
     try {
       const attachments = imageAttachmentPayload();
@@ -1139,6 +1271,7 @@ export default function GenerationPanel({
       if (paid && !send) return;
       setBusy(true);
       setMessage('');
+      setNotice('');
       setHistoryReviewJobId(undefined);
       jobsRequestRef.current += 1;
       invalidateGenerationSetRequest();
@@ -1163,8 +1296,11 @@ export default function GenerationPanel({
       }
       invalidateGenerationRefreshRequests();
       updateGenerationJobs(current => mergeGenerationJobs(current, createdJobs));
-      if (!preservePausedReview) {
+      submittedBatch = count > 1;
+      if (!preservePausedReview || submittedBatch) {
         if (count > 1 && createdJobs[0]) {
+          draftGroup.current = createdJobs[0].generation_group_id || undefined;
+          batchReviewCursorJobIdRef.current = undefined;
           setBatchReviewSession(createGenerationReviewSession(createdJobs, createdJobs[0]));
           setBatchReviewPaused(false);
           setPendingRetryJobIds([]);
@@ -1181,18 +1317,29 @@ export default function GenerationPanel({
       window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(stageRef.current, 'start'));
       setMessage('');
     } catch (error) {
-      setMessage(paid ? imageApiError(error, t) : `${error instanceof Error ? error.message : t('generationCreateFailed')} ${t('generationCreateRetrySafe')}`);
+      const failedIndex = referenceIndex(error);
+      if (failedIndex !== undefined && editAttachments[failedIndex]) {
+        setMissingInputId(editAttachments[failedIndex].id);
+        setMessage('');
+        return;
+      }
+      const rejected = (error as { status?: number })?.status === 409;
+      setMessage(paid ? imageApiError(error, t) : rejected ? t('generationCreateFailed')
+        : `${error instanceof Error ? error.message : t('generationCreateFailed')} ${t('generationCreateRetrySafe')}`);
     } finally {
       createJobInFlightRef.current = false;
       setBusy(false);
       window.requestAnimationFrame(() => {
-        if (document.activeElement === document.body) promptInputRef.current?.focus({ preventScroll: true });
+        if (document.activeElement === document.body) {
+          (submittedBatch ? generationDialogRef.current : promptInputRef.current)?.focus({ preventScroll: true });
+        }
       });
     }
   };
 
   const cancelRemainingGenerationSet = async () => {
     if (!activeGenerationSet || !cancellableImages(activeGenerationSet) || cancelSetBusy) return;
+    if (!window.confirm(t('reviewCancelQuestion'))) return;
     setCancelSetBusy(true);
     invalidateGenerationSetRequest();
     try {
@@ -1201,8 +1348,7 @@ export default function GenerationPanel({
       setActiveGenerationSetSafely(cancelled);
       updateGenerationJobs(current => mergeGenerationJobs(current, cancelled.jobs));
       onQueueChangedRef.current?.();
-      setMessage(cancelled.jobs.some(job => isApiJob(job) && job.status === 'running')
-        ? t('imageApiPending') : t('queueReady'));
+      inform(cancellationMessage(activeGenerationSet, cancelled, t));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('queueCancelSetFailed'));
     } finally {
@@ -1214,7 +1360,7 @@ export default function GenerationPanel({
     setBusy(true);
     setActiveJobId(job.id);
     setHistoryReviewJobId(undefined);
-    setMessage(t('generating'));
+    inform(t('generating'));
     invalidateGenerationRefreshRequests();
     updateGenerationJobs(current => current.map(candidate => candidate.id === job.id ? { ...candidate, status: 'running' } : candidate));
     try {
@@ -1222,7 +1368,8 @@ export default function GenerationPanel({
       invalidateGenerationRefreshRequests();
       updateGenerationJobs(current => current.map(candidate => candidate.id === updated.id ? updated : candidate));
       onQueueChangedRef.current?.();
-      setMessage(updated.status === 'succeeded' ? t('queueReady') : `${t('queueStatus')}: ${statusLabel(updated.status, t)}`);
+      if (updated.status === 'failed') setMessage(t('generationRunFailed'));
+      else inform(updated.status === 'succeeded' ? t('queueReady') : `${t('queueStatus')} · ${statusLabel(updated.status, t)}`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('generationRunFailed'));
       await refreshJobs().catch(() => undefined);
@@ -1235,6 +1382,27 @@ export default function GenerationPanel({
     if (acceptedItem && jobId) setAcceptedTargets(current => ({ ...current, [jobId]: { id: acceptedItem.id, title: acceptedItem.title } }));
     // Acceptance must never consume a newer composer draft, including during an async save.
     onAcceptedRef.current(undefined, message);
+  };
+
+  const showSaveError = (job: GenerationJobRecord, error: unknown, fallback: string) => {
+    setMessage(generationSaveError(error, t, fallback));
+    if (!(error instanceof Error && 'conflict' in error && error.conflict === 'generation-save-changed')) return;
+    // The other save has committed. Refresh the result behind the form without
+    // replacing local metadata, advancing the selection or submitting it again.
+    invalidateGenerationRefreshRequests();
+    onQueueChangedRef.current?.();
+    const requestId = jobsRequestRef.current;
+    const refresh = job.generation_group_id
+      ? refreshGenerationSet(job.generation_group_id)
+      // A standalone result may be older than the first page of jobs.
+      : api.generationJob(job.id).then(latest => {
+        if (latest.id !== job.id || latest.status !== 'accepted') return;
+        updateGenerationJobs(current => current.map(row =>
+          row.id === job.id && row.status === 'succeeded' ? latest : row));
+      });
+    void refresh.catch(() => {
+      if (jobsRequestRef.current === requestId) setStatusRefreshFailed(true);
+    });
   };
 
   const acceptAttach = async (job: GenerationJobRecord) => {
@@ -1252,7 +1420,7 @@ export default function GenerationPanel({
       setActiveGenerationSet(current => acceptGenerationSetJob(current, acceptedJob));
       const nextJobs = updateGenerationJobs(current => current.map(candidate => candidate.id === acceptedJob.id ? acceptedJob : candidate));
       onQueueChangedRef.current?.();
-      setMessage(t('imageAddedToItem'));
+      inform(t('imageAddedToItem'));
       if (reviewSession) {
         const resolvedSession = resolveGenerationReviewSlot(reviewSession, acceptedJob, 'attached', {
           targetItemId: result.item?.id,
@@ -1266,7 +1434,7 @@ export default function GenerationPanel({
         queueAccepted(result.item, t('imageAddedToItem'), acceptedJob.id);
       }
     } catch (error) {
-      setMessage(generationSaveError(error, t, t('generationAcceptFailed')));
+      showSaveError(job, error, t('generationAcceptFailed'));
     } finally {
       setBusy(false);
     }
@@ -1285,7 +1453,7 @@ export default function GenerationPanel({
       setActiveGenerationSet(current => acceptGenerationSetJob(current, acceptedJob));
       const nextJobs = updateGenerationJobs(current => current.map(candidate => candidate.id === acceptedJob.id ? acceptedJob : candidate));
       onQueueChangedRef.current?.();
-      setMessage(t('imageAddedToItem'));
+      inform(t('imageAddedToItem'));
       if (reviewSession) {
         const resolvedSession = resolveGenerationReviewSlot(reviewSession, acceptedJob, 'attached', {
           targetItemId: result.item.id,
@@ -1302,7 +1470,7 @@ export default function GenerationPanel({
       if (reviewSession && error instanceof Error && 'status' in error && error.status === 404) {
         void refreshGenerationSet(reviewSession.generationGroupId).catch(() => undefined);
       }
-      setMessage(generationSaveError(error, t, t('generationAcceptFailed')));
+      showSaveError(job, error, t('generationAcceptFailed'));
     } finally {
       setBusy(false);
     }
@@ -1343,6 +1511,10 @@ export default function GenerationPanel({
   useUnsavedChanges(readingAttachments || hasUnsubmittedDraft() || (metadataChanged && !isSavePanelClosing));
 
   const handleClose = (force = false) => {
+    if (readingResultRef.current) {
+      readingResultRef.current.abort();
+      return false;
+    }
     if (busy && !force) return false;
     if (closeStartedRef.current || isClosing || readingAttachmentsRef.current || readingAttachments) return false;
     const sessions = Object.values(editSessionStatus.current);
@@ -1357,8 +1529,17 @@ export default function GenerationPanel({
     )) return false;
     if (onSaveDraft && keepDraft && !composerStartedRef.current && hasParkedDraft && !window.confirm(t('replaceGenerationDraft'))) return false;
     closeStartedRef.current = true;
+    const target = reviewTarget();
+    if (target) onReviewExit?.(target);
     if (onSaveDraft && keepDraft) {
-      onSaveDraft({ ...draftSettings, dirty, promptText, attachments: editAttachments, templateValues, baseline: openingDraftRef.current });
+      const input = promptInputRef.current;
+      const selection = input ? { start: input.selectionStart, end: input.selectionEnd, scroll: input.scrollTop } : caret.current;
+      const groupId = draftGroup.current || batchDraftId;
+      const previousTarget = savedDraft?.returnTo;
+      onSaveDraft({ ...draftSettings, groupId, dirty, promptText, attachments: editAttachments, templateValues,
+        returnTo: groupId && target?.generation_group_id === groupId ? target
+          : groupId && previousTarget?.generation_group_id === groupId ? previousTarget : undefined,
+        caret: selection, missingInputId, baseline: openingDraftRef.current });
     }
     setIsClosing(true);
     return true;
@@ -1425,6 +1606,8 @@ export default function GenerationPanel({
   };
 
   const closeReferencePicker = () => {
+    readingResultRef.current?.abort();
+    setMessage('');
     libraryItemRequestRef.current += 1;
     setReferencePicker(null);
     referenceAddTriggerRef.current?.focus({ preventScroll: true });
@@ -1474,10 +1657,76 @@ export default function GenerationPanel({
   };
 
   const selectSibling = (job?: GenerationJobRecord) => {
-    if (!job) return;
+    if (!job || busy || discardSelection || readingAttachments || reviewJob) return;
+    generationDialogRef.current?.querySelector('details.generation-secondary-actions[open]')?.removeAttribute('open');
     setActiveJobId(job.id);
     setFocusedJobHighlightId(job.id);
-    if (historyReviewJobId) setHistoryReviewJobId(job.id);
+    setBatchReviewPaused(false);
+    if (job.generation_group_id) {
+      ensureBatchReviewSession(job);
+      rememberReviewPosition(job);
+    }
+    setHistoryReviewJobId(job.id);
+    setMessage('');
+    setNotice('');
+  };
+
+  // Resume, Undo and a completed discard can all remove the focused trigger.
+  // Never take focus away from a live field, dialog or menu.
+  useLayoutEffect(() => {
+    if (!isHistoryReview || discardSelection || reviewJob || showHistoryDrawer || editingResultId ||
+        inspection || referencePicker || document.activeElement !== document.body) return;
+    const panel = generationDialogRef.current;
+    const target = panel?.querySelector<HTMLElement>('.review-strip [aria-current="true"]')
+      || panel?.querySelector<HTMLElement>('.generation-history-back');
+    target?.focus({ preventScroll: true });
+  }, [isHistoryReview, historyReviewJobId, discardSelection, reviewJob, showHistoryDrawer, editingResultId,
+    inspection, referencePicker, markHistory.length]);
+
+  const restoreDraftFocus = useRef(false);
+  useLayoutEffect(() => {
+    // A parked draft may be reopened from the launcher. Restore its selection
+    // without focusing a text field and bringing up the phone keyboard.
+    const input = promptInputRef.current;
+    if (!input || !savedDraft?.caret) return;
+    input.setSelectionRange(savedDraft.caret.start, savedDraft.caret.end);
+    input.scrollTop = savedDraft.caret.scroll;
+  }, [savedDraft]);
+  useLayoutEffect(() => {
+    if (!restoreDraftFocus.current || historyReviewJobId) return;
+    restoreDraftFocus.current = false;
+    const input = promptInputRef.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    if (caret.current) {
+      input.setSelectionRange(caret.current.start, caret.current.end);
+      input.scrollTop = caret.current.scroll;
+    }
+    scrollIntoViewRespectingMotion(input, 'center');
+  });
+
+  const hasDraftToReturnTo = Boolean(onBackToDraft || composerStartedRef.current || hasUnsubmittedDraft());
+  const editingBatch = !isHistoryReview && Boolean((batchReviewPaused && batchReviewSession) || returnTo);
+  const editingBatchPrompt = editingBatch && Boolean(batchReviewSession || savedDraft?.groupId);
+
+  const backToDraft = () => {
+    if (busy || readingAttachments) return;
+    if (!reviewingBatch && onBackToDraft && !composerStartedRef.current && !hasUnsubmittedDraft()) {
+      if (handleClose()) afterClose.current = onBackToDraft;
+      return;
+    }
+    if (historyReviewJob && reviewingBatch) {
+      batchReviewCursorJobIdRef.current = historyReviewJob.id;
+      rememberReviewPosition(historyReviewJob);
+    }
+    setBatchReviewPaused(true);
+    setHistoryReviewJobId(undefined);
+    setMessage('');
+    setNotice('');
+    restoreDraftFocus.current = true;
+  };
+  const backToQueue = () => {
+    if (onBackToQueue && handleClose()) afterClose.current = onBackToQueue;
   };
 
   const openReviewTarget = (targetItemId?: string, targetItemTitle?: string) => {
@@ -1499,15 +1748,16 @@ export default function GenerationPanel({
       || target instanceof HTMLSelectElement
       || Boolean(target?.isContentEditable)
       || Boolean(target?.closest('[contenteditable="true"]'));
-    if (!editingText && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && siblingNavigation.total > 1) {
-      if (event.key === 'ArrowLeft' && siblingNavigation.previous) {
+    if (isHistoryReview && !batchReviewPaused && !editingText && !showHistoryDrawer && !referencePicker && !inspection && !reviewJob && !discardSelection &&
+        !target?.closest('details[open], [role="menu"]') && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && navigation.total > 1) {
+      if (event.key === 'ArrowLeft' && navigation.previous) {
         event.preventDefault();
-        selectSibling(siblingNavigation.previous);
+        selectSibling(navigation.previous);
         return;
       }
-      if (event.key === 'ArrowRight' && siblingNavigation.next) {
+      if (event.key === 'ArrowRight' && navigation.next) {
         event.preventDefault();
-        selectSibling(siblingNavigation.next);
+        selectSibling(navigation.next);
         return;
       }
     }
@@ -1515,6 +1765,16 @@ export default function GenerationPanel({
   };
 
   const handleGenerationEscape = () => {
+    if (readingResultRef.current) {
+      readingResultRef.current.abort();
+      return;
+    }
+    const actions = generationDialogRef.current?.querySelector<HTMLDetailsElement>('details.generation-secondary-actions[open]');
+    if (actions) {
+      actions.open = false;
+      actions.querySelector('summary')?.focus();
+      return;
+    }
     if (referencePicker) {
       closeReferencePicker();
       return;
@@ -1567,6 +1827,19 @@ export default function GenerationPanel({
     closeReferencePicker,
     { active: Boolean(referencePicker), fallbackFocusSelector: '.generation-reference-add' },
   );
+  // Making the stage inert while fetching an original can move focus to body
+  // in Firefox. Keep Esc and Tab working even on a very slow connection.
+  const loadingReference = useRef(false);
+  useLayoutEffect(() => {
+    const panel = referencePicker ? referencePickerDialogRef.current : generationDialogRef.current;
+    if (readingResult) {
+      panel?.querySelector<HTMLButtonElement>('.review-cancel-read')?.focus();
+    } else if (loadingReference.current && document.activeElement === document.body) {
+      panel?.querySelector<HTMLElement>(referencePicker ? '.generation-reference-picker-footer button'
+        : '.generation-secondary-actions[open] summary, .generation-history-back')?.focus({ preventScroll: true });
+    }
+    loadingReference.current = readingResult;
+  }, [readingResult, referencePicker]);
 
   const toggleStageFullscreen = async () => {
     if (document.fullscreenElement === fullscreenFrameRef.current || isStageFullscreen) {
@@ -1590,7 +1863,9 @@ export default function GenerationPanel({
     name: attachment.name,
     source: attachment.source,
     data_url: attachment.dataUrl,
-    result_path: paid && attachment.imageId ? undefined : attachment.resultPath,
+    draft_result_path: attachment.dataUrl && attachment.source === 'generated_result' ? attachment.resultPath : undefined,
+    result_path: attachment.dataUrl || (paid && attachment.imageId) ? undefined : attachment.resultPath,
+    source_sha256: attachment.resultSha256,
     image_id: attachment.imageId,
     source_item_id: attachment.sourceItemId,
     role: attachment.role,
@@ -1603,8 +1878,7 @@ export default function GenerationPanel({
     const slots = selectedProviderMaxInputImages - editAttachments.length;
     const limitedFiles = nextFiles.slice(0, Math.max(0, slots));
     if (!limitedFiles.length) return;
-    if (paid && (limitedFiles.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
-        || limitedFiles.reduce((sum, file) => sum + file.size, 0) > 30 * 1024 * 1024)) {
+    if (paid && !fitsApiUploads(editAttachments, limitedFiles)) {
       setMessage(t('imageApiUploadLimit'));
       return;
     }
@@ -1619,7 +1893,7 @@ export default function GenerationPanel({
         reader.readAsDataURL(file);
       })));
       setEditAttachments(current => [...current, ...loaded].slice(0, selectedProviderMaxInputImages));
-      setMessage(loaded.length < nextFiles.length
+      inform(loaded.length < nextFiles.length
         ? t('attachmentsAdded').replace('${count}', String(loaded.length)).replace('${limit}', String(selectedProviderMaxInputImages))
         : t('attachmentAdded'));
     } catch {
@@ -1633,6 +1907,39 @@ export default function GenerationPanel({
 
   const removeAttachment = (id: string) => {
     setEditAttachments(current => current.filter(attachment => attachment.id !== id));
+    if (id === missingInputId) setMissingInputId(undefined);
+  };
+
+  const replaceReference = (id: string) => {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'image/png,image/jpeg,image/webp';
+    picker.onchange = async () => {
+      const file = picker.files?.[0];
+      if (!file || readingAttachmentsRef.current || createJobInFlightRef.current || closeStartedRef.current) return;
+      readingAttachmentsRef.current = true;
+      setReadingAttachments(true);
+      const url = URL.createObjectURL(file);
+      try {
+        const dataUrl = await captureDraftImage(url);
+        if (!dataUrl) throw new Error('Invalid reference');
+        if (paid && !fitsApiUploads(editAttachments.map(ref => ref.id === id ? { dataUrl } : ref))) {
+          setMessage(t('imageApiUploadLimit'));
+          return;
+        }
+        setEditAttachments(current => current.map(attachment => attachment.id !== id ? attachment : {
+          id: `upload-${Date.now()}`, name: file.name, source: 'uploaded', previewUrl: dataUrl, dataUrl,
+        }));
+        setMissingInputId(undefined);
+      } catch {
+        setMessage(t('attachmentReadFailed'));
+      } finally {
+        URL.revokeObjectURL(url);
+        readingAttachmentsRef.current = false;
+        setReadingAttachments(false);
+      }
+    };
+    picker.click();
   };
 
   const moveAttachment = (index: number, offset: -1 | 1) => {
@@ -1654,6 +1961,7 @@ export default function GenerationPanel({
   };
 
   const openLibraryPicker = async () => {
+    setMessage('');
     setReferenceMenuOpen(false);
     setReferencePicker('library');
     setLibraryItem(undefined);
@@ -1679,6 +1987,7 @@ export default function GenerationPanel({
   };
 
   const openLibraryItem = async (candidate: ItemSummary) => {
+    setMessage('');
     const requestId = ++libraryItemRequestRef.current;
     setPickerBusy(true);
     try {
@@ -1692,6 +2001,7 @@ export default function GenerationPanel({
   };
 
   const openRecentPicker = async () => {
+    setMessage('');
     setReferenceMenuOpen(false);
     setReferencePicker('recent');
     const requestId = ++libraryItemRequestRef.current;
@@ -1711,25 +2021,53 @@ export default function GenerationPanel({
     }
   };
 
-  const addResultAsAttachment = (job: GenerationJobRecord, pauseBatchReview = false) => {
-    if (readingAttachmentsRef.current || busy || closeStartedRef.current) return;
+  const addResultAsAttachment = async (job: GenerationJobRecord, pauseBatchReview = false) => {
+    if (readingAttachmentsRef.current || busy || closeStartedRef.current || createJobInFlightRef.current) return;
     if (!job.result_path || editAttachments.length >= selectedProviderMaxInputImages ||
         editAttachments.some(attachment => attachment.resultPath === job.result_path)) return;
-    const reviewSession = pauseBatchReview ? ensureBatchReviewSession(job) : undefined;
-    setEditAttachments(current => {
-      if (current.some(attachment => attachment.resultPath === job.result_path)) return current;
+    if (!composerStartedRef.current && hasParkedDraft && !window.confirm(t('replaceGenerationDraft'))) return;
+    setMessage('');
+    const read = new AbortController();
+    readingResultRef.current = read;
+    const timer = window.setTimeout(() => read.abort('timeout'), 30_000);
+    readingAttachmentsRef.current = true;
+    setReadingAttachments(true);
+    try {
+      const dataUrl = await captureDraftImage(jobResultUrl(job), read.signal);
+      read.signal.throwIfAborted();
+      if (paid && (!dataUrl || !fitsApiUploads([...editAttachments, { dataUrl }]))) {
+        setMessage(t('imageApiUploadLimit'));
+        return;
+      }
+      if (!dataUrl && (!job.result_sha256 || !job.result_path.startsWith(`generation-results/${job.id}/`))) {
+        setMessage(t('reviewInputChanged'));
+        return;
+      }
       const resultAttachment: EditAttachment = {
         id: `result-${job.id}`,
-        name: `${job.id}.png`,
+        name: job.result_path.split('/').pop() || `${job.id}.png`,
         source: 'generated_result',
-        previewUrl: jobResultUrl(job),
-        resultPath: job.result_path || undefined,
+        previewUrl: dataUrl ?? jobResultUrl(job),
+        dataUrl,
+        resultPath: job.result_path,
+        resultSha256: dataUrl ? undefined : job.result_sha256 ?? undefined,
       };
-      return [...current, resultAttachment].slice(0, selectedProviderMaxInputImages);
-    });
-    setHistoryReviewJobId(undefined);
-    if (reviewSession) setBatchReviewPaused(true);
-     setMessage(t('useResultAsEditInput'));
+      composerStartedRef.current = true;
+      setEditAttachments(current => [...current, resultAttachment].slice(0, selectedProviderMaxInputImages));
+      if (pauseBatchReview) ensureBatchReviewSession(job);
+      setBatchReviewPaused(true);
+      setHistoryReviewJobId(undefined);
+      inform(t('useResultAsEditInput'));
+      if (pauseBatchReview) restoreDraftFocus.current = true;
+    } catch {
+      if (!read.signal.aborted) setMessage(t('reviewInputChanged'));
+      else if (read.signal.reason === 'timeout') setMessage(t('reviewReadTimeout'));
+    } finally {
+      window.clearTimeout(timer);
+      readingResultRef.current = undefined;
+      readingAttachmentsRef.current = false;
+      setReadingAttachments(false);
+    }
   };
 
   const updateMetadataDraft = (patch: Partial<GenerationJobAcceptAsNewItemPayload>) => {
@@ -1776,7 +2114,7 @@ export default function GenerationPanel({
       setMetadataDraft(undefined);
       setMetadataTagsText('');
       setMetadataTagQuery('');
-      setMessage(t('newVariantCreated'));
+      inform(t('newVariantCreated'));
       if (reviewSession) {
         const resolvedSession = resolveGenerationReviewSlot(reviewSession, acceptedJob, 'saved', {
           targetItemId: result.item?.id,
@@ -1793,7 +2131,7 @@ export default function GenerationPanel({
       if (error instanceof Error && 'conflict' in error && error.conflict === 'generation-save-target-lost') {
         setSaveTargetLost(true);
       }
-      setMessage(generationSaveError(error, t, t('saveFailed')));
+      showSaveError(reviewJob, error, t('saveFailed'));
     } finally {
       acceptAsNewInFlightRef.current = false;
       setBusy(false);
@@ -1811,7 +2149,7 @@ export default function GenerationPanel({
       invalidateGenerationRefreshRequests();
       const nextJobs = updateGenerationJobs(current => current.map(candidate => candidate.id === updated.id ? updated : candidate));
       onQueueChangedRef.current?.();
-      setMessage(t('queueCancelled'));
+      inform(t('queueCancelled'));
       if (reviewSession) {
         const resolvedSession = resolveGenerationReviewSlot(reviewSession, updated, 'cancelled');
         setBatchReviewSession(resolvedSession);
@@ -1831,44 +2169,89 @@ export default function GenerationPanel({
     parkedResultPaths.includes(job.result_path) || editAttachments.some(attachment => attachment.resultPath === job.result_path)
   ));
 
-  const discardJob = async (job: GenerationJobRecord) => {
+  const reviewLocked = (job: GenerationJobRecord) => isDraftReference(job) || hasProtectedEditSession(job) ||
+    Object.values(editSessionStatus.current).some(session => session.childJobIds?.includes(job.id)) ||
+    (Boolean(job.generation_group_id) && isUsedAsGenerationReference(job));
+  const currentMarks = marked.filter(id => reviewJobs.some(job => job?.id === id && discardEligible(job) && !reviewLocked(job)));
+  const markResult = (job: GenerationJobRecord) => {
+    if (!batchReviewSession || !discardEligible(job) || reviewLocked(job) || busy || readingAttachments) return;
+    // A double tap on a fixed control belongs to the same image.
+    const now = performance.now();
+    if (now - lastMarkTime.current < 360) return;
+    lastMarkTime.current = now;
+    const added = !currentMarks.includes(job.id);
+    const nextMarks = added ? [...currentMarks, job.id] : currentMarks.filter(id => id !== job.id);
+    setMarked(nextMarks);
+    setMarkHistory(current => [...current.slice(-39), { id: job.id, added }]);
+    if (!added) return;
+    const next = generationReviewNext(jobsRef.current, batchReviewSession, job.id, nextMarks);
+    if (next) selectSibling(next);
+  };
+  const undoMark = () => {
+    const change = markHistory.at(-1);
+    if (!change) return;
+    setMarkHistory(history => history.slice(0, -1));
+    const job = reviewJobs.find(candidate => candidate?.id === change.id);
+    if (!job || !discardEligible(job) || reviewLocked(job)) return;
+    setMarked(change.added ? currentMarks.filter(id => id !== change.id) : [...currentMarks, change.id]);
+    selectSibling(job);
+  };
+  const openSelection = (confirm = false) => {
+    const candidates = reviewJobs.filter((job): job is GenerationJobRecord => Boolean(job));
+    setDiscardSelection({ jobs: candidates, selected: currentMarks, confirm });
+  };
+  const discardJob = (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
-    if (hasProtectedEditSession(job) || isDraftReference(job)) return;
-    const reviewSession = ensureBatchReviewSession(job);
-    setBusy(true);
-    setMessage('');
-    try {
-      const updated = await api.discardGenerationJob(job.id);
-      const discardedJob = { ...updated, result_path: null };
-      invalidateGenerationRefreshRequests();
-      const nextJobs = updateGenerationJobs(current => current.map(candidate => candidate.id === discardedJob.id ? discardedJob : candidate));
-      onQueueChangedRef.current?.();
-      setMessage(t('queueDiscarded'));
-      if (reviewSession) {
-        const resolvedSession = resolveGenerationReviewSlot(reviewSession, discardedJob, 'discarded');
-        setBatchReviewSession(resolvedSession);
-        advanceBatchReview(discardedJob, resolvedSession, nextJobs);
-      } else {
-        if (activeJobId === discardedJob.id) setActiveJobId(undefined);
-        if (historyReviewJobId === discardedJob.id) setHistoryReviewJobId(undefined);
+    if (busy || readingAttachments || !discardEligible(job) || reviewLocked(job)) return;
+    setDiscardSelection({ jobs: [job], selected: [job.id], confirm: true });
+  };
+  const updateDiscarded = ({ updated, remaining, repair, summary }: DiscardOutcome) => {
+    invalidateGenerationRefreshRequests();
+    const nextJobs = updateGenerationJobs(current => mergeGenerationJobs(current, updated));
+    setMarked(remaining);
+    setMarkHistory([]);
+    const current = updated.find(job => job.id === selectedStageJob?.id);
+    if (batchReviewSession && reviewingBatch) {
+      const session = reconcileGenerationReviewSession(batchReviewSession, nextJobs);
+      setBatchReviewSession(session);
+      if (current?.status === 'discarded' && !batchReviewPaused && !remaining.length) {
+        advanceBatchReview(current, session, nextJobs);
       }
-    } catch (error) {
-      setMessage(generationSaveError(error, t, t('queueDiscardFailed')));
+    } else if (current?.status === 'discarded' && !cleanupPending(current)) {
+      setActiveJobId(undefined);
+      setHistoryReviewJobId(undefined);
+    }
+    if (repair || remaining.length) setMessage(summary);
+    else inform(summary);
+    onQueueChangedRef.current?.();
+  };
+  const retryRepair = async (job: GenerationJobRecord) => {
+    if (!cleanupPending(job) || repairing) return;
+    setRepairing(true);
+    try {
+      const updated = await retryFileCleanup(job.id);
+      invalidateGenerationRefreshRequests();
+      updateGenerationJobs(current => mergeGenerationJobs(current, [updated]));
+      inform(t('reviewRepairDone'));
+    } catch {
+      setMessage(t('reviewRepairFailed'));
+      await refreshStatus();
     } finally {
-      setBusy(false);
+      setRepairing(false);
+      onQueueChangedRef.current?.();
     }
   };
 
   const discardAndRetryJob = async (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
-    if (busy) return;
-    if (hasProtectedEditSession(job) || isDraftReference(job)) return;
+    if (busy || readingAttachments || hasProtectedEditSession(job) || isDraftReference(job) || reviewLocked(job)) return;
+    if (!window.confirm(t('reviewRegenerateConfirm'))) return;
     const reviewSession = ensureBatchReviewSession(job);
     setBusy(true);
     setActiveJobId(job.id);
     setMessage('');
     try {
-      const result = await api.discardAndRetryGenerationJob(job.id);
+      const result = await api.discardAndRetryGenerationJob(job.id, job);
       const slotIndex = reviewSession?.slots.find(slot => slot.currentJobId === job.id || slot.originalJobId === job.id)?.index;
       const retryJob = reviewSession && slotIndex ? {
         ...result.retry_job,
@@ -1894,10 +2277,12 @@ export default function GenerationPanel({
         setActiveJobId(retryJob.id);
         setHistoryReviewJobId(undefined);
       }
-      setMessage(t('queueRetry'));
+      inform(t('queueRetry'));
     } catch (error) {
-      setMessage(generationSaveError(error, t, t('queueRetryFailedError')));
-      await refreshJobs().catch(() => undefined);
+      setMessage((error as { conflict?: string })?.conflict === 'generation-selection-changed'
+        ? t('reviewChangedResult') : generationSaveError(error, t, t('queueRetryFailedError')));
+      await refreshStatus();
+      onQueueChangedRef.current?.();
     } finally {
       setBusy(false);
     }
@@ -1969,7 +2354,7 @@ export default function GenerationPanel({
         setActiveJobId(retryJob.id);
         setHistoryReviewJobId(undefined);
       }
-      setMessage(t('queueRetried'));
+      inform(t('queueRetried'));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('queueRetryFailedError'));
       await refreshJobs().catch(() => undefined);
@@ -1994,7 +2379,7 @@ export default function GenerationPanel({
       if (reviewSession) advanceBatchReview(updated, nextSession, jobsRef.current);
       else setHistoryReviewJobId(undefined);
       onQueueChangedRef.current?.();
-       setMessage(t('markFailed'));
+       inform(t('markFailed'));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('queueMarkFailedError'));
       await refreshJobs().catch(() => undefined);
@@ -2005,9 +2390,17 @@ export default function GenerationPanel({
 
   const previewHistoryJob = (job: GenerationJobRecord) => {
     if (resumeOwnedEdit(job)) return;
+    // History must switch owners exactly like the queue. Otherwise the next
+    // close can silently save the current draft over an unrelated batch.
+    const owner = draftGroup.current || batchDraftId;
+    if (onReopen && (job.generation_group_id || undefined) !== owner) {
+      if (handleClose()) afterClose.current = () => onReopen(job);
+      return;
+    }
     ensureBatchReviewSession(job);
     setHistoryReviewJobId(job.id);
     setActiveJobId(job.id);
+    setBatchReviewPaused(false);
     closeHistoryDrawer();
   };
 
@@ -2027,14 +2420,16 @@ export default function GenerationPanel({
     }
     const wouldReplaceDraft = hasUnsubmittedDraft() || (!composerStartedRef.current && hasParkedDraft);
     if (wouldReplaceDraft && !window.confirm(t('replaceGenerationDraft'))) return;
-    composerStartedRef.current = true;
-    const reviewSession = ensureBatchReviewSession(job);
+    ensureBatchReviewSession(job);
     const attachments = jobAttachments(job);
     const restorableAttachments = restorableJobAttachments(job);
     if (isApiJob(job) && attachments.length !== restorableAttachments.length) {
       setMessage(t('draftReferencesMissing'));
       return;
     }
+    composerStartedRef.current = true;
+    caret.current = undefined;
+    setMissingInputId(undefined);
     setPromptText(jobPrompt(job));
     setPromptLanguage(job.prompt_language || 'en');
     setTemplateValues({});
@@ -2051,18 +2446,17 @@ export default function GenerationPanel({
     setProvider(job.provider || provider);
     setEditAttachments(restorableAttachments);
     setHistoryReviewJobId(undefined);
-    if (reviewSession) setBatchReviewPaused(true);
-    setMessage(attachments.length > restorableAttachments.length ? `${t('draftLoaded')} ${t('draftReferencesMissing')}` : t('draftLoaded'));
-    window.requestAnimationFrame(() => {
-      scrollIntoViewRespectingMotion(promptInputRef.current, 'center');
-      promptInputRef.current?.focus({ preventScroll: true });
-    });
+    setBatchReviewPaused(true);
+    if (attachments.length > restorableAttachments.length) setMessage(t('draftReferencesMissing'));
+    else inform(t('draftLoaded'));
+    restoreDraftFocus.current = true;
   };
 
   const copyJobPrompt = async (job: GenerationJobRecord) => {
     const text = jobPrompt(job);
     const copied = await copyTextToClipboard(text);
-    setMessage(copied ? t('copySuccess') : t('copyFailed'));
+    if (copied) inform(t('copySuccess'));
+    else setMessage(t('copyFailed'));
   };
 
   const comparisonImage = initialDraft?.previewImage;
@@ -2084,7 +2478,7 @@ export default function GenerationPanel({
             </button>
           )}
           {attachments.map((attachment, index) => (
-          <div className="generation-reference-card" key={attachment.id} title={attachment.name}>
+          <div className={`generation-reference-card${!readOnly && attachment.id === missingInputId ? ' missing-reference' : ''}`} key={attachment.id} title={attachment.name}>
             <span className="generation-reference-number">{index + 1}</span>
             {attachment.previewUrl ? <img src={attachment.previewUrl} alt="" loading="lazy" /> : <span className="generation-reference-placeholder"><Images size={15} /></span>}
             {attachment.previewUrl && (
@@ -2124,7 +2518,16 @@ export default function GenerationPanel({
     );
   };
 
-  const renderEditAction = (job: GenerationJobRecord) => <button className="stage-action stage-action-label" onClick={() => { if (resumeOwnedEdit(job)) return; setEditResults(current => current.some(result => result.id === job.id) ? current : [...current, { id: job.id, job }]); setEditingResult({ sourceId: job.id }); }} disabled={busy || !job.result_path}>
+  const renderEditAction = (job: GenerationJobRecord) => <button className="stage-action stage-action-label" onClick={event => {
+    const menu = event.currentTarget.closest('details');
+    if (menu) {
+      menu.open = false;
+      menu.querySelector('summary')?.focus({ preventScroll: true });
+    }
+    if (resumeOwnedEdit(job)) return;
+    setEditResults(current => current.some(result => result.id === job.id) ? current : [...current, { id: job.id, job }]);
+    setEditingResult({ sourceId: job.id });
+  }} disabled={busy || !job.result_path}>
     <Pencil size={16} aria-hidden="true" /> {editSessionStatus.current[job.id]?.hasVersions || editSessionStatus.current[job.id]?.pendingDraft || editSessionStatus.current[job.id]?.running ? editCopy.continue : editCopy.edit}
   </button>;
 
@@ -2133,52 +2536,59 @@ export default function GenerationPanel({
       <button ref={saveAsNewTriggerRef} className="stage-action stage-action-label primary" onClick={() => openSaveAsNewReview(job)} disabled={busy}>
         <FilePlus2 size={16} aria-hidden="true" /> {t('saveAsNewItem')}
       </button>
-      {renderEditAction(job)}
-      <details className="generation-secondary-actions">
-        <summary tabIndex={0}>{t('moreActions')}</summary>
-        <div className="generation-secondary-action-list">
-      <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || readingAttachments ||
-        editAttachments.length >= selectedProviderMaxInputImages || !job.result_path ||
-        editAttachments.some(attachment => attachment.resultPath === job.result_path)}>
-        <Plus size={16} aria-hidden="true" /> {editCopy.reference}
-      </button>
-      {groupedBatchTarget && (
-        <button className="stage-action stage-action-label" onClick={() => acceptIntoGroupedItem(job)} disabled={busy}>
-          <Images size={16} aria-hidden="true" /> {t('addToGroupedItem').replace('${item}', groupedBatchTarget.title || t('viewItem'))}
-        </button>
-      )}
-      {canAttachToSourceItem(job) && (
-        <button className="stage-action stage-action-label" onClick={() => acceptAttach(job)} disabled={busy}>
-          <Paperclip size={16} aria-hidden="true" /> {t('attachToCurrentItem')}
-        </button>
-      )}
-      {isDraftReference(job) && <span className="muted draft-reference-hint" role="status">{t('draftReferenceLocked')}</span>}
-      {!isApiJob(job) && !isDirectCutout(job) && !isRefinement(job) && <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy || hasProtectedEditSession(job) || isDraftReference(job)}>
-        <RotateCcw size={16} aria-hidden="true" /> {t('discardAndRegenerate')}
+      {reviewingBatch && isHistoryReview && <button type="button" className="stage-action stage-action-label review-mark"
+        aria-pressed={currentMarks.includes(job.id)} onClick={() => markResult(job)}
+        disabled={busy || readingAttachments || reviewLocked(job) || !discardEligible(job)}
+        title={reviewLocked(job) ? t('reviewLocked') : undefined}>
+        {currentMarks.includes(job.id) ? <RotateCcw size={16} /> : <Trash2 size={16} />}
+        {t(currentMarks.includes(job.id) ? 'reviewUnmark' : isDraftReference(job) ? 'reviewInDraft' : reviewLocked(job) ? 'reviewLocked' : 'reviewMark')}
       </button>}
-      {canDiscardTransientResult(job) && (
-        <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy || hasProtectedEditSession(job) || isDraftReference(job)}>
-          <Trash2 size={16} aria-hidden="true" /> {t('discard')}
-        </button>
-      )}
+      {!(reviewingBatch && isHistoryReview) && renderEditAction(job)}
+      <details key={job.id} className="generation-secondary-actions" onToggle={event => {
+        // If a small viewport or enlarged text clips the menu, reveal the
+        // actions inside their scroll container without stealing focus.
+        if (event.currentTarget.open) {
+          event.currentTarget.querySelector('.generation-secondary-action-list')?.scrollIntoView({ block: 'nearest' });
+        }
+      }}>
+        <summary tabIndex={0} aria-label={t('moreActions')} title={t('moreActions')}>
+          {reviewingBatch && isHistoryReview ? <MoreHorizontal size={20} /> : t('moreActions')}
+        </summary>
+        <div className="generation-secondary-action-list">
+          <button className="stage-action stage-action-label" onClick={() => addResultAsAttachment(job, true)} disabled={busy || readingAttachments ||
+            editAttachments.length >= selectedProviderMaxInputImages || !job.result_path ||
+            editAttachments.some(attachment => attachment.resultPath === job.result_path)}>
+            <Plus size={16} aria-hidden="true" /> {editCopy.reference}
+          </button>
+          {reviewingBatch && isHistoryReview && renderEditAction(job)}
+          {groupedBatchTarget && (
+            <button className="stage-action stage-action-label" onClick={() => acceptIntoGroupedItem(job)} disabled={busy}>
+              <Images size={16} aria-hidden="true" /> {t('addToGroupedItem').replace('${item}', groupedBatchTarget.title || t('viewItem'))}
+            </button>
+          )}
+          {canAttachToSourceItem(job) && (
+            <button className="stage-action stage-action-label" onClick={() => acceptAttach(job)} disabled={busy}>
+              <Paperclip size={16} aria-hidden="true" /> {t('attachToCurrentItem')}
+            </button>
+          )}
+          {isDraftReference(job) && <span className="muted draft-reference-hint" role="status">{t('draftReferenceLocked')}</span>}
+          {!isApiJob(job) && !isDirectCutout(job) && !isRefinement(job) && <button className="stage-action stage-action-label" onClick={() => discardAndRetryJob(job)} disabled={busy || readingAttachments || reviewLocked(job)}>
+            <RotateCcw size={16} aria-hidden="true" /> {t('discardAndRegenerate')}
+          </button>}
+          {!reviewingBatch && canDiscardTransientResult(job) && (
+            <button className="stage-action stage-action-label danger" onClick={() => discardJob(job)} disabled={busy || hasProtectedEditSession(job) || isDraftReference(job)}>
+              <Trash2 size={16} aria-hidden="true" /> {t('discard')}
+            </button>
+          )}
         </div>
       </details>
     </div>
   );
 
   const renderSiblingNavigation = () => {
-    const stableSlot = batchReviewSession && selectedStageJob?.generation_group_id === batchReviewSession.generationGroupId
-      ? batchReviewSession.slots.find(slot => slot.currentJobId === selectedStageJob.id || slot.originalJobId === selectedStageJob.id)
-      : undefined;
-    const stableNavigation = batchReviewSession && stableSlot
-      ? generationReviewSlotNavigation(batchReviewSession, selectedStageJob?.id)
-      : undefined;
-    const previousReviewJob = stableNavigation?.previous && jobs.find(job => job.id === stableNavigation.previous?.currentJobId || job.id === stableNavigation.previous?.originalJobId);
-    const nextReviewJob = stableNavigation?.next && jobs.find(job => job.id === stableNavigation.next?.currentJobId || job.id === stableNavigation.next?.originalJobId);
-    if (!stableSlot && siblingNavigation.total < 2) return null;
-    const position = stableSlot ? `${stableSlot.index} / ${batchReviewSession?.generationGroupSize}` : `${siblingNavigation.index + 1} / ${siblingNavigation.total}`;
-    const previousJob = stableSlot ? previousReviewJob : siblingNavigation.previous;
-    const nextJob = stableSlot ? nextReviewJob : siblingNavigation.next;
+    if (navigation.total < 2) return null;
+    const { previous: previousJob, next: nextJob } = navigation;
+    const position = `${navigation.index + 1} / ${navigation.total}`;
     return (
       <div className="generation-sibling-navigation" role="group" aria-label={t('generationBatchNavigation')}>
         <button className="generation-sibling-previous" type="button" onClick={() => selectSibling(previousJob)} disabled={!previousJob} aria-label={t('generationPrevious')} title={t('generationPrevious')}>
@@ -2194,7 +2604,9 @@ export default function GenerationPanel({
 
   const resumeBatchReview = () => {
     if (!batchReviewSession) return;
-    const nextJob = generationReviewNext(jobsRef.current, batchReviewSession, batchReviewCursorJobIdRef.current);
+    const remembered = reviewJobs.find(job => job && job.id === batchReviewCursorJobIdRef.current)
+      || reviewJobs[(lastReviewPosition(batchReviewSession.generationGroupId) || 0) - 1];
+    const nextJob = remembered || generationReviewNext(jobsRef.current, batchReviewSession, undefined, marked) || reviewJobs.find(Boolean);
     setBatchReviewPaused(false);
     if (nextJob) {
       batchReviewCursorJobIdRef.current = nextJob.id;
@@ -2203,12 +2615,24 @@ export default function GenerationPanel({
       setFocusedJobHighlightId(nextJob.id);
       return;
     }
-    setMessage(t('generationReady'));
+    inform(t('generationReady'));
+  };
+
+  const renderNextReady = () => {
+    const next = batchReviewSession && generationReviewNext(jobs, batchReviewSession, selectedStageJob?.id, currentMarks);
+    return next && next.id !== selectedStageJob?.id ? <button type="button" className="secondary review-next-ready"
+      onClick={() => selectSibling(next)}>{t('reviewNextReady').replace('${index}', String(next.generation_group_index))}<ChevronRight size={16} /></button> : null;
   };
 
   const renderBatchReviewSummary = () => {
-    if (!batchReviewActive || !batchReviewSummary || batchReviewSummary.actionable > 0) return null;
+    if (!batchReviewActive || !batchReviewSummary) return null;
+    const failure = reviewJobs.find(job => job?.status === 'failed');
+    const repairs = jobs.filter(job => cleanupPending(job) && job.generation_group_id === batchDraftId);
+    const done = batchReviewSummary.complete;
+    const targets = new Map(batchReviewSession?.slots.flatMap(slot => slot.targetItemId
+      ? [[slot.targetItemId, slot.targetItemTitle] as const] : []));
     const items = [
+      [t('reviewUnsaved'), batchReviewSummary.actionable],
       [t('reviewSaved'), batchReviewSummary.saved],
       [t('reviewAttached'), batchReviewSummary.attached],
       [t('reviewDiscarded'), batchReviewSummary.discarded],
@@ -2217,23 +2641,81 @@ export default function GenerationPanel({
       [t('reviewFailedOrCancelled'), batchReviewSummary.failedOrCancelled],
     ].filter(([, count]) => Number(count) > 0) as [string, number][];
     return (
-      <section className={`generation-batch-review-summary${batchReviewSummary.complete ? ' is-complete' : ' is-pending'}`} aria-live="polite">
-        <strong>{batchReviewSummary.complete ? t('reviewComplete') : t('generationSet')}</strong>
+      <section className={`generation-batch-review-summary${done ? ' is-complete' : ' is-pending'}`} aria-live="polite">
+        <strong>{t(done ? 'reviewComplete' : 'reviewProgress')}</strong>
         <span className="generation-batch-review-counts">
           {items.map(([label, count]) => <span key={label}><b>{count}</b> {label}</span>)}
         </span>
+        {!batchReviewSummary.complete && selectedStageJob?.status !== 'discarded' && !isActionableGenerationResult(selectedStageJob) && renderNextReady()}
+        {failure && failure.id !== selectedStageJob?.id && (
+          <button className="review-link review-show-failure" type="button" onClick={() => selectSibling(failure)}>
+            {t('queueFailed')} · {t('reviewImage')} {failure.generation_group_index}<ChevronRight size={15} />
+          </button>
+        )}
+        {(done || (failure && targets.size > 0)) && (
+          <div className="review-targets">
+            {[...targets].map(([id, name]) => <button type="button" key={id} className="review-link"
+              onClick={() => openReviewTarget(id, name)}><Images size={15} />{name || t('viewItem')}</button>)}
+            {onBackToQueue && <button type="button" className="secondary" onClick={backToQueue}>{t('reviewQueueBack')}</button>}
+          </div>
+        )}
+        {repairs.map(job => job.id !== selectedStageJob?.id && (
+          <button type="button" className="review-link" key={job.id} disabled={repairing} onClick={() => retryRepair(job)}>
+            {t('reviewRepair')} · {job.generation_group_index}
+          </button>
+        ))}
       </section>
     );
   };
 
   const renderBatchReviewResume = () => {
-    if (!batchReviewPaused || !batchReviewSession || !batchReviewSummary) return null;
-    const remaining = batchReviewSummary.actionable + batchReviewSummary.pendingRetry + batchReviewSummary.pendingGeneration;
-    return <div className="generation-review-resume"><button type="button" className="secondary" onClick={resumeBatchReview}>{t('continueReview').replace('${count}', String(remaining))}</button></div>;
+    if (!editingBatch || reviewJob) return null;
+    const target = reviewTarget();
+    const index = target?.generation_group_index;
+    const resume = () => {
+      if (batchReviewSession) resumeBatchReview();
+      else if (onReopen && target && handleClose()) afterClose.current = () => onReopen(target);
+    };
+    return <div key="resume-batch" className="generation-review-resume"><button type="button" className="review-link"
+      disabled={busy || readingAttachments} onClick={resume}>
+      <ArrowLeft size={17} />{index ? t('reviewReturnImage').replace('{n}', String(index)) : t('reviewResume')}
+    </button></div>;
+  };
+
+  const renderBatchTools = () => {
+    if (!reviewingBatch || !batchReviewSummary?.actionable) return null;
+    return <div className="review-tools">
+      <button type="button" className="review-link review-select" disabled={busy || readingAttachments} onClick={() => openSelection()}>
+        <Images size={16} />{t('reviewSelect')}
+      </button>
+    </div>;
+  };
+
+  const renderMarkedActions = () => {
+    if (!reviewingBatch || (!markHistory.length && !currentMarks.length)) return null;
+    return <div className="review-tools review-marked-actions">
+      {markHistory.length > 0 && <button type="button" className="review-link review-undo" disabled={busy} onClick={undoMark}>
+        <RotateCcw size={15} />{t('reviewUndo')}
+      </button>}
+      {currentMarks.length > 0 && <button type="button" className="secondary review-choices" disabled={busy || readingAttachments}
+        onClick={() => openSelection(true)}>{t('reviewChoices')} ({currentMarks.length})</button>}
+    </div>;
   };
 
   const renderStage = () => {
     if (!selectedStageJob) {
+      // The launcher can offer a way back to a viewed batch without adopting
+      // its prompt, reference images, settings or destructive result actions.
+      const previous = !activeJobId && !historyReviewJobId && !editAttachments.length && returnTo
+        ? jobs.find(job => job.id === returnTo.id && job.generation_group_id === returnTo.generation_group_id)
+        : undefined;
+      if (previous && jobResultUrl(previous)) {
+        return <div className="generation-stage generation-stage-result">
+          <div className="generation-fullscreen-frame">
+            <img className="generation-result-image" src={jobResultUrl(previous)} alt={t('saveGeneratedResultPreview')} />
+          </div>
+        </div>;
+      }
       const first = editAttachments[0];
       const preview = first || (comparisonImage && libraryAttachment(comparisonImage, item?.title || ''));
       if (preview?.previewUrl) {
@@ -2370,32 +2852,37 @@ export default function GenerationPanel({
     if (reviewOutcome === 'discarded' || selectedStageJob.status === 'discarded') {
       return (
         <div className="generation-stage generation-stage-outcome status-discarded">
-          <div className="generation-stage-deleted-placeholder" role="status"><strong>{t('reviewDiscarded')}</strong></div>
-          {renderSiblingNavigation()}
+          <div className="generation-stage-deleted-placeholder" role="status">
+            <strong>{t(batchReviewSummary?.complete && reviewingBatch ? 'reviewComplete' : 'reviewDiscarded')}</strong>
+            {reviewingBatch && renderNextReady()}
+            {cleanupPending(selectedStageJob) && <button type="button" className="secondary" disabled={repairing} onClick={() => retryRepair(selectedStageJob)}>{t('reviewRepair')}</button>}
+          </div>
         </div>
       );
     }
     const resultUrl = jobResultUrl(selectedStageJob);
     if (resultUrl) {
+      const draftPreview = editingBatch && selectedStageJob.generation_group_id
+        && selectedStageJob.generation_group_id === (batchDraftId || returnTo?.generation_group_id);
       return (
         <div className={`generation-stage generation-stage-result${isStageFullscreen ? ' is-mobile-fullscreen' : ''}`}>
           <div ref={fullscreenFrameRef} className="generation-fullscreen-frame">
             <img ref={resultImageRef} className="generation-result-image generation-result-fade-in" src={resultUrl} alt={t('saveGeneratedResultPreview')} />
-            {renderSiblingNavigation()}
+            {(!draftPreview || batchReviewSession) && renderSiblingNavigation()}
             {outcomeLabel && <span className="generation-stage-outcome-label" role="status">{outcomeLabel}</span>}
             {reviewTargetId && (reviewOutcome === 'saved' || reviewOutcome === 'attached') && (
               <button type="button" className="generation-stage-open-target" onClick={() => openReviewTarget(reviewTargetId, reviewTargetTitle)}>{t('viewItem')}</button>
             )}
             <button ref={fullscreenCloseRef} className="modal-icon-button generation-fullscreen-close" type="button" onClick={closeStageFullscreen} aria-label={t('closeFullscreen')}><X size={20} strokeWidth={2.25} /></button>
           </div>
-          <ResultQuality job={selectedStageJob} t={t} />
-          {canUseResultActions(selectedStageJob) && renderStageActions(selectedStageJob)}
+          {!isHistoryReview && <ResultQuality job={selectedStageJob} t={t} />}
+          {!isHistoryReview && !draftPreview && canUseResultActions(selectedStageJob) && renderStageActions(selectedStageJob)}
           {selectedStageJob.status === 'accepted' && editResults.some(result => result.id === selectedStageJob.id) && <div className="generation-stage-actions">{renderEditAction(selectedStageJob)}</div>}
         </div>
       );
     }
     if (selectedStageJob.status === 'accepted') {
-      return <div className="generation-stage generation-stage-outcome status-accepted"><strong>{outcomeLabel || t('queueSaved')}</strong>{reviewTargetId && <button type="button" className="secondary" onClick={() => openReviewTarget(reviewTargetId, reviewTargetTitle)}>{t('viewItem')}</button>}{renderSiblingNavigation()}</div>;
+      return <div className="generation-stage generation-stage-outcome status-accepted"><strong>{outcomeLabel || t('queueSaved')}</strong>{reviewTargetId && <button type="button" className="secondary" onClick={() => openReviewTarget(reviewTargetId, reviewTargetTitle)}>{t('viewItem')}</button>}</div>;
     }
     if (selectedStageJob.status === 'cancelled') {
       return <div className="generation-stage generation-stage-outcome status-cancelled"><strong>{t('reviewFailedOrCancelled')}</strong></div>;
@@ -2408,11 +2895,22 @@ export default function GenerationPanel({
     );
   };
 
+  const stageCard = (
+    <section ref={stageRef} className="generation-stage-card">
+       {selectedStageJob?.result_path && !['discarded', 'cancelled', 'failed'].includes(selectedStageJob.status) && <a className="modal-icon-button generation-download-overlay" href={jobResultUrl(selectedStageJob)} download={downloadFileName('generation-result', selectedStageJob.result_path)} aria-label={t('download')} title={t('download')}><Download size={16} /></a>}
+       {selectedStageJob && jobResultUrl(selectedStageJob) && <button ref={fullscreenTriggerRef} className="modal-icon-button generation-fullscreen-overlay" onClick={toggleStageFullscreen} aria-label={t('viewFullscreen')} title={t('viewFullscreen')}><Maximize2 size={16} /></button>}
+       {(!selectedStageJob || !jobResultUrl(selectedStageJob)) && renderSiblingNavigation()}
+      {renderStage()}
+      {isHistoryReview && reviewingBatch && <ReviewStrip t={t} slots={reviewJobs}
+        current={selectedStageJob?.id} marks={currentMarks} locked={reviewLocked} onVisit={selectSibling} />}
+    </section>
+  );
+
   return (
     <><div style={editingResultId ? { display: 'none' } : undefined} inert={Boolean(editingResultId)} aria-hidden={Boolean(editingResultId) || undefined} className={`modal-backdrop${isClosing ? ' is-closing' : ''}`} onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()}>
       <section
         ref={generationDialogRef}
-        className="generation-panel modal polished-modal"
+        className={`generation-panel modal polished-modal${isHistoryReview && !reviewJob ? ' reviewing-results' : ''}`}
         onClick={event => event.stopPropagation()}
         onKeyDown={handleGenerationDialogKeyDown}
         tabIndex={-1}
@@ -2421,8 +2919,12 @@ export default function GenerationPanel({
         aria-labelledby="generation-workspace-title"
       >
         <header className="generation-workspace-head" inert={showHistoryDrawer} aria-hidden={showHistoryDrawer || undefined}>
-          <div>
-            <h2 id="generation-workspace-title">{reviewJob ? t('saveGeneratedImageAsNew') : isHistoryReview ? t('reviewGeneration') : t('createImage')}</h2>
+          {renderBatchReviewResume()}
+          {isHistoryReview && !reviewJob && onBackToQueue && <button type="button" className="review-link review-queue-back" disabled={busy || readingAttachments}
+            aria-label={t('reviewQueueBack')} onClick={backToQueue}><ArrowLeft size={17} /><span>{t('reviewQueueShort')}</span></button>}
+          <div className="review-title">
+            <h2 id="generation-workspace-title">{reviewJob ? t('saveGeneratedImageAsNew') : isHistoryReview
+              ? reviewingBatch ? batchName(historyReviewJob, t) : t('reviewGeneration') : editingBatchPrompt ? t('reviewEditPrompt') : t('createImage')}</h2>
             {statusRefreshFailed && (
               <div className="provider-message" role="alert">
                 <p>{t('generationStatusStale')}</p>
@@ -2430,7 +2932,11 @@ export default function GenerationPanel({
               </div>
             )}
           </div>
-          <button data-modal-initial-focus className="modal-icon-button generation-workspace-close" onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()} disabled={busy || isClosing || isSavePanelClosing || readingAttachments} aria-label={t('close')}>
+          {readingResult && !referencePicker ? <button type="button" className="review-link review-cancel-read"
+            onClick={() => readingResultRef.current?.abort()}>{t('reviewCancelRead')}</button>
+            : historyReviewJob && (!reviewingBatch || isRefinement(historyReviewJob) || Boolean(historyReviewJob.parameters?.image_edit)) && !reviewJob && <button type="button" className="review-link generation-history-back"
+            onClick={backToDraft} disabled={busy || readingAttachments}>{hasDraftToReturnTo ? <RotateCcw size={15} /> : <Plus size={15} />}{t(hasDraftToReturnTo ? 'backToDraft' : 'reviewNewDraft')}</button>}
+          <button data-modal-initial-focus className="modal-icon-button generation-workspace-close" onClick={reviewJob ? closeSaveAsNewReview : () => handleClose()} disabled={busy || isClosing || isSavePanelClosing || (readingAttachments && !readingResult)} aria-label={t(readingResult ? 'reviewCancelRead' : 'close')}>
             <X size={20} strokeWidth={2.25} />
           </button>
         </header>
@@ -2444,8 +2950,12 @@ export default function GenerationPanel({
               }}>{t('generationRefreshStatus')}</button>
             )}
           </section>
-        ) : !reviewJob || !metadataDraft ? <div className="generation-layout" inert={showHistoryDrawer} aria-hidden={showHistoryDrawer || undefined}>
-          <section className="generation-compose-card generation-composer-card">
+        ) : !reviewJob || !metadataDraft ? <div className="generation-layout" inert={showHistoryDrawer || (readingResult && !referencePicker)} aria-hidden={showHistoryDrawer || undefined}>
+          {isHistoryReview && stageCard}
+          <section className="generation-compose-card generation-composer-card" onFocus={event => {
+            if (batchReviewSession && !isHistoryReview && !createJobInFlightRef.current &&
+                event.target.matches('textarea,input,select,button,summary,[contenteditable]')) setBatchReviewPaused(true);
+          }}>
             {!isHistoryReview ? (
               <>
                 <div className="generation-prompt-area">
@@ -2456,11 +2966,20 @@ export default function GenerationPanel({
                       <Maximize2 size={15} aria-hidden="true" /> {t('expandDraft')}
                     </button>
                   </div>
-                  <textarea id="generation-prompt-input" ref={promptInputRef} value={promptText} onChange={event => setPromptText(event.currentTarget.value)} placeholder={t('promptPlaceholder')} aria-label={t('generationPrompt')} />
+                  <textarea id="generation-prompt-input" ref={promptInputRef} value={promptText}
+                    onBlur={event => { const input = event.currentTarget; caret.current = { start: input.selectionStart, end: input.selectionEnd, scroll: input.scrollTop }; }}
+                    onChange={event => { setPromptText(event.currentTarget.value); if (batchReviewSession) setBatchReviewPaused(true); }} placeholder={t('promptPlaceholder')} aria-label={t('generationPrompt')} />
                   {renderReferenceTray(editAttachments)}
+                  {editAttachments.map((attachment, i) => attachment.id === missingInputId && (
+                    <div className="review-input-error" key={attachment.id} role="alert">
+                      <span>{t('reviewInputLost').replace('{n}', String(i + 1))}</span>
+                      <button className="secondary" type="button" onClick={() => removeAttachment(attachment.id)}>{t('removeReference')}</button>
+                      <button className="secondary" type="button" onClick={() => replaceReference(attachment.id)}>{t('reviewReplace')}</button>
+                    </div>
+                  ))}
                 </div>
-                {renderBatchReviewResume()}
-                {renderBatchReviewSummary()}
+                {(!editingBatch || batchReviewSummary?.complete || batchReviewSummary?.failedOrCancelled ||
+                  jobs.some(job => job.generation_group_id === batchDraftId && cleanupPending(job))) ? renderBatchReviewSummary() : null}
                 {hasTemplateVariables && (
                     <div className="generation-template-variable-fields" aria-label={t('promptVariables')}>
                     <div className="generation-template-head">
@@ -2657,7 +3176,7 @@ export default function GenerationPanel({
                       aria-describedby={blockerId}
                       type="button"
                       onClick={() => createJob(1)}
-                      disabled={busy || readingAttachments || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
+                      disabled={busy || readingAttachments || missingReference || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
                        aria-label={`${t('generate')} 1`}
                      >{t(busy ? 'sendingJob' : readingAttachments ? 'readingReference' : providersLoading ? 'loading' : 'generate')}</button>
                     <button
@@ -2685,7 +3204,7 @@ export default function GenerationPanel({
                           generationCountFocusOnOpenRef.current = true;
                           setGenerationCountMenuOpen(true);
                         }}
-                        disabled={busy || readingAttachments || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
+                        disabled={busy || readingAttachments || missingReference || !selectedProviderCanGenerateDraft || !promptText.trim() || hasMissingTemplateValues}
                       ><span>{t('multipleImages')}</span><ChevronDown size={17} aria-hidden="true" /></button>
                     {generationCountMenuOpen && (
                        <div id="generation-count-menu" className="generation-count-menu" role="menu" aria-label={t('generateVariations')}>
@@ -2707,53 +3226,91 @@ export default function GenerationPanel({
                      {selectedProviderQueueState.paused_until && <time className="sr-only" dateTime={selectedProviderQueueState.paused_until}>{t('pausedUntil').replace('${time}', selectedProviderQueueState.paused_until)}</time>}
                   </section>
                 )}
-                {activeGenerationSet && (
+                {currentSet && (!batchReviewSummary || currentSet.generation_group_id !== batchDraftId || currentSet.remaining > 0) && (
                   <section className="generation-set-progress" aria-live="polite">
                     <div className="generation-set-progress-head">
                        <strong>{t('generationSet')}</strong>
-                       <span>{t('finished').replace('${completed}', String(activeGenerationSet.completed)).replace('${total}', String(activeGenerationSet.total))}</span>
+                       <span>{t('finished').replace('${completed}', String(currentSet.completed)).replace('${total}', String(currentSet.total))}</span>
                     </div>
-                     <progress max={activeGenerationSet.total} value={activeGenerationSet.completed} aria-label={t('finished').replace('${completed}', String(activeGenerationSet.completed)).replace('${total}', String(activeGenerationSet.total))} />
-                     <p>{localizedGenerationSetProgressText(activeGenerationSet, t)}</p>
-                    {cancellableImages(activeGenerationSet) > 0 && (
+                     <progress max={currentSet.total} value={currentSet.completed} aria-label={t('finished').replace('${completed}', String(currentSet.completed)).replace('${total}', String(currentSet.total))} />
+                     <p>{localizedGenerationSetProgressText(currentSet, t)}</p>
+                    {cancellableImages(currentSet) > 0 && (
                       <button type="button" className="generation-cancel-remaining" onClick={cancelRemainingGenerationSet} disabled={cancelSetBusy}>
-                        {t('cancelRemaining').replace('${remaining}', String(cancellableImages(activeGenerationSet)))}
+                        {currentSet.provider === IMAGE_API ? `${t('reviewQueuedOnly')} (${cancellableImages(currentSet)})` : t('cancelRemaining').replace('${remaining}', String(cancellableImages(currentSet)))}
                       </button>
                     )}
                   </section>
                 )}
               </>
             ) : historyReviewJob && (
-              <div className={`generation-history-prompt-preview${jobAttachments(historyReviewJob).length ? ' has-references' : ''}`}>
-                <div className="generation-history-label">
-                  <label htmlFor="generation-history-text">{t('gallerySingle')}</label>
-                  <button type="button" className="generation-expand-prompt" aria-haspopup="dialog" onClick={() => {
-                    setInspection({ title: t('selectedHistoryPrompt'), prompt: jobPrompt(historyReviewJob) });
-                  }}>
-                    <Maximize2 size={15} /> {t('expandPrompt')}
-                  </button>
-                </div>
-                <textarea id="generation-history-text" readOnly value={jobPrompt(historyReviewJob)} aria-label={t('selectedHistoryPrompt')} />
-                {renderReferenceTray(jobAttachments(historyReviewJob), true, jobInputLimit(historyReviewJob))}
-                <div className="generation-history-prompt-actions">
-                   <button className="secondary generation-history-back" onClick={() => setHistoryReviewJobId(undefined)}><ArrowLeft size={15} /> {t('backToDraft')}</button>
-                   <span className="generation-history-prompt-primary-actions">
-                     <button className="secondary" onClick={() => copyJobPrompt(historyReviewJob)}><Clipboard size={15} /> {t('copyPrompt')}</button>
-                     {!isRefinement(historyReviewJob) && <button className="secondary" onClick={() => useJobAsDraft(historyReviewJob)}>{t((isApiJob(historyReviewJob) || isDirectCutout(historyReviewJob) || isCanvasJob(historyReviewJob)) && historyReviewJob.parameters?.image_edit ? 'imageApiReviewEdit' : 'useAsDraft')}</button>}
-                   </span>
-                </div>
-              </div>
+              <>
+                {reviewingBatch && <div className="review-info">
+                  <div className="review-position" aria-live="polite">
+                  <span><b>{String(historyReviewJob.generation_group_index).padStart(2, '0')}</b> / {batchReviewSummary?.total}</span>
+                  <span>{isDraftReference(historyReviewJob) ? t('reviewInDraft') : currentMarks.includes(historyReviewJob.id)
+                    ? t('reviewMark') : historyReviewJob.status === 'succeeded' ? t('reviewUnsaved') : statusLabel(historyReviewJob.status, t)}</span>
+                  </div>
+                  {renderBatchTools()}
+                </div>}
+                {canUseResultActions(historyReviewJob) && renderStageActions(historyReviewJob)}
+                {renderMarkedActions()}
+                {reviewingBatch && !isRefinement(historyReviewJob) && !historyReviewJob.parameters?.image_edit ? (
+                  <div className="review-prompt">
+                    <button type="button" className="generation-history-back" aria-label={t('reviewEditPrompt')}
+                      disabled={busy || readingAttachments} onClick={() => {
+                        if (composerStartedRef.current || hasUnsubmittedDraft()) backToDraft();
+                        else useJobAsDraft(historyReviewJob);
+                      }}>
+                      <span>{t('reviewEditPrompt')}<ChevronRight size={17} /></span>
+                      <small>{composerStartedRef.current ? promptText : jobPrompt(historyReviewJob)}</small>
+                    </button>
+                    <details>
+                      <summary tabIndex={0}>{t('selectedHistoryPrompt')}</summary>
+                      <button type="button" className="review-link" onClick={() => setInspection({ title: t('selectedHistoryPrompt'), prompt: jobPrompt(historyReviewJob) })}>
+                        <Maximize2 size={15} />{t('expandPrompt')}
+                      </button>
+                      <textarea id="generation-history-text" readOnly value={jobPrompt(historyReviewJob)} aria-label={t('selectedHistoryPrompt')} />
+                      {renderReferenceTray(jobAttachments(historyReviewJob), true, jobInputLimit(historyReviewJob))}
+                      <div className="generation-history-prompt-primary-actions">
+                        <button type="button" className="review-link" onClick={() => void copyJobPrompt(historyReviewJob)}><Clipboard size={15} />{t('copyPrompt')}</button>
+                        {hasUnsubmittedDraft() && <button type="button" className="review-link" onClick={() => useJobAsDraft(historyReviewJob)}>{t('useAsDraft')}</button>}
+                      </div>
+                    </details>
+                  </div>
+                ) : <div className={`generation-history-prompt-preview${jobAttachments(historyReviewJob).length ? ' has-references' : ''}${!reviewingBatch && jobPrompt(historyReviewJob).length > 240 ? ' long-prompt' : ''}`}>
+                  <div className="generation-history-label">
+                    <label htmlFor="generation-history-text">{t('selectedHistoryPrompt')}</label>
+                    <button type="button" className="generation-expand-prompt" aria-haspopup="dialog" onClick={() => {
+                      setInspection({ title: t('selectedHistoryPrompt'), prompt: jobPrompt(historyReviewJob) });
+                    }}>
+                      <Maximize2 size={15} /> {t('expandPrompt')}
+                    </button>
+                  </div>
+                  <textarea id="generation-history-text" readOnly value={jobPrompt(historyReviewJob)} aria-label={t('selectedHistoryPrompt')} />
+                  {renderReferenceTray(jobAttachments(historyReviewJob), true, jobInputLimit(historyReviewJob))}
+                  <div className="generation-history-prompt-actions">
+                    <span className="generation-history-prompt-primary-actions">
+                      <button className="secondary" onClick={() => copyJobPrompt(historyReviewJob)}><Clipboard size={15} /> {t('copyPrompt')}</button>
+                      {!isRefinement(historyReviewJob) && <button className="secondary" onClick={() => useJobAsDraft(historyReviewJob)}>{t((isApiJob(historyReviewJob) || isDirectCutout(historyReviewJob) || isCanvasJob(historyReviewJob)) && historyReviewJob.parameters?.image_edit ? 'imageApiReviewEdit' : 'useAsDraft')}</button>}
+                    </span>
+                  </div>
+                </div>}
+                <AttemptHistory key={historyReviewJob.id} jobs={[historyReviewJob]} t={t} />
+                {reviewingBatch && renderBatchReviewSummary()}
+                {reviewingBatch && currentSet && currentSet.generation_group_id === batchDraftId && cancellableImages(currentSet) > 0 &&
+                  <button type="button" className="secondary generation-cancel-remaining" onClick={cancelRemainingGenerationSet} disabled={cancelSetBusy}>
+                    {currentSet.provider === IMAGE_API ? `${t('reviewQueuedOnly')} (${cancellableImages(currentSet)})` : t('cancelRemaining').replace('${remaining}', String(cancellableImages(currentSet)))}
+                  </button>}
+                {jobResultUrl(historyReviewJob) && <ResultQuality job={historyReviewJob} t={t} />}
+              </>
             )}
           </section>
 
-          <section ref={stageRef} className="generation-stage-card">
-             {selectedStageJob?.result_path && !['discarded', 'cancelled', 'failed'].includes(selectedStageJob.status) && <a className="modal-icon-button generation-download-overlay" href={jobResultUrl(selectedStageJob)} download={downloadFileName('generation-result', selectedStageJob.result_path)} aria-label={t('download')} title={t('download')}><Download size={16} /></a>}
-             {selectedStageJob && jobResultUrl(selectedStageJob) && <button ref={fullscreenTriggerRef} className="modal-icon-button generation-fullscreen-overlay" onClick={toggleStageFullscreen} aria-label={t('viewFullscreen')} title={t('viewFullscreen')}><Maximize2 size={16} /></button>}
-             {(!selectedStageJob || !jobResultUrl(selectedStageJob)) && renderSiblingNavigation()}
-            {renderStage()}
-          </section>
+          {!isHistoryReview && stageCard}
         </div> : null}
 
+        {discardSelection && <DiscardDialog t={t} selection={discardSelection} isLocked={reviewLocked}
+          onUpdate={updateDiscarded} onClose={() => setDiscardSelection(undefined)} />}
         {referencePicker && createPortal((
           <div className="generation-reference-picker-backdrop" onClick={closeReferencePicker} onKeyDown={event => {
             if (event.key !== 'Escape') return;
@@ -2815,7 +3372,9 @@ export default function GenerationPanel({
                 </div>
               )}
               <div className="generation-reference-picker-footer">
-                <button className="primary" type="button" onClick={closeReferencePicker}>{t('doneSelected').replace('${count}', String(editAttachments.length))}</button>
+                {message && <p className="review-input-error" role="alert">{message}</p>}
+                {readingResult ? <button className="secondary review-cancel-read" type="button" onClick={() => readingResultRef.current?.abort()}>{t('reviewCancelRead')}</button>
+                  : <button className="primary" type="button" onClick={closeReferencePicker}>{t('doneSelected').replace('${count}', String(editAttachments.length))}</button>}
               </div>
             </section>
           </div>
@@ -2909,7 +3468,7 @@ export default function GenerationPanel({
                   <Download size={16} aria-hidden="true" /> {t('download')}
                 </a>
               ) : (
-                <button className="primary" onClick={acceptAsNew} disabled={busy || isSavePanelClosing}>{busy ? t('saving') : batchReviewSession && generationReviewNext(jobs, batchReviewSession, reviewJob.id) ? t('saveAndContinue') : t('confirmSave')}</button>
+                <button className="primary" onClick={acceptAsNew} disabled={busy || isSavePanelClosing}>{busy ? t('saving') : batchReviewSession && generationReviewNext(jobs, batchReviewSession, reviewJob.id, [...marked, reviewJob.id]) ? t('saveAndContinue') : t('confirmSave')}</button>
               )}
             </footer>
           </section>
@@ -2946,7 +3505,7 @@ export default function GenerationPanel({
                 }} />
             : <p tabIndex={0}>{inspection.prompt}</p>)}
         </dialog>
-        {message && !(reviewJob && metadataDraft) && <p className="provider-message generation-toast" role="status">{message}</p>}
+        {!referencePicker && (message || notice) && !(reviewJob && metadataDraft) && <p className={`generation-toast ${message ? 'provider-message' : 'review-notice'}`} role={message ? 'alert' : 'status'}>{message || notice}</p>}
       </section>
     </div>
     {imageApi.dialog}

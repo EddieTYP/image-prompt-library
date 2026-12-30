@@ -4,6 +4,7 @@ import type { Translator } from './i18n';
 export function generationSaveError(error: unknown, t: Translator, fallback: string) {
   if (!(error instanceof Error)) return fallback;
   if ('conflict' in error) {
+    if (error.conflict === 'generation-save-in-progress') return t('generationSaveInProgress');
     if (error.conflict === 'generation-save-changed') return t('generationSaveChanged');
     if (error.conflict === 'generation-save-interrupted') return t('generationSaveInterrupted');
     if (error.conflict === 'generation-save-target-lost') return t('generationSaveTargetLost');

@@ -129,7 +129,9 @@ export function AppUpdateSection({ t, active, status, refresh, onInstalled }: {
       if (stopped) return;
       if (!latest || latest.error || latest.latest_version !== waiting || !latest.update_available || latest.update_capability !== 'in_app') {
         setWaiting(undefined);
-        setMessage(latest ? 'updateChanged' : 'updateStatusFailed');
+        // The status line already reports a failed check. Only a successful
+        // response can tell us that the selected release is no longer available.
+        setMessage(latest && !latest.error ? 'updateChanged' : undefined);
       } else if (latest.active_generation_jobs.running || latest.active_generation_jobs.queued) {
         timer = window.setTimeout(check, 4000);
       } else void begin(waiting, latest.current_version);
@@ -190,7 +192,7 @@ export function AppUpdateSection({ t, active, status, refresh, onInstalled }: {
     ) : <>
       {message && <p className="provider-message update-feedback" role="status"><CircleAlert size={17} aria-hidden="true" />{t(message)}</p>}
       {!status ? <p className="muted">{t('updateChecking')}</p>
-        : status.error ? <p className="muted">{t('updateStatusFailed')}</p>
+        : status.error ? <p className="muted" role="status">{t('updateStatusFailed')}</p>
         : status.update_capability === 'source' ? <p className="muted">{t('updateSourceManaged')}</p>
         : !available ? <p className="muted">{t('upToDate')} <code>{status.current_version}</code></p>
         : <div className="update-card">
@@ -210,7 +212,7 @@ export function AppUpdateSection({ t, active, status, refresh, onInstalled }: {
             </div> : confirm && jobs ? <div className="update-warning">
               <p>{t('updateActiveJobs').replace('${running}', String(jobs.running)).replace('${queued}', String(jobs.queued))}</p>
               <div className="provider-actions">
-                <button className="primary" onClick={() => setWaiting(target)}>{t('updateWait')}</button>
+                <button className="primary" onClick={() => { setConfirm(false); setWaiting(target); }}>{t('updateWait')}</button>
                 <button className="secondary" onClick={() => setConfirm(false)}>{t('updateLater')}</button>
                 {!jobs.paid_running && <button className="danger" onClick={() => void begin(target, status.current_version, true)}>{t('cancelJobsAndUpdate')}</button>}
               </div>

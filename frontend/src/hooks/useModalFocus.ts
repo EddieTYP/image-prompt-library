@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from 're
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
+  'summary:not([tabindex="-1"])',
   'button:not(:disabled)',
   'input:not(:disabled)',
   'select:not(:disabled)',
@@ -137,7 +138,7 @@ export function useModalFocus<T extends HTMLElement>(
     const container = containerRef.current;
     if (!container) return;
     const focusable = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      .filter(element => !element.matches(':disabled') && (element.getClientRects().length > 0 || element === document.activeElement));
+      .filter(isAvailableFocusTarget);
     if (focusable.length === 0) {
       event.preventDefault();
       container.focus({ preventScroll: true });

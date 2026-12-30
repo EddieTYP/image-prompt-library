@@ -1,10 +1,12 @@
 import json
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from PIL import UnidentifiedImageError
 
 from backend.schemas import (
+    GenerationDiscardCheck,
     GenerationJobAcceptAsNewItemRequest,
     GenerationJobAcceptIntoItemRequest,
     GenerationJobAcceptResult,
@@ -79,6 +81,12 @@ def _sanitize_generation_job_record(job: GenerationJobRecord) -> GenerationJobRe
             for key, value in metadata.items()
             if not key.startswith("_generation_accept_")
         }
+        # Current hosts project verified legacy retries into the batch columns.
+        # Older metadata alone must not let the client put an unverified job
+        # back into a batch that the host has intentionally kept separate.
+        visible_metadata.pop("retry_group_unverified", None)
+        if not job.generation_group_id and isinstance(metadata.get("retry_of_generation_job_id"), str):
+            visible_metadata["retry_group_unverified"] = True
         payload["metadata"] = sanitize_generation_parameters(visible_metadata, redact_image_data=True)
     if payload.get("error"):
         payload["error"] = sanitize_generation_error(str(payload["error"]))
@@ -92,6 +100,7 @@ def _sanitize_generation_job_list(jobs: GenerationJobList) -> GenerationJobList:
         limit=jobs.limit,
         offset=jobs.offset,
         status_counts=jobs.status_counts,
+        pending_cleanup_count=jobs.pending_cleanup_count,
         generation_sets=[
             GenerationJobSetRecord(
                 **{**group.model_dump(), "jobs": [_sanitize_generation_job_record(job) for job in group.jobs]}
@@ -150,6 +159,7 @@ def list_generation_jobs(
     source_item_id: str | None = None,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    queue_view: Literal["all", "pending", "repairs"] | None = None,
 ):
     return _sanitize_generation_job_list(
         repo(request).list_jobs(
@@ -157,6 +167,7 @@ def list_generation_jobs(
             source_item_id=source_item_id,
             limit=limit,
             offset=offset,
+            queue_view=queue_view,
         )
     )
 
@@ -190,7 +201,7 @@ def get_generation_job(job_id: str, request: Request):
     if request.headers.get("prefer") == "wait=1":
         wait_for_local_edit(request.app.state.library_path, job_id)
     try:
-        return _sanitize_generation_job_record(repo(request).get_job(job_id))
+        return _sanitize_generation_job_record(repo(request).get_job(job_id, project_retry=True))
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
 
@@ -332,9 +343,23 @@ def mark_generation_job_failed(job_id: str, request: Request):
 
 
 @router.post("/{job_id}/discard", response_model=GenerationJobRecord)
-def discard_generation_job(job_id: str, request: Request):
+def discard_generation_job(job_id: str, request: Request, check: GenerationDiscardCheck | None = None):
     try:
-        return _sanitize_generation_job_record(repo(request).discard_job(job_id))
+        repository = repo(request)
+        discarded = repository.discard_job(job_id, check=check)
+        # A previous discard-and-retry can commit both rows, then hit a
+        # locked file before it wakes the worker. Cleanup owns no new job.
+        replacement_id = discarded.metadata.get("retried_by_generation_job_id")
+        if isinstance(replacement_id, str) and discarded.provider in AUTOMATED_PROVIDER_IDS:
+            try:
+                retry = repository.get_job(replacement_id)
+            except KeyError:
+                retry = None
+            if (retry and retry.status == "queued" and retry.provider == discarded.provider
+                    and retry.metadata.get("retry_of_generation_job_id") == discarded.id
+                    and retry.metadata.get("retry_reason") == "discard_and_retry"):
+                _continue_generation_queue(request.app.state.library_path, retry.provider)
+        return _sanitize_generation_job_record(discarded)
     except KeyError as exc:
         raise HTTPException(status_code=404) from exc
     except GenerationJobConflict as exc:
@@ -355,9 +380,9 @@ def retry_generation_job(job_id: str, request: Request):
 
 
 @router.post("/{job_id}/discard-and-retry", response_model=GenerationJobRetryResult)
-def discard_and_retry_generation_job(job_id: str, request: Request):
+def discard_and_retry_generation_job(job_id: str, request: Request, check: GenerationDiscardCheck | None = None):
     try:
-        result = repo(request).discard_and_retry_job(job_id)
+        result = repo(request).discard_and_retry_job(job_id, check=check)
         if result.retry_job.provider in AUTOMATED_PROVIDER_IDS:
             enqueue_generation_jobs(request.app.state.library_path, provider=result.retry_job.provider)
         return GenerationJobRetryResult(

@@ -1,10 +1,13 @@
+import { AttemptHistory, DiscardDialog, retryFileCleanup, type DiscardOutcome, type DiscardSelection } from './GenerationReview';
+import { batchName, cancellationMessage, cleanupPending, imageCount, lastReviewPosition } from '../utils/generationReview';
+import { readUiPreference, writeUiPreference } from '../utils/uiPreferences';
 import { isDirectCutout } from '../utils/cutout';
-import { focusDrawerButton, restoreFocusAfterMotion } from '../hooks/useModalFocus';
+import { focusDrawerButton, isAvailableFocusTarget, restoreFocusAfterMotion } from '../hooks/useModalFocus';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, Clock3, ImageOff, ImagePlus, ListTodo, LoaderCircle, Maximize2, Trash2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock3, ImageOff, ImagePlus, ListTodo, LoaderCircle, Maximize2, RefreshCw, Trash2, X, XCircle } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
-import { cancellableImages, isApiJob } from '../api/openaiImages';
+import { IMAGE_API, cancellableImages, isApiJob } from '../api/openaiImages';
 import { apiModelLabel } from './ImageApiControls';
 import type { GenerationJobRecord, GenerationJobSetRecord, GenerationJobStatusCounts, GenerationProviderQueueState } from '../types';
 import { generationFailure } from '../utils/generationFailures';
@@ -93,7 +96,8 @@ export function groupGenerationQueueJobs(jobs: GenerationJobRecord[], previewLim
     groups.set(job.generation_group_id, existing);
   });
   return Array.from(groups, ([generationGroupId, groupedJobs]) => {
-    const previews = groupedJobs.filter(hasDisplayableResult).slice(0, previewLimit);
+    const previews = groupedJobs.filter(hasDisplayableResult)
+      .sort((a, b) => (a.generation_group_index || 0) - (b.generation_group_index || 0)).slice(0, previewLimit);
     const adjustedAncestorIds = new Set<string>();
     const retryAdjustments = groupedJobs.flatMap(job => {
       const resolution = retryResolutions.get(job.id);
@@ -224,13 +228,13 @@ function referencedJobs(jobs: GenerationJobRecord[]) {
 }
 
 function canOpenJob(job: GenerationJobRecord) {
-  return job.status !== 'discarded';
+  return job.status !== 'discarded' || Boolean(job.metadata?.retry_of_generation_job_id);
 }
 
 const STALE_RUNNING_JOB_MS = 10 * 60 * 1000;
 const QUEUE_PAGE_SIZE = 100;
-const QUEUE_MAX_WINDOW = 1000;
-const QUEUE_FOCUSABLE_SELECTOR = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const QUEUE_HIDE_FINISHED = 'image-prompt-library.queue.hide-finished';
+const QUEUE_FOCUSABLE_SELECTOR = 'button:not([disabled]), a[href], summary:not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function retriedByJobId(job: GenerationJobRecord) {
   const value = job.metadata?.retried_by_generation_job_id;
@@ -320,14 +324,23 @@ export default function GenerationQueueDrawer({
   const [cancelBusyIds, setCancelBusyIds] = useState<Set<string>>(() => new Set());
   const [retryBusyIds, setRetryBusyIds] = useState<Set<string>>(() => new Set());
   const [markFailedBusyIds, setMarkFailedBusyIds] = useState<Set<string>>(() => new Set());
-  const [discardBusyIds, setDiscardBusyIds] = useState<Set<string>>(() => new Set());
+  const [discardSelection, setDiscardSelection] = useState<DiscardSelection>();
+  const [repairing, setRepairing] = useState<string>();
+  const [cleanupCount, setCleanupCount] = useState(0);
+  const [repairsOnly, setRepairsOnly] = useState(false);
+  const previousPage = useRef(0);
+  const [feedback, setFeedback] = useState('');
+  const [refreshError, setRefreshError] = useState('');
+  const [lastUpdated, setLastUpdated] = useState<Date>();
+  const [pendingOnly, setPendingOnly] = useState(() => readUiPreference(QUEUE_HIDE_FINISHED) === 'true');
   const [cancelSetBusyIds, setCancelSetBusyIds] = useState<Set<string>>(() => new Set());
   const [openingSetId, setOpeningSetId] = useState<string>();
-  const [windowLimit, setWindowLimit] = useState(QUEUE_PAGE_SIZE);
+  const [offset, setOffset] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [queueClock, setQueueClock] = useState(() => Date.now());
   const [hasLoaded, setHasLoaded] = useState(false);
-  const windowLimitRef = useRef(QUEUE_PAGE_SIZE);
+  const pageRef = useRef(0);
+  const origin = useRef<{ top: number; focus: HTMLElement | null; group?: string } | undefined>(undefined);
   const refreshRequestRef = useRef(0);
   const openSetRequestRef = useRef(0);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -339,25 +352,64 @@ export default function GenerationQueueDrawer({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  const refresh = useCallback(async (limit = windowLimitRef.current) => {
+  const refresh = useCallback(async (page = pageRef.current) => {
     const requestId = refreshRequestRef.current + 1;
     refreshRequestRef.current = requestId;
     try {
-      const result = await api.generationJobs({ limit });
+      const params = { limit: QUEUE_PAGE_SIZE, offset: page, queue_view: repairsOnly ? 'repairs' : pendingOnly ? 'pending' : 'all' };
+      let result = await api.generationJobs(params);
       if (refreshRequestRef.current !== requestId) return;
+      if (page > 0 && page >= result.total) {
+        page = Math.floor(Math.max(result.total - 1, 0) / QUEUE_PAGE_SIZE) * QUEUE_PAGE_SIZE;
+        result = await api.generationJobs({ ...params, offset: page });
+        if (refreshRequestRef.current !== requestId) return;
+      }
+      pageRef.current = page;
+      setOffset(page);
       setJobs(result.jobs);
       setJobTotal(result.total);
       setStatusCounts(result.status_counts);
+      setCleanupCount(result.pending_cleanup_count ?? 0);
+      if (repairsOnly && !result.total) {
+        pageRef.current = previousPage.current;
+        setRepairsOnly(false);
+      }
       setGenerationSets(result.generation_sets || []);
       setProviderQueueStates(result.provider_queue_states || []);
-      setLoadError('');
+      setRefreshError('');
+      setLastUpdated(new Date());
       setHasLoaded(true);
     } catch (error) {
       if (refreshRequestRef.current !== requestId) return;
-      setLoadError(error instanceof Error ? error.message : t('queueLoadFailed'));
+      setRefreshError(error instanceof Error ? error.message : t('queueLoadFailed'));
       setHasLoaded(true);
     }
-  }, [t]);
+  }, [t, pendingOnly, repairsOnly]);
+
+  // A cleanup or retry can finish after a filter or page change. Refresh
+  // the currently visible list, never the one from the original click.
+  const refreshAfterMutation = useRef(refresh);
+  useLayoutEffect(() => { refreshAfterMutation.current = refresh; }, [refresh]);
+
+  const toggleRepairs = () => {
+    refreshRequestRef.current++;
+    if (!repairsOnly) previousPage.current = pageRef.current;
+    pageRef.current = repairsOnly ? previousPage.current : 0;
+    setRepairsOnly(!repairsOnly);
+  };
+
+  const toggleFinished = () => {
+    pageRef.current = 0;
+    refreshRequestRef.current++;
+    setPendingOnly(!pendingOnly);
+    writeUiPreference(QUEUE_HIDE_FINISHED, String(!pendingOnly));
+  };
+  const visitJob = (job: GenerationJobRecord, focus: HTMLElement) => {
+    // WebKit does not always focus the button that was clicked. Retain the
+    // actual opener even if an asynchronous group lookup disables it first.
+    origin.current = { top: drawerRef.current?.scrollTop || 0, focus, group: job.generation_group_id || undefined };
+    onOpenJob(job);
+  };
 
   const hasActiveWork = Boolean(
     (statusCounts?.queued || 0)
@@ -410,7 +462,31 @@ export default function GenerationQueueDrawer({
     if (!open) return;
     hasOpened.current = true;
     cancelFocusRestore.current?.();
-    drawerRef.current?.querySelector<HTMLElement>(QUEUE_FOCUSABLE_SELECTOR)?.focus({ preventScroll: true });
+    const drawer = drawerRef.current;
+    if (!drawer) return;
+    const saved = origin.current;
+    origin.current = undefined;
+    if (saved) {
+      drawer.scrollTop = saved.top;
+      const card = saved.group && Array.from(drawer.querySelectorAll<HTMLElement>('[data-queue-group]'))
+        .find(node => node.dataset.queueGroup === saved.group);
+      // Preview buttons are unmounted with the drawer. Find the same slot
+      // again, falling back to the batch when a preview no longer exists.
+      const preview = card && saved.focus?.dataset.previewIndex
+        ? Array.from(card.querySelectorAll<HTMLElement>('[data-preview-index]'))
+          .find(button => button.dataset.previewIndex === saved.focus?.dataset.previewIndex)
+        : undefined;
+      const target = saved.focus && drawer.contains(saved.focus) && !saved.focus.matches(':disabled')
+        ? saved.focus : preview || (card && card.querySelector<HTMLElement>('.generation-open-set'));
+      if (target) {
+        target.focus({ preventScroll: true });
+        const bounds = target.getBoundingClientRect();
+        const visible = drawer.getBoundingClientRect();
+        if (bounds.top < visible.top || bounds.bottom > visible.bottom) target.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+    }
+    drawer.querySelector<HTMLElement>(QUEUE_FOCUSABLE_SELECTOR)?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => () => cancelFocusRestore.current?.(), []);
@@ -448,7 +524,7 @@ export default function GenerationQueueDrawer({
     }
     if (event.key !== 'Tab' || !drawerRef.current) return;
     const focusable = Array.from(drawerRef.current.querySelectorAll<HTMLElement>(QUEUE_FOCUSABLE_SELECTOR))
-      .filter(element => element.getClientRects().length > 0 || element === document.activeElement);
+      .filter(isAvailableFocusTarget);
     if (focusable.length === 0) {
       event.preventDefault();
       drawerRef.current.focus({ preventScroll: true });
@@ -472,7 +548,7 @@ export default function GenerationQueueDrawer({
       const updated = await api.cancelGenerationJob(job.id);
       setJobs(current => current.map(candidate => candidate.id === updated.id ? updated : candidate));
       setLoadError('');
-      await refresh();
+      await refreshAfterMutation.current();
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t('queueCancelFailed'));
     } finally {
@@ -491,7 +567,7 @@ export default function GenerationQueueDrawer({
       const retry = await api.retryGenerationJob(job.id);
       setJobs(current => [retry, ...current.filter(candidate => candidate.id !== retry.id)]);
       setLoadError('');
-      await refresh();
+      await refreshAfterMutation.current();
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t('queueRetryFailedError'));
     } finally {
@@ -510,7 +586,7 @@ export default function GenerationQueueDrawer({
       const updated = await api.markGenerationJobFailed(job.id);
       setJobs(current => current.map(candidate => candidate.id === updated.id ? updated : candidate));
       setLoadError('');
-      await refresh();
+      await refreshAfterMutation.current();
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t('queueMarkFailedError'));
     } finally {
@@ -523,51 +599,45 @@ export default function GenerationQueueDrawer({
   };
 
   const isDraftReference = (job: GenerationJobRecord) => Boolean(job.result_path && parkedResultPaths.includes(job.result_path));
-  const discardJob = async (job: GenerationJobRecord) => {
-    if (!canDiscardTransientResult(job) || isDraftReference(job) || discardBusyIds.has(job.id)) return;
-    const timestamp = new Date().toISOString();
-    const optimisticDiscardedJob: GenerationJobRecord = {
-      ...job,
-      status: 'discarded',
-      result_path: null,
-      result_width: null,
-      result_height: null,
-      result_sha256: null,
-      discarded_at: timestamp,
-      updated_at: timestamp,
-      metadata: {
-        ...(job.metadata || {}),
-        discarded_result_path: job.result_path,
-      },
-    };
-    setDiscardBusyIds(current => new Set(current).add(job.id));
-    setJobs(current => current.map(candidate => candidate.id === job.id ? optimisticDiscardedJob : candidate));
+  const isLocked = (job: GenerationJobRecord) => isDraftReference(job)
+    || (Boolean(job.generation_group_id) && referencedJobIds.has(job.id));
+
+  const discardJob = (job: GenerationJobRecord) => {
+    if (!canDiscardTransientResult(job) || isLocked(job) || discardSelection) return;
+    setDiscardSelection({ jobs: [job], selected: [job.id], confirm: true });
+  };
+  const updateDiscarded = ({ updated, remaining, repair, summary }: DiscardOutcome) => {
+    setJobs(current => current.map(job => updated.find(result => result.id === job.id) || job));
+    setFeedback(repair || remaining.length ? '' : summary);
+    setLoadError(repair || remaining.length ? summary : '');
+    void refreshAfterMutation.current();
+  };
+  const retryCleanup = async (job: GenerationJobRecord) => {
+    if (!cleanupPending(job) || repairing) return;
+    setRepairing(job.id);
     try {
-      const updated = await api.discardGenerationJob(job.id);
-      setJobs(current => current.map(candidate => candidate.id === updated.id ? updated : candidate));
+      await retryFileCleanup(job.id);
+      setFeedback(t('reviewRepairDone'));
       setLoadError('');
-      void refresh();
-    } catch (error) {
-      setJobs(current => current.map(candidate => candidate.id === job.id ? job : candidate));
-      setLoadError(generationSaveError(error, t, t('queueDiscardFailed')));
+    } catch {
+      setLoadError(t('reviewRepairFailed'));
     } finally {
-      setDiscardBusyIds(current => {
-        const next = new Set(current);
-        next.delete(job.id);
-        return next;
-      });
+      await refreshAfterMutation.current();
+      setRepairing(undefined);
     }
   };
 
   const cancelRemainingGenerationSet = async (set: GenerationJobSetRecord) => {
     if (!cancellableImages(set) || cancelSetBusyIds.has(set.generation_group_id)) return;
+    if (!window.confirm(t('reviewCancelQuestion'))) return;
     setCancelSetBusyIds(current => new Set(current).add(set.generation_group_id));
     try {
       const updated = await api.cancelRemainingGenerationSet(set.generation_group_id);
       setGenerationSets(current => current.map(candidate => candidate.generation_group_id === updated.generation_group_id ? updated : candidate));
       setJobs(current => mergeGenerationJobs(current, updated.jobs));
+      setFeedback(cancellationMessage(set, updated, t));
       setLoadError('');
-      void refresh();
+      void refreshAfterMutation.current();
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t('queueCancelSetFailed'));
     } finally {
@@ -579,7 +649,7 @@ export default function GenerationQueueDrawer({
     }
   };
 
-  const openGenerationSet = async (group: GenerationQueueBatchCard) => {
+  const openGenerationSet = async (group: GenerationQueueBatchCard, trigger: HTMLButtonElement, slot?: number, select = false) => {
     if (openingSetId) return;
     const requestId = openSetRequestRef.current + 1;
     openSetRequestRef.current = requestId;
@@ -591,17 +661,28 @@ export default function GenerationQueueDrawer({
         try {
           const expanded = await api.generationSet(group.generationGroupId);
           if (openSetRequestRef.current !== requestId) return;
-          const mergedJobs = mergeGenerationJobs(group.jobs, expanded.jobs.map(mapGenerationRetryJob));
+          const mergedJobs = mergeGenerationJobs(group.jobs, expanded.jobs);
           const mergedGroup = groupGenerationQueueJobs(mergedJobs).find(candidate => candidate.generationGroupId === group.generationGroupId);
           groupJobs = mergedGroup?.jobs || mergedJobs;
-          setJobs(current => mergeGenerationJobs(current, expanded.jobs.map(mapGenerationRetryJob)));
         } catch (error) {
           expansionError = error;
         }
       }
       if (openSetRequestRef.current !== requestId) return;
+      groupJobs = [...groupJobs].sort((a, b) => (a.generation_group_index || 0) - (b.generation_group_index || 0));
+      if (expansionError || groupJobs.length < group.total) {
+        setLoadError(t('reviewDisplayError'));
+        return;
+      }
+      if (select) {
+        setLoadError('');
+        setDiscardSelection({ jobs: groupJobs, selected: [] });
+        return;
+      }
+      const target = slot || lastReviewPosition(group.generationGroupId);
       const openableJobs = groupJobs.filter(canOpenJob);
-      const job = openableJobs.find(candidate => candidate.status === 'succeeded')
+      const job = groupJobs.find(candidate => candidate.generation_group_index === target)
+        || openableJobs.find(candidate => candidate.status === 'succeeded')
         || openableJobs.find(candidate => candidate.status === 'failed')
         || openableJobs.find(candidate => candidate.status === 'running')
         || openableJobs.find(candidate => candidate.status === 'queued')
@@ -613,8 +694,8 @@ export default function GenerationQueueDrawer({
         generationGroupSize: Math.max(group.total, ...groupJobs.map(candidate => candidate.generation_group_size || 0)),
         jobs: groupJobs,
       });
-      setLoadError(expansionError instanceof Error ? expansionError.message : '');
-      onOpenJob(job);
+      setLoadError('');
+      visitJob(job, trigger);
     } catch (error) {
       if (openSetRequestRef.current === requestId) setLoadError(error instanceof Error ? error.message : t('queueOpenBatchFailed'));
     } finally {
@@ -622,26 +703,25 @@ export default function GenerationQueueDrawer({
     }
   };
 
-  const loadOlder = async () => {
-    if (loadingOlder || windowLimit >= QUEUE_MAX_WINDOW || jobs.length >= jobTotal) return;
-    const nextLimit = Math.min(QUEUE_MAX_WINDOW, windowLimit + QUEUE_PAGE_SIZE);
+  const goToPage = async (page: number) => {
+    if (loadingOlder) return;
+    pageRef.current = page;
     setLoadingOlder(true);
-    windowLimitRef.current = nextLimit;
-    setWindowLimit(nextLimit);
     try {
-      await refresh(nextLimit);
+      await refresh(page);
+      if (drawerRef.current) drawerRef.current.scrollTop = 0;
     } finally {
       setLoadingOlder(false);
     }
   };
 
   const renderFailedJob = (job: GenerationJobRecord) => {
-     const failure = generationFailure(job, t);
+    const failure = generationFailure(job, t);
     const retryId = retriedByJobId(job);
     const retry = retryId ? jobs.find(candidate => candidate.id === retryId) : undefined;
     return (
       <article className="generation-queue-failure status-failed" key={job.id}>
-        <button type="button" className="generation-queue-failure-summary" onClick={() => onOpenJob(job)}>
+        <button type="button" className="generation-queue-failure-summary" onClick={event => visitJob(job, event.currentTarget)}>
           <span className="generation-queue-failure-icon" aria-hidden="true">{statusIcon(job)}</span>
           <span className="generation-queue-failure-copy">
             <strong>{retryId ? t('queueRetried') : failure.title}</strong>
@@ -654,7 +734,7 @@ export default function GenerationQueueDrawer({
             <button type="button" className="primary" onClick={onOpenProviders}>{t('queueOpenProviders')}</button>
           )}
           {(isApiJob(job) || isDirectCutout(job)) && (
-            <button type="button" className="secondary" onClick={() => onOpenJob(job)}>{t(isDirectCutout(job) ? 'imageApiReviewEdit' : 'apiReviewBeforeSend')}</button>
+            <button type="button" className="secondary" onClick={event => visitJob(job, event.currentTarget)}>{t(isDirectCutout(job) ? 'imageApiReviewEdit' : 'apiReviewBeforeSend')}</button>
           )}
           {canRetryFailedJob(job) && (
             <button
@@ -665,7 +745,7 @@ export default function GenerationQueueDrawer({
             >{t('queueRetry')}</button>
           )}
           {retryId && (
-            <button type="button" className="secondary" onClick={() => onOpenJob(retry || job)}>{t('queueOpenRetryJob')}</button>
+            <button type="button" className="secondary" onClick={event => visitJob(retry || job, event.currentTarget)}>{t('queueOpenRetryJob')}</button>
           )}
         </div>
       </article>
@@ -691,15 +771,18 @@ export default function GenerationQueueDrawer({
     { key: 'discarded', count: queuePersistentCounts.discarded, label: t('queueDiscarded') },
     { key: 'failed', count: queuePersistentCounts.failed, label: t('queueFailed') },
     { key: 'cancelled', count: queuePersistentCounts.cancelled, label: t('queueCancelled') },
-  ].filter(item => item.count > 0);
+  ].filter(item => item.count > 0).filter(item => !pendingOnly || ['active', 'ready', 'failed'].includes(item.key));
   const generationBatchCards = useMemo(() => groupGenerationQueueJobs(jobs), [jobs]);
   const referencedJobIds = useMemo(() => referencedJobs(jobs), [jobs]);
   const groupedJobIds = useMemo(() => new Set(generationBatchCards.flatMap(group => group.jobs.map(job => job.id))), [generationBatchCards]);
   const hasActiveGenerationSet = generationBatchCards.some(group => group.jobs.some(isActive));
   const signal = counts.ready > 0 ? 'ready' : counts.active > 0 || hasActiveGenerationSet ? 'active' : 'failed';
   const activeCount = counts.active || Number(hasActiveGenerationSet);
-  const badgeCount = counts.ready || activeCount || counts.failed;
+  const repairs = jobs.filter(cleanupPending);
+  const outstandingRepairs = Math.max(cleanupCount, repairs.length);
+  const badgeCount = counts.ready || activeCount || counts.failed || outstandingRepairs;
   const badgeDescription = [
+    outstandingRepairs && t('reviewRepairHint'),
     activeCount && t('galleryActiveCount').replace('${count}', String(activeCount)),
     counts.ready && t('galleryReadyCount').replace('${count}', String(counts.ready)),
     counts.failed && t('galleryFailedCount').replace('${count}', String(counts.failed)),
@@ -717,6 +800,11 @@ export default function GenerationQueueDrawer({
   const visibleSections = sections.filter(section => section.jobs.length > 0);
   const hasHistoricalActivity = jobTotal > 0 || Object.values(statusCounts || {}).some(count => Number(count) > 0);
   const hasQueueContent = pausedProviderQueues.length > 0 || generationBatchCards.length > 0 || visibleSections.length > 0 || hasHistoricalActivity;
+  useEffect(() => {
+    if (!feedback) return;
+    const timeout = window.setTimeout(() => setFeedback(''), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [feedback]);
 
   const trigger = (
     <button
@@ -756,9 +844,29 @@ export default function GenerationQueueDrawer({
             <h2 id="generation-work-queue-title">{t('workQueue')}</h2>
             <button className="modal-icon-button" onClick={() => closeDrawer()} aria-label={t('close')}><X size={20} strokeWidth={2.25} /></button>
           </div>
-          {!hasLoaded && !loadError && <p className="muted queue-loading" role="status">{t('queueLoading')}</p>}
+          <div className="review-queue-controls">
+            {!repairsOnly && <button type="button" className="review-link queue-hide-finished" onClick={toggleFinished}>
+              {t(pendingOnly ? 'reviewQueueShow' : 'reviewQueueHide')}
+            </button>}
+            {(repairsOnly || outstandingRepairs > repairs.length) && <button type="button" className="review-link queue-filter-repairs" onClick={toggleRepairs}>
+              {repairsOnly ? t('reviewQueueBack') : t('reviewCleanups') + ' (' + outstandingRepairs + ')'}
+            </button>}
+            <button type="button" className="review-link queue-refresh" aria-label={t('reviewRefresh')} title={t('reviewRefresh')} onClick={() => void refresh()}><RefreshCw size={17} /></button>
+          </div>
+          {!hasLoaded && !refreshError && <p className="muted queue-loading" role="status">{t('queueLoading')}</p>}
+          {refreshError && <div className="queue-refresh-error" role="alert">
+            <strong>{t('reviewQueueStale')}</strong>
+            {lastUpdated && <time dateTime={lastUpdated.toISOString()}>{t('reviewUpdated')} · {lastUpdated.toLocaleTimeString()}</time>}
+            <details><summary>{t('reviewErrorDetail')}</summary>{refreshError.slice(0, 320)}</details>
+          </div>}
           {loadError && <p className="error" role="alert">{loadError}</p>}
-          {hasLoaded && hasQueueContent && queueStatusItems.length > 0 && (
+          {feedback && <p className="review-queue-feedback" role="status">{feedback}</p>}
+          {repairs.map(job => <div className="review-cleanup" key={job.id}>
+            <span>{batchName(job, t)}{job.generation_group_index ? ' · ' + job.generation_group_index : ''}</span>
+            <p>{t('reviewRepairHint')}</p>
+            <button type="button" className="secondary" onClick={() => retryCleanup(job)} disabled={Boolean(repairing)}>{t('reviewRepair')}</button>
+          </div>)}
+          {!repairsOnly && hasLoaded && hasQueueContent && queueStatusItems.length > 0 && (
             <ul className="queue-summary generation-queue-persistent-counts">
               {queueStatusItems.map(item => (
                 <li key={item.key} className={`queue-status-${item.key}`}>
@@ -767,80 +875,101 @@ export default function GenerationQueueDrawer({
               ))}
             </ul>
           )}
-          {hasLoaded && jobTotal > jobs.length && (
+          {hasLoaded && (offset > 0 || jobTotal > QUEUE_PAGE_SIZE) && (
             <div className="queue-window">
-              <p className="muted queue-window-note">{t('queueShowingLatest').replace('${shown}', String(jobs.length)).replace('${total}', String(jobTotal))}</p>
-              {windowLimit < QUEUE_MAX_WINDOW && (
-                <button type="button" className="queue-load-older" onClick={() => loadOlder().catch(() => undefined)} disabled={loadingOlder}>
-                  {loadingOlder ? t('queueLoadingOlder') : t('queueLoadOlder')}
-                </button>
-              )}
+              <button type="button" className="queue-load-newer" onClick={() => void goToPage(Math.max(0, offset - QUEUE_PAGE_SIZE))}
+                disabled={loadingOlder || !offset}>{t('reviewLater')}</button>
+              <p className="muted queue-window-note" aria-live="polite">{offset + 1}–{Math.min(offset + QUEUE_PAGE_SIZE, jobTotal)} / {jobTotal}</p>
+              <button type="button" className="queue-load-older" onClick={() => void goToPage(offset + QUEUE_PAGE_SIZE)}
+                disabled={loadingOlder || offset + QUEUE_PAGE_SIZE >= jobTotal}>{t('reviewEarlier')}</button>
             </div>
           )}
-          {hasLoaded && !hasQueueContent && !loadError && (
+          {!repairsOnly && hasLoaded && pendingOnly && !jobs.length && !refreshError && <p className="review-queue-empty">{t('reviewQueueClear')}</p>}
+          {!repairsOnly && hasLoaded && !pendingOnly && !hasQueueContent && !loadError && !refreshError && (
             <div className="generation-queue-empty">
               <span className="generation-queue-empty-icon" aria-hidden="true"><ListTodo size={22} /></span>
               <strong>{t('noGenerationActivity')}</strong>
               <p>{t('generationActivityHelp')}</p>
             </div>
           )}
-          {pausedProviderQueues.map(({ state, seconds }) => (
+          {!repairsOnly && pausedProviderQueues.map(({ state, seconds }) => (
              <section className="generation-provider-pause queue" key={state.provider} aria-label={`${state.provider}: ${t('queueProviderPaused')} ${state.paused_until || ''}`}>
               <strong>{t('queueProviderPaused')}</strong>
               <span aria-hidden="true">{t('queueRateLimitedResume').replace('${seconds}', String(seconds))}</span>
                {state.paused_until && <time className="sr-only" dateTime={state.paused_until}>{t('pausedUntil').replace('${time}', state.paused_until)}</time>}
             </section>
           ))}
-          {(open || hasOpened.current) && generationBatchCards.length > 0 && (
+          {!repairsOnly && (open || hasOpened.current) && generationBatchCards.length > 0 && (
             <section className="generation-queue-section generation-set-section">
-              <h3>{t('queueGenerationSets')}</h3>
+              <h3 className={groupedJobIds.size === jobs.length ? 'sr-only' : undefined}>{t('queueGenerationSets')}</h3>
               {generationBatchCards.map(group => {
                 const set = generationSets.find(candidate => candidate.generation_group_id === group.generationGroupId);
                 const summary = generationQueueBatchCounts(group, set);
+                const prompt = batchName(group.jobs[0], t);
+                const stamp = set?.created_at || group.jobs[0]?.created_at;
+                const created = stamp && new Date(stamp);
+                const time = created && Number.isFinite(created.getTime()) ? created.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+                const last = lastReviewPosition(group.generationGroupId);
                 return (
-                <article className="generation-set-card generation-queue-batch-card" key={group.generationGroupId}>
-                  <div className="generation-set-progress-head">
-                    <strong>{t('queueGenerationSet')}</strong>
-                    <span>{summary.total} {t('result').toLowerCase()}</span>
-                  </div>
-                  {group.previews.length > 0 ? (
-                    <div className="generation-queue-batch-previews" aria-label={`${group.previews.length}${group.previewOverflow ? ` +${group.previewOverflow}` : ''} ${t('result')}`}>
-                      {open
-                        ? group.previews.map(job => <img key={job.id + job.result_path} data-queue-src={jobResultUrl(job)} alt="" loading="lazy" decoding="async" />)
-                        : <span className="generation-queue-batch-preview-closed">{group.previews.length}</span>}
-                      {group.previewOverflow > 0 && <span className="generation-queue-batch-overflow">+{group.previewOverflow}</span>}
+                  <article className="generation-set-card generation-queue-batch-card" key={group.generationGroupId} data-queue-group={group.generationGroupId}>
+                    <div className="generation-set-progress-head">
+                      <strong>{prompt}</strong>
+                      <span>{imageCount(summary.total, t)}</span>
                     </div>
-                  ) : <div className="generation-queue-batch-placeholder" role="img" aria-label={t('noImage')} title={t('noImage')}><ImageOff size={17} aria-hidden="true" /></div>}
-                   <p className="generation-queue-batch-counts">
-                     {summary.active > 0 && <span>{summary.active} {t('queueInProgress').toLowerCase()}</span>}
-                     {summary.waitingReview > 0 && <span>{summary.waitingReview} {t('queueReady').toLowerCase()}</span>}
-                    {summary.accepted > 0 && <span>{summary.accepted} {t('queueSaved').toLowerCase()}</span>}
-                    {summary.discarded > 0 && <span>{summary.discarded} {t('queueDiscarded').toLowerCase()}</span>}
-                    {summary.failed > 0 && <span>{summary.failed} {t('queueFailed').toLowerCase()}</span>}
-                    {summary.cancelled > 0 && <span>{summary.cancelled} {t('queueCancelled').toLowerCase()}</span>}
-                  </p>
-                  <div className="generation-set-actions">
-                    <button
-                      type="button"
-                      className="generation-open-set"
-                      onClick={() => openGenerationSet(group).catch(() => undefined)}
-                      disabled={openingSetId === group.generationGroupId}
-                    >{t('queueOpenBatch')}</button>
-                    {set && cancellableImages(set) > 0 && (
+                    <div className="queue-batch-date">
+                      <time dateTime={stamp}>{time}</time>
+                      {last && <span>{t('reviewPosition')} · {last} / {summary.total}</span>}
+                    </div>
+                    {group.previews.length > 0 ? (
+                      <div className="generation-queue-batch-previews" aria-label={`${group.previews.length}${group.previewOverflow ? ` +${group.previewOverflow}` : ''} ${t('result')}`}>
+                        {open
+                          ? group.previews.map(job => <button type="button" key={job.id + job.result_path}
+                            className="queue-batch-preview" data-preview-index={job.generation_group_index}
+                            onClick={event => void openGenerationSet(group, event.currentTarget, job.generation_group_index || undefined)}
+                            aria-label={`${prompt} · ${t('reviewImage')} ${job.generation_group_index} · ${statusLabel(job, t)}`}>
+                            <img data-queue-src={jobResultUrl(job)} alt="" loading="lazy" decoding="async" />
+                            <span className="review-index">{job.generation_group_index}</span>
+                          </button>)
+                          : <span className="generation-queue-batch-preview-closed">{group.previews.length}</span>}
+                        {group.previewOverflow > 0 && <span className="generation-queue-batch-overflow">+{group.previewOverflow}</span>}
+                      </div>
+                    ) : summary.discarded === summary.total ? null : <div className="generation-queue-batch-placeholder" role="img" aria-label={t('noImage')} title={t('noImage')}><ImageOff size={17} aria-hidden="true" /></div>}
+                    <p className="generation-queue-batch-counts">
+                      {summary.active > 0 && <span>{summary.active} {t('queueInProgress').toLowerCase()}</span>}
+                      {summary.waitingReview > 0 && <span>{summary.waitingReview} {t('reviewUnsaved').toLowerCase()}</span>}
+                      {summary.accepted > 0 && <span>{summary.accepted} {t('queueSaved').toLowerCase()}</span>}
+                      {summary.discarded > 0 && <span>{summary.discarded} {t('queueDiscarded').toLowerCase()}</span>}
+                      {summary.failed > 0 && <span>{summary.failed} {t('queueFailed').toLowerCase()}</span>}
+                      {summary.cancelled > 0 && <span>{summary.cancelled} {t('queueCancelled').toLowerCase()}</span>}
+                    </p>
+                    <div className="generation-set-actions">
                       <button
                         type="button"
-                        className="generation-cancel-remaining"
-                        onClick={() => cancelRemainingGenerationSet(set).catch(() => undefined)}
-                        disabled={cancelSetBusyIds.has(set.generation_group_id)}
-                      >{t('queueCancelRemaining').replace('${remaining}', String(cancellableImages(set)))}</button>
-                    )}
-                  </div>
-                </article>
+                        className="generation-open-set"
+                        aria-label={`${t('queueOpenBatch')} · ${prompt} · ${time} · ${summary.waitingReview} ${t('reviewUnsaved')}`}
+                        onClick={event => void openGenerationSet(group, event.currentTarget)}
+                        disabled={openingSetId === group.generationGroupId}
+                      >{t('queueOpenBatch')}</button>
+                      {summary.waitingReview > 0 && <button type="button" className="review-link queue-batch-select"
+                        aria-label={t('reviewSelect') + ' · ' + prompt} disabled={Boolean(openingSetId)}
+                        onClick={event => void openGenerationSet(group, event.currentTarget, undefined, true)}>{t('reviewSelect')}</button>}
+                      {set && cancellableImages(set) > 0 && (
+                        <button
+                          type="button"
+                          className="generation-cancel-remaining"
+                          onClick={() => cancelRemainingGenerationSet(set).catch(() => undefined)}
+                          disabled={cancelSetBusyIds.has(set.generation_group_id)}
+                        >{set.provider === IMAGE_API ? `${t('reviewQueuedOnly')} (${cancellableImages(set)})`
+                          : t('queueCancelRemaining').replace('${remaining}', String(cancellableImages(set)))}</button>
+                      )}
+                    </div>
+                    <AttemptHistory jobs={group.jobs} t={t} />
+                  </article>
                 );
               })}
             </section>
           )}
-          {(open || hasOpened.current) && visibleSections.map(section => (
+          {!repairsOnly && (open || hasOpened.current) && visibleSections.map(section => (
             <section className="generation-queue-section" key={section.key}>
               <h3>{section.title}</h3>
               {section.jobs.map(job => (
@@ -852,7 +981,7 @@ export default function GenerationQueueDrawer({
                     <button
                       type="button"
                       className="generation-queue-result-main"
-                      onClick={() => onOpenJob(job)}
+                      onClick={event => visitJob(job, event.currentTarget)}
                       aria-label={`${statusLabel(job, t, referencedJobIds.has(job.id))} ${t('result')}, ${jobAspectRatio(job, t)}, ${generationQualityInfo(job, t).detail}, ${jobModel(job)}`}
                     >
                       <span className="generation-history-media">
@@ -879,15 +1008,15 @@ export default function GenerationQueueDrawer({
                       </span>
                     </button>
                     <span className="generation-queue-preview-actions">
-                      <button type="button" className="generation-queue-quick-expand" onClick={() => onOpenJob(job)} aria-label={t('queueExpandResult')} title={t('queueExpandResult')}>
+                      <button type="button" className="generation-queue-quick-expand" onClick={event => visitJob(job, event.currentTarget)} aria-label={t('queueExpandResult')} title={t('queueExpandResult')}>
                         <Maximize2 size={15} aria-hidden="true" />
                       </button>
                       {canDiscardTransientResult(job) && (
                         <button
                           type="button"
                           className="generation-queue-quick-discard"
-                          onClick={() => discardJob(job).catch(() => undefined)}
-                          disabled={discardBusyIds.has(job.id) || isDraftReference(job)}
+                          onClick={() => discardJob(job)}
+                          disabled={Boolean(discardSelection) || isDraftReference(job)}
                           aria-label={t(isDraftReference(job) ? 'draftReferenceLocked' : 'queueDiscardResult')}
                           title={t(isDraftReference(job) ? 'draftReferenceLocked' : 'queueDiscardResult')}
                         >
@@ -904,7 +1033,7 @@ export default function GenerationQueueDrawer({
                     <button
                       type="button"
                       className="generation-queue-row-main"
-                      onClick={() => onOpenJob(job)}
+                      onClick={event => visitJob(job, event.currentTarget)}
                       disabled={!canOpenJob(job)}
                     >
                       {statusIcon(job)}
@@ -962,7 +1091,9 @@ export default function GenerationQueueDrawer({
               ))}
             </section>
           ))}
-      </aside>
+          {open && discardSelection && <DiscardDialog t={t} selection={discardSelection} isLocked={isLocked}
+            onUpdate={updateDiscarded} onClose={() => setDiscardSelection(undefined)} />}
+        </aside>
     </>
   );
   return (

@@ -169,7 +169,7 @@ export function isApiJob(job?: GenerationJobCreate | null) {
 }
 
 export function cancellableImages(set: GenerationJobSetRecord) {
-  return set.jobs.some(isApiJob) ? set.jobs.filter(job => job.status === 'queued').length : set.remaining;
+  return set.provider === IMAGE_API || set.jobs.some(isApiJob) ? set.queued : set.remaining;
 }
 
 export function imageApiError(error: unknown, t: Translator) {
@@ -177,7 +177,9 @@ export function imageApiError(error: unknown, t: Translator) {
   if (status === 401) return t('imageApiReconnect');
   if (status === 403) return t('imageApiLocal');
   if (status === 410) return t('imageApiReceiptMissing');
-  if (status === 413) return t('imageApiUploadLimit');
+  if (status === 413 || (status === 409 && (error as { conflict?: string }).conflict === 'generation-upload-limit')) {
+    return t('imageApiUploadLimit');
+  }
   return status && status >= 400 && status < 500 ? t('imageApiRejected') : t('imageApiUncertain');
 }
 
@@ -200,7 +202,7 @@ export function prepareImageRequest(job: GenerationJobCreate, count: GenerationS
       });
       if ([401, 403].includes(response.status) && session === token) setSession();
       if (!response.ok) throw Object.assign(new Error('API submission failed'), {
-        status: response.status,
+        status: response.status, conflict: response.headers.get('X-Library-Conflict'),
         releaseReceipt: response.status === 410 || (!recovering && [400, 401, 403, 404, 409, 411, 413, 422].includes(response.status)),
       });
       return response.json();

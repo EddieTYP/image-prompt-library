@@ -83,6 +83,8 @@ Cloud generation and editing send the prompt and selected images to the chosen p
 
 ## Documentation
 
+[Coming in v0.14.0 · Batch Review](docs/releases/v0.14.0.md) covers picking results, revising a prompt and finding unfinished work.
+
 If the app won’t start, run `image-prompt-library status` and `image-prompt-library doctor`. [Troubleshooting](docs/TROUBLESHOOTING.md) · [Installation](docs/INSTALLATION.md) · [Generation and editing](docs/GENERATION.md) · [Backups](docs/BACKUP_AND_RESTORE.md) · [Development](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
 
 [MIT License](LICENSE) for the app · [Third-party notices](NOTICE) · [Sample credits](sample-data/ATTRIBUTION.md)

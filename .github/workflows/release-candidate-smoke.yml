@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Exact prerelease tag under test (for example, v0.13.0)'
+        description: 'Exact prerelease tag under test (for example, v0.14.0)'
         required: true
         type: string
       baseline_version:
         description: 'Current stable release used for update and rollback'
         required: true
-        default: 'v0.12.0'
+        default: 'v0.13.1'
         type: string
 
 permissions:
@@ -147,7 +147,9 @@ jobs:
           printf 'release-smoke\n' > "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt"
           probe="$GITHUB_WORKSPACE/scripts/release-smoke.py"
           downloads="$HOME/.image-prompt-library/app/downloads/$CANDIDATE_VERSION"
-          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+          probe_library=0
+          if [ "$BASELINE_VERSION" = "v0.12.0" ] || [ "$BASELINE_VERSION" = "v0.13.1" ]; then
+            probe_library=1
             library="$HOME/ImagePromptLibrary"
             current="$HOME/.image-prompt-library/app/current"
             baseline_backup="$RUNNER_TEMP/before-update.tar.gz"
@@ -166,7 +168,7 @@ jobs:
           printf '%s\n' "- update to \`$CANDIDATE_VERSION\`: PASS" >> "$GITHUB_STEP_SUMMARY"
 
           candidate_root="$HOME/.image-prompt-library/app/current"
-          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+          if [ "$probe_library" = 1 ]; then
             "$current/.venv/bin/python" -I "$probe" launch "$current" "$library" "$app"
           fi
           (
@@ -219,7 +221,7 @@ jobs:
           printf 'mutated\n' > "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt"
           "$app" restore "$backup" --yes
           test "$(cat "$HOME/ImagePromptLibrary/originals/release-smoke-sentinel.txt")" = "release-smoke"
-          if [ "$BASELINE_VERSION" = "v0.12.0" ]; then
+          if [ "$probe_library" = 1 ]; then
             "$current/.venv/bin/python" -I "$probe" upgraded "$current" "$library"
           fi
           find "$HOME" -maxdepth 1 -type d -name '.ImagePromptLibrary.pre-restore-*' | grep -q .
@@ -232,10 +234,12 @@ jobs:
               # POSIX rollback changes the executable only. Restore with the old
               # controller before opening the database or running doctor.
               "$app" restore "$baseline_backup" --yes
+            fi
+            if [ "$probe_library" = 1 ]; then
               "$current/.venv/bin/python" -I "$probe" recovered "$current" "$library"
               "$app" backup --output "$RUNNER_TEMP/recovered.tar.gz"
               "$app" verify-backup "$RUNNER_TEMP/recovered.tar.gz"
-              echo "- v0.12.0 card, prompt, original and backup after recovery: PASS" >> "$GITHUB_STEP_SUMMARY"
+              echo "- $BASELINE_VERSION library and backup after recovery: PASS" >> "$GITHUB_STEP_SUMMARY"
             fi
             if [ "$BASELINE_VERSION" = "v0.8.0" ]; then
               for script in scripts/install.sh scripts/load-env.sh scripts/install-sample-data.sh scripts/appctl.sh; do
@@ -333,6 +337,22 @@ jobs:
 
           $app = Join-Path $prefix "bin\image-prompt-library.cmd"
           if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Installed command shim is missing." }
+          function Assert-InstalledCommand([bool]$Present) {
+              $bin = Split-Path -Parent $app
+              $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+              $entries = @($userPath -split ";" | Where-Object { $_.Trim().Trim('"').TrimEnd('\') -eq $bin })
+              if ($entries.Count -ne [int]$Present) { throw "Unexpected installer entry count in User PATH." }
+              if (-not $Present) { return }
+              # This step started before the installer changed User PATH.
+              $previous = $env:Path
+              try {
+                  $env:Path = "$previous;$userPath"
+                  $resolved = Get-Command image-prompt-library -CommandType Application -ErrorAction Stop
+                  if ($resolved.Source -ne $app) { throw "The installed command resolves to another application." }
+              } finally {
+                  $env:Path = $previous
+              }
+          }
           function Invoke-App {
               param([string[]]$Arguments)
               $output = @(& $app @Arguments 2>&1)
@@ -342,18 +362,20 @@ jobs:
           }
           $installed = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
           if ($installed.Trim() -ne $env:BASELINE_VERSION) { throw "Baseline version mismatch: $installed" }
+          if ($env:BASELINE_VERSION -eq "v0.13.1") { Assert-InstalledCommand $true }
           $originals = Join-Path $library "originals"
           New-Item -ItemType Directory -Path $originals -Force | Out-Null
           [IO.File]::WriteAllText((Join-Path $originals "release-smoke-sentinel.txt"), "release-smoke`n", [Text.Encoding]::UTF8)
           $probe = Join-Path $env:GITHUB_WORKSPACE "scripts\release-smoke.py"
           if (-not $env:ASSET_DIGEST) { throw "Missing verified candidate digest." }
           $downloads = Join-Path $prefix ("app\downloads\" + $env:CANDIDATE_VERSION)
-          if ($env:BASELINE_VERSION -eq "v0.12.0") {
+          $probeLibrary = $env:BASELINE_VERSION -in @("v0.12.0", "v0.13.1")
+          if ($probeLibrary) {
               $baselineRoot = Join-Path $prefix ("app\versions\" + $env:BASELINE_VERSION)
               $baselinePython = Join-Path $baselineRoot ".venv\Scripts\python.exe"
               $baselineBackup = Join-Path $env:RUNNER_TEMP "before-update.tar.gz"
               & $baselinePython -I $probe seed $baselineRoot $library
-              if ($LASTEXITCODE -ne 0) { throw "Could not seed the v0.12.0 library." }
+              if ($LASTEXITCODE -ne 0) { throw "Could not seed the baseline library." }
               Invoke-App -Arguments @("backup", "--output", $baselineBackup) | Out-Null
               Invoke-App -Arguments @("verify-backup", $baselineBackup) | Out-Null
           }
@@ -373,7 +395,7 @@ jobs:
 
           $candidateRoot = Join-Path $prefix ("app\versions\" + $env:CANDIDATE_VERSION)
           $candidatePython = Join-Path $candidateRoot ".venv\Scripts\python.exe"
-          if ($env:BASELINE_VERSION -eq "v0.12.0") {
+          if ($probeLibrary) {
               & $candidatePython -I $probe launch $candidateRoot $library $app
               if ($LASTEXITCODE -ne 0) { throw "Candidate startup or automatic backup failed." }
           }
@@ -440,9 +462,11 @@ jobs:
           "- portable backup, corruption rejection, and restore: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
           try {
-              if ($env:BASELINE_VERSION -eq "v0.12.0") {
+              if ($probeLibrary) {
                   & $candidatePython -I $probe upgraded $candidateRoot $library
                   if ($LASTEXITCODE -ne 0) { throw "Upgraded card could not be read." }
+              }
+              if ($env:BASELINE_VERSION -eq "v0.12.0") {
                   $refusal = & $app rollback 2>&1
                   if ($LASTEXITCODE -eq 0 -or ($refusal | Out-String) -notmatch "Rollback stopped") {
                       throw "Expected the controller to refuse rollback with a 013 database."
@@ -458,13 +482,13 @@ jobs:
               Invoke-App -Arguments @("rollback") | Out-Null
               $rolledBack = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
               if ($rolledBack.Trim() -ne $env:BASELINE_VERSION) { throw "Rollback version mismatch: $rolledBack" }
-              if ($env:BASELINE_VERSION -eq "v0.12.0") {
+              if ($probeLibrary) {
                   & $baselinePython -I $probe recovered $baselineRoot $library
                   if ($LASTEXITCODE -ne 0) { throw "Recovered card could not be read." }
                   $recovered = Join-Path $env:RUNNER_TEMP "recovered.tar.gz"
                   Invoke-App -Arguments @("backup", "--output", $recovered) | Out-Null
                   Invoke-App -Arguments @("verify-backup", $recovered) | Out-Null
-                  "- v0.12.0 card, prompt, original and backup after recovery: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+                  "- $env:BASELINE_VERSION library and backup after recovery: PASS" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
               }
               Invoke-App -Arguments @("status") | Out-Null
               Invoke-App -Arguments @("doctor") | Out-Null
@@ -483,6 +507,7 @@ jobs:
               Start-Sleep -Milliseconds 200
           }
           if (Test-Path -LiteralPath $prefix) { throw "Baseline uninstall did not remove the app prefix." }
+          if ($env:BASELINE_VERSION -eq "v0.13.1") { Assert-InstalledCommand $false }
           if ((Get-Content -LiteralPath (Join-Path $library "originals\release-smoke-sentinel.txt") -Raw).Trim() -ne "release-smoke") {
               throw "Private library changed during baseline uninstall."
           }
@@ -495,6 +520,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Clean install downloaded different release files." }
           $app = Join-Path $prefix "bin\image-prompt-library.cmd"
           $installedCandidate = [string]((Invoke-App -Arguments @("version")) | Select-Object -Last 1)
+          Assert-InstalledCommand $true
           if ($installedCandidate.Trim() -ne $env:CANDIDATE_VERSION) { throw "Candidate clean-install version mismatch: $installedCandidate" }
           Invoke-App -Arguments @("status") | Out-Null
           Invoke-App -Arguments @("doctor") | Out-Null
@@ -507,6 +533,7 @@ jobs:
               Start-Sleep -Milliseconds 200
           }
           if (Test-Path -LiteralPath $prefix) { throw "Candidate uninstall did not remove the app prefix." }
+          Assert-InstalledCommand $false
           if ((Get-Content -LiteralPath (Join-Path $library "originals\release-smoke-sentinel.txt") -Raw).Trim() -ne "release-smoke") {
               throw "Private library changed during candidate uninstall."
           }

@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 
 from backend.routers.app_updates import UPDATE_LOCK
-from backend.routers.generation_jobs import _sanitize_generation_job_record, repo
+from backend.routers.generation_jobs import _job_conflict, _sanitize_generation_job_record, repo
 from backend.schemas import GenerationJobCreate, GenerationJobRecord, GenerationJobSetCreate, GenerationJobSetRecord
 from backend.services.generation_jobs import MAX_API_UPLOAD_BYTES, GenerationJobConflict, MissingGenerationReceipt
 from backend.services.generation_queue import enqueue_confirmed_images, open_image_gate
@@ -189,7 +189,7 @@ def _submit(request: Request, request_id: UUID, payload: GenerationJobCreate, co
     except MissingGenerationReceipt as exc:
         raise HTTPException(410, str(exc)) from None
     except GenerationJobConflict as exc:
-        raise HTTPException(409, str(exc)) from None
+        raise _job_conflict(exc) from None
     except KeyError:
         raise HTTPException(404, "Source item not found") from None
 
