@@ -4,7 +4,7 @@
 
 ## v0.14.0 · Batch Review
 
-[Release notes](docs/releases/v0.14.0.md) · [繁體中文](docs/releases/v0.14.0_zh-TW.md) · [简体中文](docs/releases/v0.14.0_zh-CN.md)
+**[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.14.0)** · [Release notes](docs/releases/v0.14.0.md) · [繁體中文](docs/releases/v0.14.0_zh-TW.md) · [简体中文](docs/releases/v0.14.0_zh-CN.md)
 
 - Move between a result and its prompt without losing your place in a batch. The thumbnail strip keeps images in order as jobs finish.
 - Mark results as you go or select several at once. Review the selection before discarding. The app skips results that have changed or are in use.
@@ -14,7 +14,7 @@
 
 ## v0.13.1 · Library Upgrade Hotfix
 
-**[Stable release](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.1)** · [Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)
+[Download v0.13.1](https://github.com/EddieTYP/image-prompt-library/releases/tag/v0.13.1) · [Release notes](docs/releases/v0.13.1.md) · [繁體中文](docs/releases/v0.13.1_zh-TW.md) · [简体中文](docs/releases/v0.13.1_zh-CN.md)
 
 A title and subtitle in a saved poster prompt could stop the backup that runs before an upgrade. The app now recognizes that layout and preserves the original prompt. [Recover a library that won't open](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade).
 

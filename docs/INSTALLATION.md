@@ -34,7 +34,7 @@ The v0.13.0 in-app updater checks the backup before it can switch versions. If t
 
 1. On the host, stop the app and any automatic restarts. For a managed macOS service, use `image-prompt-library service stop`. If you set a custom service label, append `--label <your-label>` to each service command. Confirm the app has stopped before copying files.
 2. Make a private copy of the **whole library** outside the installation and library folders. Include `db.sqlite`, any SQLite sidecar files and `import-staging`. Keep your earlier backups too.
-3. With v0.13.1 available, run `image-prompt-library update --version v0.13.1` from the same installation. On older Windows installations with a non-ASCII path or stale record, use the [updated installer](#keep-a-windows-installation-off-path) with the original installation folder. Append `-Version v0.13.1` to the PowerShell installer command for this fix.
+3. Run `image-prompt-library update --version v0.14.0` from the same installation. On older Windows installations with a non-ASCII path or stale record, use the [updated installer](#keep-a-windows-installation-off-path) with the original installation folder. Append `-Version v0.14.0` to the PowerShell installer command for this fix.
 4. Start the app the same way as before. For a managed macOS service, use `image-prompt-library service start`. Check the version and library path and open a saved picture.
 5. Stop the app again to [create and verify a fresh backup](BACKUP_AND_RESTORE.md#supported-commands), then restart it.
 
@@ -62,7 +62,7 @@ irm https://raw.githubusercontent.com/EddieTYP/image-prompt-library/main/scripts
 
 The installer downloads a release only when its manifest advertises the `windows-powershell-v1` capability, verifies the release checksum before extraction, creates a version-local Python runtime, starts the app in the background, and opens the browser.
 
-Without `-Version`, the installer selects the newest compatible stable release, currently `v0.13.1`, and skips drafts and prereleases. Use `-Version` only when you want to pin a specific release.
+Without `-Version`, the installer selects the newest compatible stable release, currently `v0.14.0`, and skips drafts and prereleases. Use `-Version` only when you want to pin a specific release.
 
 The public bare command resolves to `%LOCALAPPDATA%\ImagePromptLibrary\bin\image-prompt-library.cmd`. The CMD shim launches its differently named internal PowerShell delegate with `-NoProfile -ExecutionPolicy Bypass -File`, so normal commands continue to work when the caller's Windows PowerShell execution policy is `Restricted`.
 
@@ -74,7 +74,7 @@ Invoke-WebRequest https://raw.githubusercontent.com/EddieTYP/image-prompt-librar
 notepad $installer
 ```
 
-After reviewing the file, run the command below for a standard installation. To select a particular release, append `-Version v0.13.1`.
+After reviewing the file, run the command below for a standard installation. To select a particular release, append `-Version v0.14.0`.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
@@ -148,7 +148,7 @@ The current logs are `%LOCALAPPDATA%\ImagePromptLibrary\logs\app.out.log` and `a
 
 | Task | Windows command |
 | --- | --- |
-| Install a particular version | `image-prompt-library update --version v0.13.1` |
+| Install a particular version | `image-prompt-library update --version v0.14.0` |
 | Select the previous app version | `image-prompt-library rollback` |
 | Add the starter pack | `image-prompt-library sample-data en` |
 | Add the second pack | `image-prompt-library sample-data zh_hant awesome-gpt-image-2` |
@@ -209,7 +209,7 @@ image-prompt-library start
 
 `image-prompt-library start` runs the local server in the current terminal. Keep it open, then visit <http://127.0.0.1:8000/> in your browser. Press `Ctrl-C` in that terminal to stop the server.
 
-The command above selects the newest compatible stable release, currently `v0.13.1`, and skips drafts and prereleases. Use `--version` only when you want to pin a specific release.
+The command above selects the newest compatible stable release, currently `v0.14.0`, and skips drafts and prereleases. Use `--version` only when you want to pin a specific release.
 
 ## First run
 
@@ -319,7 +319,7 @@ Update to the latest release:
 image-prompt-library update
 ```
 
-This selects the newest compatible stable release, currently `v0.13.1`. Use `--version` only when you want to pin a specific release.
+This selects the newest compatible stable release, currently `v0.14.0`. Use `--version` only when you want to pin a specific release.
 
 Install or switch to a specific version:
 

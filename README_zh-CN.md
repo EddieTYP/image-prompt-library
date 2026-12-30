@@ -19,7 +19,7 @@
 
 ## 安装和启动
 
-`v0.13.1` 是当前稳定版本。[图库升级修复](docs/releases/v0.13.1_zh-CN.md) · [The Studio Update](docs/releases/v0.13.0_zh-CN.md) · [升级须知](docs/releases/unreleased.md) · [v0.12.0](docs/releases/v0.12.0.md)
+`v0.14.0` 是当前稳定版本。[批量选图](docs/releases/v0.14.0_zh-CN.md) · [图库升级修复](docs/releases/v0.13.1_zh-CN.md) · [The Studio Update](docs/releases/v0.13.0_zh-CN.md) · [升级须知](docs/releases/unreleased.md) · [v0.12.0](docs/releases/v0.12.0.md)
 
 **更新卡在备份检查？** 请保留生成记录，按照[恢复步骤](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade)操作。
 
@@ -82,7 +82,7 @@ image-prompt-library sample-data zh_hant awesome-gpt-image-2
 
 ## 需要帮助？
 
-[下一版 v0.14.0 · 批量选图](docs/releases/v0.14.0_zh-CN.md) 介绍如何挑选图片、修改提示词和找到未完成的任务。
+[v0.14.0 · 批量选图](docs/releases/v0.14.0_zh-CN.md) 介绍如何挑选图片、修改提示词和找到未完成的任务。
 
 无法启动时，先执行 `image-prompt-library status` 和 `image-prompt-library doctor`。[故障排查](docs/TROUBLESHOOTING.md) · [安装和更新](docs/INSTALLATION.md) · [生成和编辑](docs/GENERATION.md) · [备份和还原](docs/BACKUP_AND_RESTORE.md) · [开发](docs/DEVELOPMENT.md) · [参与贡献](CONTRIBUTING.md) · [开发计划](ROADMAP.md)
 

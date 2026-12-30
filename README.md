@@ -19,7 +19,7 @@ Editing, private-library management, and generation are available only in a loca
 
 ## Quick start
 
-`v0.13.1` is the current stable release. [Library Upgrade Hotfix](docs/releases/v0.13.1.md) · [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [v0.12.0](docs/releases/v0.12.0.md)
+`v0.14.0` is the current stable release. [Batch Review](docs/releases/v0.14.0.md) · [Library Upgrade Hotfix](docs/releases/v0.13.1.md) · [The Studio Update](docs/releases/v0.13.0.md) · [Upgrade guide](docs/releases/unreleased.md) · [v0.12.0](docs/releases/v0.12.0.md)
 
 **Update stopped at the backup check?** Keep your generation history and [follow the recovery steps](docs/INSTALLATION.md#when-a-layout-heading-blocks-an-upgrade).
 
@@ -83,7 +83,7 @@ Cloud generation and editing send the prompt and selected images to the chosen p
 
 ## Documentation
 
-[Coming in v0.14.0 · Batch Review](docs/releases/v0.14.0.md) covers picking results, revising a prompt and finding unfinished work.
+[v0.14.0 · Batch Review](docs/releases/v0.14.0.md) covers picking results, revising a prompt and finding unfinished work.
 
 If the app won’t start, run `image-prompt-library status` and `image-prompt-library doctor`. [Troubleshooting](docs/TROUBLESHOOTING.md) · [Installation](docs/INSTALLATION.md) · [Generation and editing](docs/GENERATION.md) · [Backups](docs/BACKUP_AND_RESTORE.md) · [Development](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
 

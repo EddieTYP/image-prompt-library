@@ -18,7 +18,7 @@ If v0.13.1 says “The update didn’t finish. The previous version is still run
 
 Wait for the update to finish. If the app stays offline, follow [interrupted update recovery](#interrupted-in-app-update) first. Otherwise, finish any active jobs and stop the app. Run `image-prompt-library doctor` on the host. Confirm the install prefix and library match the app you stopped before you [create and verify a backup](BACKUP_AND_RESTORE.md#supported-commands).
 
-Once v0.14.0 is available, replace the example path below with the absolute path to a working Python 3.10+ executable **with no spaces in its path**. This setting applies to one command only.
+Replace the example path below with the absolute path to a working Python 3.10+ executable **with no spaces in its path**. This setting applies to one command only.
 
 ```bash
 PYTHON=/path/to/python3.12 image-prompt-library update --version v0.14.0
